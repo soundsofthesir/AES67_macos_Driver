@@ -150,6 +150,28 @@ void testAddReplacesTheSameStream() {
     CHECK(read.size() == 2 && read[1].config && read[1].config->sdp.numChannels == 1, "the new one is written");
 }
 
+void testReplacingKeepsTheTrim() {
+    std::cout << "#172: adding a stream again keeps its trim, and gives it to no other stream" << std::endl;
+    PersistedStreamConfig trimmed = build(sendRequest("239.69.1.2"));
+    trimmed.trimDb = -6.5;
+    auto entries = addStream({}, trimmed, nullptr);
+    entries = addStream(entries.value_or(std::vector<SavedStreamEntry>{}), build(receiveRequest("239.69.1.2")), nullptr);
+    entries = addStream(entries.value_or(std::vector<SavedStreamEntry>{}), build(sendRequest("239.69.1.2")), nullptr);
+    auto read = reread(entries.value_or(std::vector<SavedStreamEntry>{}));
+    CHECK(read.size() == 2 && read[0].config && read[0].config->trimDb == 0.0, "the receive stream has none");
+    CHECK(read.size() == 2 && read[1].config && read[1].config->trimDb == -6.5, "the send stream keeps it");
+
+    // Now as the first of two parts, and again: the parts are taken out first
+    for (int i = 0; i < 2; ++i) {
+        StreamRequest wide = sendRequest("239.69.1.2");
+        wide.channels = 16;
+        entries = addSendStream(entries.value_or(std::vector<SavedStreamEntry>{}), wide, kAddress, nullptr);
+        read = reread(entries.value_or(std::vector<SavedStreamEntry>{}));
+        CHECK(read.size() == 3 && read[1].config && read[1].config->trimDb == -6.5, "the first part keeps it");
+        CHECK(read.size() == 3 && read[2].config && read[2].config->trimDb == 0.0, "the second part has none");
+    }
+}
+
 void testAddRefusesOverlappingChannels() {
     std::cout << "Adding a stream whose device channels another stream uses is refused" << std::endl;
     auto entries = addStream({}, build(sendRequest("239.69.1.2")), nullptr);
@@ -907,6 +929,7 @@ int main() {
     testReceiveStream();
     testInvalidRequests();
     testAddReplacesTheSameStream();
+    testReplacingKeepsTheTrim();
     testAddRefusesOverlappingChannels();
     testDisabledStreamHoldsItsChannels();
     testStreamAlreadyOnDisabledChannelsStays();

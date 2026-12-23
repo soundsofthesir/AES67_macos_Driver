@@ -10,7 +10,7 @@
 // Every packet must be counted once, and only an accepted one may be written,
 // whole, inside the playable window and on the stream's own channels. Whatever
 // came before, a sender that then sends steadily on its own must be heard, and
-// bad packets and other senders' must not cost it one.
+// bad packets and other senders' must not cost it one, also when they go on.
 //
 // Time comes from the input. There is no socket and no thread: the parts of
 // the receiver that need them are replaced at the end of this file.
@@ -41,6 +41,11 @@ constexpr uint64_t kTicksPerSample = 16384;  // a power of two, so arrival posit
 constexpr int64_t kStartPosition = 1000000;
 constexpr int kMaxPackets = 1000;    // from the input, so that every run is short
 constexpr float kUntouched = 2.0f;   // no PCM sample decodes to this
+
+// A device that isn't the stream's sender sends a packet now and then while the
+// receiver decides to follow a new sender. That must not make it take longer (#552)
+constexpr bool kStraysBeforeFollowed = true;
+constexpr int kStrayEvery = 8;  // packets of the sender to follow
 
 int64_t nowNs = 1;  // the receiver's clock
 
@@ -506,6 +511,8 @@ private:
         int inARow = 0;
         for (int sent = 0; inARow < kInARow; ++sent) {
             FUZZ_CHECK(sent < most, "a steady sender is not heard, or not in order");
+            // The same packet each time, so it never makes a run of its own
+            if (kStraysBeforeFollowed && sent % kStrayEvery == 0) deliver(stray_, 0, {});
             const auto before = sequenceCounts();
             const bool accepted = send(0, {}).outcome == Outcome::Accepted;
             inARow = accepted && sequenceCounts() == before ? inARow + 1 : 0;
@@ -535,6 +542,20 @@ private:
         FUZZ_CHECK(sequenceCounts() == before, "bad packets were counted in the sender's sequence");
         play(good.position - frames_ - 1, static_cast<size_t>(2 * frames_ + 2));
 
+        // One other sender, by turns, goes on for longer than it takes to
+        // replace a sender that is silent
+        const Sender& other = senders_[slot_ % 2 == 0 ? 1 : 2];
+        for (int sent = 0; sent < runPackets + kInARow; ++sent) {
+            ++slot_;
+            const Outcome outcome = deliver(other, slot_, {}).outcome;
+            FUZZ_CHECK(outcome == Outcome::Foreign || outcome == Outcome::StepDropped,
+                       "another sender took over from one that still sends");
+            const auto counts = sequenceCounts();
+            FUZZ_CHECK(deliver(senders_[0], slot_, {}).outcome == Outcome::Accepted,
+                       "another sender cost the stream's a packet");
+            FUZZ_CHECK(sequenceCounts() == counts, "another sender changed the stream's sequence");
+        }
+
         nowNs += 1000000000;
         FUZZ_CHECK(!receiver_.isConnected(), "still connected a second after the last packet");
     }
@@ -544,6 +565,7 @@ private:
     // Senders 0 and 1 share a timeline, as two on one PTP grandmaster do.
     // Sender 0's sequence numbers and timestamps wrap soon
     std::array<Sender, 3> senders_{{{0x12345678, 65500, 0xFFFFF000}, {0, 100, 0xFFFFF000}, {0x0BAD0001, 0, 5000000}}};
+    const Sender stray_{0x0BAD0002, 7, 123456};
 
     // What the device provides
     MediaClock clock_;

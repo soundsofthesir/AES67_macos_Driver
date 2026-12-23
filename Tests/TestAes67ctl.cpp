@@ -201,6 +201,15 @@ void testProblems() {
     Facts noDriver = healthy();
     noDriver.driverInstalled = false;
     CHECK(mentions(diagnose(noDriver), Finding::Level::Fail, "driver not installed"), "a missing driver fails");
+    Facts notLoaded = healthy();
+    notLoaded.driver.loaded = false;
+    notLoaded.driver.isInstalled = true;
+    CHECK(mentions(diagnose(notLoaded), Finding::Level::Fail, "driver not loaded: run sudo aes67ctl restart"),
+          "a driver that isn't loaded fails (#576)");
+    Facts old = healthy();
+    old.driver = {true, true, "0.1.0 build 20", "0.1.0 build 19 (abc1234)", std::nullopt, {}, {}};
+    CHECK(!hasFailure(diagnose(old)) && mentions(diagnose(old), Finding::Level::Warn, "build 19 (abc1234) is running"),
+          "an older version that still runs warns (#576)");
 
     Facts rootOwned = healthy();
     rootOwned.configDirOwnedByDriver = false;
@@ -273,6 +282,61 @@ void testConfiguredInterfaces() {
           "sharing alone warns, as with --interface");
 }
 
+void testMissingInterfaces() {
+    std::cout << "#576: an interface that this Mac doesn't have" << std::endl;
+    const auto resolve = [](const std::string& setting, const std::string&) -> std::string {
+        return setting == "en1" ? setting : "";
+    };
+    const auto findings = [&](const std::string& setting, bool ptpOn, bool streamOn, const std::string& given = "") {
+        Ptp::Settings ptp;
+        ptp.enabled = ptpOn;
+        ptp.networkInterface = setting;
+        PersistedStreamConfig stream;
+        stream.enabled = streamOn;
+        stream.networkInterface = setting;
+        Facts facts = healthy();
+        facts.interfaceName = given;
+        facts.interfaceExists = false;
+        facts.configured = configuredInterfaces(ptp, {SavedStreamEntry{stream, {}}}, resolve);
+        return diagnose(facts);
+    };
+    using L = Finding::Level;
+    CHECK(mentions(findings("en9", true, true), L::Fail, "en9 (ptp.json, streams.json) not found"), "fails, once for both");
+    CHECK(mentions(findings("en9", false, true), L::Fail, "en9 (streams.json) not found"), "only the stream is on");
+    CHECK(mentions(findings("en9", true, false), L::Fail, "en9 (ptp.json) not found"), "only PTP is on");
+    CHECK(!hasFailure(findings("en9", false, false)), "no fault if both are off");
+    CHECK(!hasFailure(findings("auto", true, true)), "auto names no interface");
+    CHECK(!hasFailure(findings("en1", true, true)), "one that is there is fine");
+    CHECK(mentions(findings("x\033[2J", false, true), L::Fail, "x?[2J (streams.json)"), "no control characters");
+    const auto given = findings("en9", true, true, "en9");
+    CHECK(std::count_if(given.begin(), given.end(), [](const Finding& f) { return f.level == L::Fail; }) == 1,
+          "said once if --interface names it too");
+}
+
+void testDriverState() {
+    std::cout << "#576: what status says of the driver, volume and mute" << std::endl;
+    DriverState state;
+    CHECK(driverProblem(state).empty(), "nothing without an answer from Core Audio");
+    state.loaded = false;
+    CHECK(driverProblem(state).rfind("not installed", 0) == 0, "got: " << driverProblem(state));
+    state.isInstalled = true;
+    CHECK(driverProblem(state).rfind("not loaded: run sudo aes67ctl restart", 0) == 0, "got: " << driverProblem(state));
+    state.loaded = true;
+    state.installedVersion = "0.1.0 build 2";
+    CHECK(driverProblem(state).empty(), "nothing if the running version isn't known");
+    state.runningVersion = "0.1.0 build 2 (abc1234)";
+    CHECK(driverProblem(state).empty(), "nothing if the installed version runs");
+    state.runningVersion = "0.1.0 build 20 (abc1234)";
+    CHECK(driverProblem(state).rfind("0.1.0 build 20 (abc1234) is running, but 0.1.0 build 2 is installed: ", 0) == 0,
+          "got: " << driverProblem(state));
+    state.installedVersion.clear();
+    CHECK(driverProblem(state).empty(), "nothing if the installed version isn't known");
+
+    CHECK(levelText({}).empty(), "nothing for a direction that isn't silenced");
+    CHECK(levelText({true, false}) == "muted" && levelText({false, true}) == "volume 0" &&
+              levelText({true, true}) == "muted, volume 0", "muted and volume 0 are named");
+}
+
 std::vector<uint8_t> rtp(std::vector<uint8_t> payload, uint8_t firstByte = 0x80) {
     std::vector<uint8_t> packet = {firstByte, 97, 0, 1, 0, 0, 0, 48, 1, 2, 3, 4};
     packet.insert(packet.end(), payload.begin(), payload.end());
@@ -294,6 +358,8 @@ void testPacketParsing() {
     CHECK(rtpPayload(withCsrc).first == 16, "CSRCs are skipped");
     CHECK(rtpPayload(rtp({}, 0x40)).second == 0, "not version 2: not RTP");
     CHECK(rtpPayload(std::vector<uint8_t>(5, 0x80)).second == 0, "too short: not RTP");
+    CHECK(rtpPayload(rtp({1, 2, 3, 0, 0, 3}, 0xA0)) == std::make_pair(size_t{12}, size_t{15}), "padding is left out");
+    CHECK(rtpPayload(rtp({1, 2, 3, 0, 0, 0}, 0xA0)).second == 0, "a padding count of 0 is refused, as in the driver");
 }
 
 }  // namespace
@@ -317,6 +383,16 @@ void testPtpLog() {
     CHECK(parsePtpLog(stopped + acquiring).pathDelay.rfind("not measured", 0) == 0, "kept while acquiring");
     log = parsePtpLog(waiting + locked + lost);
     CHECK(log.lock.rfind("not locked (no master)", 0) == 0 && log.pathDelay.empty(), "gone with the master");
+    // #563: the interface went, with the lock and the master on it
+    const std::string gone = "2026-12-15 12:00:00.123" + prefix + "not locked (interface not usable); PTP lets go of the clock\n";
+    log = parsePtpLog(waiting + locked + gone);
+    CHECK(log.lock == "not locked (interface not usable); PTP lets go of the clock" && log.pathDelay.empty(),
+          "gone with the interface (" << log.lock << ", " << log.pathDelay << ")");
+    CHECK(parsePtpLog(gone + locked).lock.rfind("locked", 0) == 0, "until it locks again");
+    // The interface is back, and no master is heard on it
+    const std::string back = "2026-12-15 12:05:00.123" + prefix + "not locked since interface 'en7' came back\n";
+    CHECK(parsePtpLog(locked + gone + back).lock == "not locked since interface 'en7' came back",
+          "or the interface is back (" << parsePtpLog(locked + gone + back).lock << ")");
     const std::string lockedToOther = "2026-12-15 13:00:00.123" + prefix + "locked to grandmaster G via N, path delay 9.0 us\n";
     CHECK(parsePtpLog(waiting + lockedToOther).pathDelay.empty(), "gone once locked to another master");
     // #380: the Mac became the grandmaster
@@ -337,6 +413,7 @@ void testPtpLog() {
     CHECK(log.lock.rfind("locked", 0) == 0 && log.pathDelay.empty(), "the lock line stays, the path delay goes");
     CHECK(!parsePtpLog(hint + lost).otherDomain.empty(), "kept when the lock is lost for want of a master");
     CHECK(parsePtpLog(hint + locked).otherDomain.empty(), "gone once locked");
+    CHECK(parsePtpLog(hint + gone).otherDomain.empty(), "gone with the interface");
     CHECK(parsePtpLog(hint + acquiring).otherDomain.empty(), "gone once there is a master to acquire");
     CHECK(parsePtpLog(hint + waiting).otherDomain.empty(), "gone once a path delay is measured");
     CHECK(parsePtpLog(waiting + locked + lost).otherDomain.empty(), "a lost lock alone is not about another domain");
@@ -371,6 +448,42 @@ void testLockText() {
     CHECK(lockText(log, {}) == "no lock since coreaudiod started", "a log without PTP lines was read");
     log.lock = "locked to grandmaster G via M";
     CHECK(lockText(log, mac) == log.lock, "a lock is shown: the driver runs with the file from before");
+
+    // #576: ptp.json keeps PTP off, or names an interface that is gone
+    const auto resolve = [](const std::string& setting, const std::string&) -> std::string {
+        return setting == "en1" ? setting : "";
+    };
+    const auto textFor = [&](const PtpFile& file) { return lockText({}, {}, ptpFileProblem(file, resolve)); };
+    PtpFile file;
+    CHECK(textFor(file) == "no lock since coreaudiod started", "a file that can't be read as this user says nothing");
+    file.state = PtpFile::State::None;
+    CHECK(textFor(file) == "no lock since coreaudiod started; no ptp.json now", "got: " << textFor(file));
+    CHECK(lockText(log, {}, ptpFileProblem(file, resolve)) == log.lock, "a lock counts more than the file");
+    const std::string unread = lockText(ptpLogFrom(77, ""), {}, ptpFileProblem(file, resolve));
+    CHECK(unread.rfind("lock unknown: ", 0) == 0 && unread.find("; no ptp.json now") != std::string::npos,
+          "the file doesn't show that there is no lock: " << unread);
+    CHECK(lockText({}, mac, ptpFileProblem(file, resolve)).rfind("off: \"clockSource\"", 0) == 0, "clockSource first");
+    file.state = PtpFile::State::Unusable;
+    CHECK(textFor(file).rfind("no lock since coreaudiod started; ptp.json can't be used now", 0) == 0,
+          "got: " << textFor(file));
+    file.state = PtpFile::State::Read;
+    file.settings.networkInterface = "en9";
+    CHECK(textFor(file) == "no lock since coreaudiod started; ptp.json now leaves PTP off", "got: " << textFor(file));
+    file.settings.enabled = true;
+    CHECK(textFor(file) == "no lock since coreaudiod started; interface en9 in ptp.json not found",
+          "got: " << textFor(file));
+    for (const char* setting : {"en1", "", "auto"}) {
+        file.settings.networkInterface = setting;
+        CHECK(textFor(file) == "no lock since coreaudiod started", "'" << setting << "' got: " << textFor(file));
+    }
+
+    const std::string failed = "2026-12-15 12:00:00.123 Df coreaudiod[1:2] [com.aes67driver:driver] "
+                               "PTP: cannot start on 'en9', retrying: no such interface\n";
+    log = parsePtpLog(failed);
+    CHECK(log.cannotStart == "last failed on 'en9': no such interface, logged 2026-12-15 12:00:00",
+          "a failed start is kept: " << log.cannotStart);
+    CHECK(parsePtpLog(failed + "2026-12-15 12:01:00.123 Df x PTP: locked to grandmaster G via M\n").cannotStart.empty(),
+          "until a later line shows that it started");
 }
 
 DiscoveredSession discovered(const std::string& name, const std::string& group, uint32_t rate, double ptime) {
@@ -574,12 +687,13 @@ void testPlayCheckInputsAndPackets() {
 void testOtherSender() {
     std::cout << "#107: packets from another device than the stream's source" << std::endl;
     ProbeResult result{true, 0, std::nullopt, ""};
-    CHECK(!countPacket(result, "10.0.0.9", "10.0.0.5") && result.packets == 0 && result.otherSender == "10.0.0.9",
+    const PacketFilter fromDesk{{"10.0.0.5"}, std::nullopt};
+    CHECK(!countPacket(result, "10.0.0.9", 97, 288, fromDesk) && result.packets == 0 && result.otherSender == "10.0.0.9",
           "another sender's packet is not the stream's");
     const ProbeResult onlyOther = result;
-    CHECK(countPacket(result, "10.0.0.5", "10.0.0.5") && result.packets == 1, "its source's is");
+    CHECK(countPacket(result, "10.0.0.5", 97, 288, fromDesk) && result.packets == 1, "its source's is");
     ProbeResult any{true, 0, std::nullopt, ""};
-    CHECK(countPacket(any, "10.0.0.9", "") && any.packets == 1 && any.otherSender.empty(), "without a source, any is");
+    CHECK(countPacket(any, "10.0.0.9", 97, 288, {}) && any.packets == 1 && any.otherSender.empty(), "without a source, any is");
 
     const std::string expected = "no packets from 10.0.0.5, but 10.0.0.9 is sending";
     SDPSession sdp = onOurClock();
@@ -595,7 +709,8 @@ void testOtherSender() {
     got = describeProbe(stream, onlyOther, duration);
     CHECK(got == expected, "status says so: " << got);
     CHECK(describeProbe(stream, result, duration) == "1 packets/s, silent", "and counts only the source's packets");
-    CHECK(describeProbe(stream, {true, 0, std::nullopt, ""}, duration).rfind("no packets (", 0) == 0, "nobody sending");
+    CHECK(describeProbe(stream, {true, 0, std::nullopt, ""}, duration).rfind("no packets in 1 s: ", 0) == 0,
+          "nobody sending");
     CHECK(fromText(stream) == "  from 10.0.0.5", "list and status show the source: " << fromText(stream));
 
     stream.sdp.sourceAddress = "0.0.0.0";
@@ -616,23 +731,128 @@ void testStatusText() {
     send.sdp.direction = "sendonly";
     for (const char* setting : {"en9", "192.0.2.10", "auto"}) {
         send.networkInterface = setting;
-        CHECK(canProbe(send) && isSilentSend(send, {}) && !isSilentSend(send, heard), setting << " is probed");
+        CHECK(canProbe(send) && isFailing(send, {}) && !isFailing(send, heard), setting << " is probed");
         CHECK(statusText(send, heard, duration) == std::string(setting) + "  1000 packets/s, silent",
               "got: " << statusText(send, heard, duration));
     }
     CHECK(statusText(send, {}, duration) == "auto  can't listen on the group", "a failed join is still said");
+    const ProbeResult nothing{true, 0, std::nullopt, ""};
+    CHECK(statusText(send, nothing, duration).rfind("auto  no packets (driver not loaded, or", 0) == 0,
+          "got: " << statusText(send, nothing, duration));
+    CHECK(statusText(send, nothing, duration, false) == "auto  no packets",
+          "the driver row has said that it isn't loaded: " << statusText(send, nothing, duration, false));
+    send.networkInterface = "gone0";
+    CHECK(statusText(send, {}, duration) == "gone0  interface not found", "got: " << statusText(send, {}, duration));
+    send.networkInterface = "auto";
 
     PersistedStreamConfig other = send;
     other.sdp.connectionAddress = "10.0.0.9";
-    CHECK(!canProbe(other) && !isSilentSend(other, {}), "a unicast stream is not probed, and doesn't fail status");
+    CHECK(!canProbe(other) && !isFailing(other, {}), "a unicast stream is not probed, and doesn't fail status");
     CHECK(statusText(other, {}, duration) == "auto  unicast, not probed", "got: " << statusText(other, {}, duration));
     other = send;
     other.networkInterface.clear();
-    CHECK(!isSilentSend(other, {}) && statusText(other, {}, duration) == "default interface, not probed",
+    CHECK(!isFailing(other, {}) && statusText(other, {}, duration) == "default interface, not probed",
           "nor is one without an interface: " << statusText(other, {}, duration));
     other = *savedReceive("239.69.12.1", 2, 0).config;
     other.networkInterface = "en9";
-    CHECK(!isSilentSend(other, {true, 0, std::nullopt, ""}), "a silent receive stream doesn't fail status");
+    CHECK(!isFailing(other, {true, 0, std::nullopt, ""}), "a silent receive stream doesn't fail status");
+
+    send.enabled = false;
+    CHECK(!canProbe(send) && !isFailing(send, {}) && statusText(send, {}, duration) == "disabled",
+          "a disabled stream is called that, and isn't probed: " << statusText(send, {}, duration));
+}
+
+// #575: the driver drops these packets, so status must not call the stream healthy
+void testUnplayablePackets() {
+    std::cout << "#575: packets that the driver can't play" << std::endl;
+    const auto duration = std::chrono::milliseconds(1000);
+    PersistedStreamConfig stream = *savedReceive("239.69.12.1", 2, 0).config;  // L24, 48 kHz, 1 ms, payload type 97
+    const auto hear = [&stream](uint8_t payloadType, size_t bytes) {
+        ProbeResult result{true, 0, std::nullopt, ""};
+        countPacket(result, "10.0.0.5", payloadType, bytes, filterFor(stream, {"10.0.0.2"}));
+        return result;
+    };
+    const auto check = [&](const ProbeResult& result, const std::string& expected) {
+        const std::string got = describeProbe(stream, result, duration);
+        CHECK(got == expected + ": the driver can't play it", "expected <" << expected << ">, got <" << got << ">");
+        CHECK(isFailing(stream, result), "and status fails: " << expected);
+    };
+
+    CHECK(hear(97, 288).packets == 1 && !isFailing(stream, hear(97, 288)), "48 frames of 2 channels fit");
+    check(hear(98, 288), "payload type 98, the stream expects 97");
+    check(hear(97, 1152), "1152 bytes of audio in a packet, the stream expects 288 (48 frames of 2 ch)");
+    check(hear(97, 192), "192 bytes of audio in a packet, the stream expects 288 (48 frames of 2 ch)");
+    check(hear(97, 0), "0 bytes of audio in a packet, the stream expects 288 (48 frames of 2 ch)");
+    check(hear(97, 1501), "more than 1500 bytes of audio in a packet");
+
+    for (const uint8_t rtcp : {72, 73, 74, 75, 76}) {  // sender report to APP, with the marker bit taken off
+        const ProbeResult reports = hear(rtcp, 20);
+        CHECK(reports.packets == 0 && reports.refused.empty() && !isFailing(stream, reports) &&
+                  describeProbe(stream, reports, duration).rfind("no packets in 1 s", 0) == 0,
+              "RTCP alone is no packets: " << describeProbe(stream, reports, duration));
+    }
+    check(hear(71, 288), "payload type 71, the stream expects 97");
+    check(hear(77, 288), "payload type 77, the stream expects 97");
+
+    ProbeResult both = hear(98, 288);
+    countPacket(both, "10.0.0.5", 97, 288, filterFor(stream, {}));
+    CHECK(both.packets == 1 && !isFailing(stream, both) && describeProbe(stream, both, duration) == "1 packets/s, silent",
+          "with packets it can play as well, only those count: " << describeProbe(stream, both, duration));
+
+    stream.sdp.encoding = "L16";
+    CHECK(hear(97, 192).packets == 1 && hear(97, 288).packets == 0, "L16 has 2 bytes a sample");
+    stream.sdp.encoding = "L24";
+    stream.sdp.sampleRate = 44100;
+    CHECK(hear(97, 44 * 6).packets == 1 && hear(97, 45 * 6).packets == 1 && hear(97, 48 * 6).packets == 1,
+          "44.1 kHz packets have 44, 45 or 48 frames, as in the driver");
+    check(hear(97, 46 * 6), "276 bytes of audio in a packet, the stream expects 264-270 or 288 (44-45 or 48 frames of 2 ch)");
+
+    stream.sdp.sourceAddress = "10.0.0.7";
+    CHECK(hear(98, 288).refused.empty() && hear(98, 288).otherSender == "10.0.0.5",
+          "another sender's packets are not judged");
+
+    ProbeResult announced{true, 0, std::nullopt, ""};
+    countPacket(announced, "10.0.0.5", 99, 288, filterFor(onOurClock()));
+    const std::string got = problemsOf(onOurClock(), lockedMac(), [&](const SDPSession&) { return announced; });
+    CHECK(got.rfind("payload type 99, the stream expects ", 0) == 0, "browse says so too: " << got);
+}
+
+// #575: another device's packets don't show that this Mac sends
+void testSendFromThisMac() {
+    std::cout << "#575: a send stream counts only this Mac's packets" << std::endl;
+    const auto duration = std::chrono::milliseconds(1000);
+    PersistedStreamConfig send = *savedReceive("239.69.12.1", 2, 0).config;
+    send.sdp.direction = "sendonly";
+    send.sdp.sourceAddress = "10.0.0.9";  // the driver doesn't use a send stream's saved one
+    const PacketFilter filter = filterFor(send, {"127.0.0.1", "10.0.0.2", "10.0.0.3"});
+
+    ProbeResult result{true, 0, std::nullopt, ""};
+    countPacket(result, "10.0.0.9", 97, 288, filter);
+    std::string got = describeProbe(send, result, duration);
+    CHECK(got == "no packets from this Mac, but 10.0.0.9 is sending" && isFailing(send, result), "got: " << got);
+
+    CHECK(countPacket(result, "10.0.0.3", 97, 288, filter), "any address of this Mac is its own");
+    got = describeProbe(send, result, duration);
+    CHECK(got == "1 packets/s, silent, but 10.0.0.9 sends to this group too" && !isFailing(send, result), "got: " << got);
+
+    ProbeResult reports{true, 0, std::nullopt, ""};
+    CHECK(!countPacket(reports, "10.0.0.3", 72, 20, filter) && !countPacket(reports, "10.0.0.9", 73, 20, filter) &&
+              reports.packets == 0 && reports.otherSender.empty(), "RTCP doesn't show that anyone sends audio");
+
+    ProbeResult unknown{true, 0, std::nullopt, ""};
+    countPacket(unknown, "10.0.0.9", 97, 288, filterFor(send, {}));
+    CHECK(unknown.packets == 1 && unknown.otherSender.empty(), "without this Mac's addresses, no sender is called another");
+}
+
+void testNoPacketsText() {
+    std::cout << "#575: status and browse give the same reasons for no packets" << std::endl;
+    const ProbeResult nothing{true, 0, std::nullopt, ""};
+    const std::string status =
+        describeProbe(*savedReceive("239.69.12.1", 2, 0).config, nothing, std::chrono::milliseconds(1000));
+    CHECK(status == "no packets in 1 s: check the sender and the address, then the switch's IGMP querier, the firewall "
+                    "and this terminal's Local Network permission", "got: " << status);
+    const std::string browse = problemsOf(onOurClock(), lockedMac(), [&](const SDPSession&) { return nothing; });
+    CHECK(browse == status, "got: " << browse);
 }
 
 void testSilentDante() {
@@ -676,6 +896,144 @@ void testSilentDante() {
           "no address is not checked, and a name can't send escape codes to the terminal");
 }
 
+void testUnreadableStream() {
+    std::cout << "#579: a stream announced with a description that can't be read" << std::endl;
+    SAPAnnouncement packet;
+    packet.sourceAddress = "10.46.70.20";
+    packet.sessionDescription = "v=0\r\ns=Stage\x1b[2J\r\nt=\x1b[2J\r\n";
+    std::string text = unreadableStream(packet, "its line t=\x1b[2J");
+    CHECK(text == "SAP stream  10.46.70.20  Stage?[2J\n    its description can't be read: its line t=?[2J\n",
+          "named, with the reason, and no escape codes for the terminal: " << text);
+    packet.sessionDescription = "v=0";
+    text = unreadableStream(packet, std::string(5000, 'a'));
+    CHECK(text.rfind("SAP stream  10.46.70.20  \n", 0) == 0 && text.size() < 300, "no name, and a long line cut");
+}
+
+UnreadableStream unreadable(const std::string& sdp, const std::string& sender, const std::string& problem) {
+    return {sdp, sender, problem, "<" + problem + ">"};
+}
+
+void testListedUnreadable() {
+    std::cout << "#579: a stream that can't be read is listed once, however it is found" << std::endl;
+    using Over = ListedStreams::Over;
+    const ListedUnreadable::Clock::time_point start{};
+    const std::string sdp = RtspTest::unreadableSdp("Odd");
+    for (const Over over : {Over::Sap, Over::Rtsp, Over::Nmos}) {
+        const Over other = over == Over::Sap ? Over::Rtsp : Over::Sap;
+        ListedUnreadable listed;
+        CHECK(listed.add(unreadable(sdp, "10.46.70.20", "a"), over, start) == "<a>", "printed the first time");
+        CHECK(listed.add(unreadable(sdp, "10.46.70.20", "a"), over, start).empty(), "not when it is announced again");
+        CHECK(listed.add(unreadable(sdp + "a=recvonly\r\n", "10.46.70.20", "b"), other, start).empty(),
+              "nor when it is found another way, in other words");
+        CHECK(listed.add(unreadable(sdp, "10.46.70.20", "c"), over, start) == "<c>", "a new reason is printed");
+        CHECK(listed.add(unreadable(sdp, "169.254.1.2", "a"), over, start).empty(),
+              "the same o= line from the device's other address is the same stream");
+        CHECK(listed.add(unreadable(RtspTest::unreadableSdp("Two"), "10.46.70.20", "a"), over, start) == "<a>",
+              "another name is another stream");
+        std::string moved = sdp;
+        moved.replace(moved.find("239.69.1.1/"), 10, "239.69.1.2");
+        CHECK(listed.add(unreadable(moved, "10.46.70.20", "a"), over, start) == "<a>", "so is another group");
+        CHECK(listed.add(unreadable("v=0", "10.46.70.20", "a"), over, start) == "<a>", "and one that says nothing");
+    }
+
+    ListedUnreadable flooded;
+    size_t printed = 0;
+    for (size_t i = 0; i < ListedUnreadable::kMax; ++i) {
+        const std::string name = "S" + std::to_string(i);
+        printed += flooded.add(unreadable(RtspTest::unreadableSdp(name), "10.46.70.20", "a"), Over::Sap, start) == "<a>";
+    }
+    CHECK(printed == 1024, "the first 1024 are printed: " << printed);
+    CHECK(flooded.add(unreadable(RtspTest::unreadableSdp("S5"), "10.46.70.20", "a"), Over::Sap, start).empty(),
+          "one of those again doesn't fill the list");
+    std::string text = flooded.add(unreadable(sdp, "10.46.70.21", "a"), Over::Sap, start);
+    CHECK(text == "streams\n    more than 1024 can't be read: the others are not listed\n", "then it is full: " << text);
+    text = flooded.add(unreadable(sdp, "10.46.70.21", "b"), Over::Sap, start);
+    CHECK(text.empty(), "said once: " << text);
+    CHECK(flooded.senders(start).size() == 2, "a device whose stream isn't listed does announce one");
+}
+
+void testUnreadableSenders() {
+    std::cout << "#579: a Dante device whose announcements can't be read, and stop" << std::endl;
+    using std::chrono::seconds;
+    const ListedUnreadable::Clock::time_point start{};
+    const std::vector<DanteDevice> devices{{"Desk", {"10.46.70.40"}}};
+    const auto odd = unreadable(RtspTest::unreadableSdp("Odd"), "10.46.70.40", "a");
+    ListedUnreadable listed;
+    listed.add(odd, ListedStreams::Over::Sap, start);
+    listed.add(odd, ListedStreams::Over::Sap, start + seconds(30));
+    const auto gone = start + seconds(30) + SAPSessionTable::kDefaultTimeout;
+    SilentDante dante;
+    CHECK(dante.report(devices, listed.senders(start + seconds(1)), start + seconds(1)).empty(), "it announces a stream");
+    CHECK(dante.report(devices, listed.senders(gone - seconds(1)), gone - seconds(1)).empty(),
+          "for as long as one that can be read, since it was last heard");
+    CHECK(dante.report(devices, listed.senders(gone + seconds(40)), gone + seconds(40))
+                  .rfind("Dante device  10.46.70.40  Desk\n    announces no AES67 streams", 0) == 0,
+          "and is then said to announce none");
+
+    ListedUnreadable others;
+    others.add(odd, ListedStreams::Over::Rtsp, start);
+    CHECK(others.senders(start).empty(), "a description read over RTSP is no announcement");
+    for (size_t i = 0; i <= ListedUnreadable::kMax; ++i) {
+        others.add(unreadable("v=0", "sender " + std::to_string(i), "a"), ListedStreams::Over::Sap, start + seconds(i));
+    }
+    const auto senders = others.senders(start + seconds(1));
+    CHECK(senders.size() == ListedUnreadable::kMax &&
+              std::none_of(senders.begin(), senders.end(),
+                           [](const DiscoveredSession& s) { return s.sourceAddress == "sender 0"; }),
+          "a flood pushes out the sender not heard for longest: " << senders.size());
+}
+
+// Announces `sdp` from 127.0.0.1 ten times a second, to the listener on this
+// machine, while it exists
+class RepeatedAnnouncement {
+public:
+    explicit RepeatedAnnouncement(const std::string& sdp) {
+        // SAP version 1, no authentication, a hash, and the origin 127.0.0.1
+        const std::string packet = std::string("\x20\x00\x00\x01\x7f\x00\x00\x01", 8) + sdp;
+        thread_ = std::thread([this, packet] {
+            const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
+            sockaddr_in to{};
+            to.sin_family = AF_INET;
+            to.sin_port = htons(SAPListener::Config{}.port);
+            to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+            while (running_) {
+                ::sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+            ::close(fd);
+        });
+    }
+    ~RepeatedAnnouncement() {
+        running_ = false;
+        thread_.join();
+    }
+    RepeatedAnnouncement(const RepeatedAnnouncement&) = delete;
+    RepeatedAnnouncement& operator=(const RepeatedAnnouncement&) = delete;
+
+private:
+    std::atomic<bool> running_{true};
+    std::thread thread_;
+};
+
+void testFindUnreadableSession() {
+    std::cout << "#579: add receive --session names a stream that can't be read" << std::endl;
+    const RepeatedAnnouncement announcement(RtspTest::unreadableSdp("Odd"));
+    const auto errorFor = [](const std::string& name, const std::string& group) {
+        std::string error;
+        CHECK(!findSession(name, group, "127.0.0.1", std::chrono::seconds(1), &error), "not found: " << name);
+        return error;
+    };
+    const std::string expected = "can't add \"Odd\" from 127.0.0.1: its description can't be read: its line a=ptime:fast";
+    std::string error = errorFor("Odd", "");
+    CHECK(error == expected, "with the reason: " << error);
+    error = errorFor("Odd", "239.69.1.1");
+    CHECK(error == expected, "on its group too: " << error);
+    error = errorFor("Odd", "239.69.1.9");
+    CHECK(error == "no stream named \"Odd\" on 239.69.1.9 announced in 1 s", "but not on another: " << error);
+    error = errorFor("Even", "");
+    CHECK(error == "no stream named \"Even\" announced in 1 s", "nor for another name: " << error);
+}
+
 using RavennaClock = RavennaStreams::Clock;
 
 // Calls take() at `now` until `count` sessions have been read or a wait far
@@ -687,6 +1045,7 @@ RavennaStreams::Found readUntil(RavennaStreams& streams, size_t count, RavennaCl
         const auto found = streams.take(now);
         all.sessions.insert(all.sessions.end(), found.sessions.begin(), found.sessions.end());
         all.failures += found.failures;
+        all.unreadable.insert(all.unreadable.end(), found.unreadable.begin(), found.unreadable.end());
         if (all.sessions.size() >= count && !streams.waiting()) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
@@ -805,6 +1164,43 @@ void testRavennaStreams() {
         CHECK(streams.waiting(), "but later");
         failures = readUntil(streams, 0, start + kDescribeAgainAfter).failures;
         CHECK(failures.empty(), "without saying so twice: " << failures);
+    }
+    {
+        RtspTest::TestServer unreadable(
+            [](int cseq) { return Reply{{}, {RtspTest::sdpReply(cseq, RtspTest::unreadableSdp("Odd"))}}; });
+        // Nothing answers on 127.0.0.2, which is tried last
+        const std::vector<MdnsService> services{{"Odd", {"127.0.0.1", "127.0.0.2"}, unreadable.port()}};
+        RavennaStreams streams([&services] { return services; });
+        RavennaStreams::Found all;
+        const auto before = RavennaClock::now();
+        while (all.unreadable.empty() && all.failures.empty() &&
+               RavennaClock::now() - before < std::chrono::seconds(20)) {
+            all = streams.take(start);
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        CHECK(all.failures.empty() && all.unreadable.size() == 1,
+              "a description that can't be read isn't said to be missing (#579): " << all.failures);
+        if (!all.unreadable.empty()) {
+            const UnreadableStream& odd = all.unreadable[0];
+            CHECK(odd.text == "RAVENNA stream  127.0.0.1  Odd\n"
+                              "    its description can't be read: its line a=ptime:fast\n",
+                  "with the address that gave it, not the last one tried: " << odd.text);
+            CHECK(odd.sourceAddress == "127.0.0.1" && odd.sdpText == RtspTest::unreadableSdp("Odd"), "and as sent");
+        }
+    }
+    {
+        std::string sdp = RtspTest::sdpNamed("Camera");
+        sdp.replace(sdp.find("m=audio"), 7, "m=video");
+        RtspTest::TestServer video([&sdp](int cseq) { return Reply{{}, {RtspTest::sdpReply(cseq, sdp)}}; });
+        const std::vector<MdnsService> services{{"Camera", here, video.port()}};
+        RavennaStreams streams([&services] { return services; });
+        auto found = readUntil(streams, 0, start);
+        CHECK(found.sessions.empty() && found.unreadable.empty() && found.failures.empty(),
+              "a session without audio is left out (#579): " << found.failures);
+        streams.take(start + std::chrono::hours(1));
+        CHECK(!streams.waiting(), "and not asked for again");
+        found = streams.finish(std::chrono::seconds(0));
+        CHECK(found.unreadable.empty() && found.failures.empty(), "nor said to be missing at the end: " << found.failures);
     }
     {
         // Sessions of one device beyond its share wait; another device's don't
@@ -936,6 +1332,7 @@ NmosStreams::Found readUntil(NmosStreams& streams, size_t count, NmosStreams::Cl
         const auto found = streams.take(now);
         all.sessions.insert(all.sessions.end(), found.sessions.begin(), found.sessions.end());
         all.failures += found.failures;
+        all.unreadable.insert(all.unreadable.end(), found.unreadable.begin(), found.unreadable.end());
         if (all.sessions.size() >= count && !streams.waiting()) break;
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
@@ -1016,10 +1413,12 @@ void testNmosDevices() {
             ++lists;
             return http("[" + senderJson("Stage", "\"" + base + "/stage.sdp\"") + "," +
                         senderJson("Evil\\u001b[2J", "\"" + base + "/none\"") + "," +
+                        senderJson("Odd", "\"" + base + "/odd.sdp\"") + "," +
                         senderJson("Off", "\"" + base + "/off\"", "1:0", "urn:x-nmos:transport:rtp", false) + "," +
                         senderJson("File", R"("file:///etc/passwd")") + "]");
         }
         if (asksFor(request, "/stage.sdp ")) return http(RtspTest::sdpNamed("Stage"));
+        if (asksFor(request, "/odd.sdp ")) return http(RtspTest::unreadableSdp("Odd"));
         return http("", "404 Not Found");
     });
     RtspTest::TestServer silent([](const std::string&) { return RtspTest::Reply{}; });
@@ -1034,6 +1433,10 @@ void testNmosDevices() {
                   timesIn(found.failures, "NMOS stream  127.0.0.1  Evil?[2J\n    no stream description: HTTP 404\n") == 1 &&
                   timesIn(found.failures, "NMOS stream  -  File\n") == 1,
               "senders without a description are named, but not one that is off: " << found.failures);
+        const std::string odd = found.unreadable.empty() ? "" : found.unreadable[0].text;
+        CHECK(found.unreadable.size() == 1 && odd == "NMOS stream  127.0.0.1  Odd\n"
+                                                     "    its description can't be read: its line a=ptime:fast\n",
+              "one that can't be read is said to be so (#579): " << odd);
         streams.take(start + std::chrono::hours(1));
         CHECK(!streams.waiting() && lists == 1, "a device's list is read once");
     }
@@ -1104,6 +1507,29 @@ void testBrowseNmos() {
     CHECK(code == 0 && timesIn(out.str(), "  127.0.0.1  Stage\n") == 1, "once, though RAVENNA has it too: " << out.str());
 }
 
+void testBrowseUnreadable() {
+    std::cout << "#579: browse lists a stream that can't be read once" << std::endl;
+    const std::string sdp = RtspTest::unreadableSdp("Odd");
+    const RepeatedAnnouncement announcement(sdp);
+    RtspTest::TestServer device([&sdp](const std::string& request) {
+        if (asksFor(request, "/x-nmos/node/")) {
+            return http("[" + senderJson("Odd", "\"" + serverOf(request) + "/odd.sdp\"") + "]");
+        }
+        return http(sdp);
+    });
+    RtspTest::TestServer ravenna([&sdp](int cseq) { return RtspTest::Reply{{}, {RtspTest::sdpReply(cseq, sdp)}}; });
+    std::ostringstream out;
+    auto* const stdoutBuffer = std::cout.rdbuf(out.rdbuf());
+    const int code = browse(
+        "127.0.0.1", std::chrono::seconds(2), lockedMac, [] { return std::vector<MdnsService>{}; },
+        [&ravenna] { return std::vector<MdnsService>{{"Odd", {"127.0.0.1"}, ravenna.port()}}; },
+        nmosFinders({}, {nmosService("Device", device.port())}));
+    std::cout.rdbuf(stdoutBuffer);
+    const std::string expected = " stream  127.0.0.1  Odd\n    its description can't be read: its line a=ptime:fast\n";
+    CHECK(code == 0 && timesIn(out.str(), expected) == 1 && timesIn(out.str(), "\n") == 2,
+          "though SAP, RAVENNA and NMOS all have it: " << out.str());
+}
+
 void testListedOnce() {
     std::cout << "#379: a stream found over SAP and RTSP is listed once" << std::endl;
     using Over = ListedStreams::Over;
@@ -1170,6 +1596,8 @@ int main() {
     testHealthyMac();
     testProblems();
     testConfiguredInterfaces();
+    testMissingInterfaces();
+    testDriverState();
     testPacketParsing();
     testPtpLog();
     testLockText();
@@ -1179,7 +1607,14 @@ int main() {
     testPlayCheckInputsAndPackets();
     testOtherSender();
     testStatusText();
+    testUnplayablePackets();
+    testSendFromThisMac();
+    testNoPacketsText();
     testSilentDante();
+    testUnreadableStream();
+    testListedUnreadable();
+    testUnreadableSenders();
+    testFindUnreadableSession();
     testRavennaUrl();
     testRavennaStreams();
     testBrowseEndsEarly();
@@ -1187,6 +1622,7 @@ int main() {
     testNmosRegistry();
     testNmosDevices();
     testBrowseNmos();
+    testBrowseUnreadable();
     testListedOnce();
     std::cout << "aes67ctl: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

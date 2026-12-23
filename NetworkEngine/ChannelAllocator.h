@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "SilenceNotices.h"
 #include "StreamChannelMapper.h"
 #include "StreamConfig.h"
 #include <cstddef>
@@ -24,6 +25,7 @@ struct KeptStream {
     SavedStreamEntry entry;
     bool channelsReserved{false};
     std::string reason;  // why it didn't load, if that was tried
+    ReasonLog reasonLog{};
 };
 
 /// The device channels of a StreamManager's streams, one StreamChannelMapper

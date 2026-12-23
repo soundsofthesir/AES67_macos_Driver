@@ -266,6 +266,25 @@ void testConnected() {
     CHECK(bench.receiver.isConnected(), "connected again by the next packet");
 }
 
+// #577: the counters start over with each run, but this doesn't
+void testHadPacketsOutlastsTheCounters() {
+    std::cout << "#577: a receiver knows after a restart that packets had come" << std::endl;
+    Bench used(makeSdp());
+    CHECK(!used.receiver.hadPackets(), "none yet");
+    used.receiver.resetStatistics();
+    CHECK(!used.receiver.hadPackets(), "a restart alone changes nothing");
+    deliverPacket(used, 0);
+    CHECK(used.receiver.hadPackets(), "a packet came");
+    used.receiver.resetStatistics();
+    CHECK(used.receiver.getStatistics().packetsReceived == 0 && used.receiver.hadPackets(), "also after a restart");
+
+    Bench refused(makeSdp());
+    RTP::RTPPacket packet = header(0, timestampOf(0));
+    packet.header.payloadType = kPayloadTypeL24 + 1;
+    refused.deliver(packet, audioBytes(kFramesPerPacket * 2 * 3), positionOf(0) + kFramesPerPacket);
+    CHECK(refused.receiver.hadPackets(), "one the stream can't use counts too");
+}
+
 // #554: a sender that keeps moving its timestamps
 void testReanchorsAreLoggedOnceAMinute() {
     std::cout << "The first re-anchor is logged at once, the next ones at most once a minute" << std::endl;
@@ -425,6 +444,54 @@ void testSampleFormats() {
         CHECK(bench.hear(kPosition, kFrames, 9).samples == silence &&
                   bench.hear(kPosition, kFrames, 12).samples == silence,
               c.encoding << ": the device channels either side should stay silent");
+    }
+}
+
+void testTrim() {
+    std::cout << "#172: a trim changes its own stream's level only, and 0 dB changes nothing" << std::endl;
+    // One frame: 0.25 and -1 as L24, and as L16
+    const std::vector<uint8_t> l24 = {0x20, 0x00, 0x00, 0x80, 0x00, 0x00};
+    const std::vector<uint8_t> l16 = {0x20, 0x00, 0x80, 0x00};
+    struct Case {
+        double trimDb;
+        float gain;
+    };
+    // 10 times -1 is past full scale: it must not be clipped here
+    for (const Case& c : {Case{0.0, 1.0f}, Case{20.0, 10.0f}, Case{-20.0, 0.1f}, Case{-6.0, 0.50118723f}}) {
+        for (const char* encoding : {"L24", "L16"}) {
+            const auto& frame = std::string(encoding) == "L24" ? l24 : l16;
+            constexpr size_t kFrames = 48;
+            std::vector<uint8_t> payload;
+            for (size_t f = 0; f < kFrames; ++f) payload.insert(payload.end(), frame.begin(), frame.end());
+
+            const SDPSession sdp = makeSdp(encoding, 2, kFrames);
+            Bench bench(sdp, 10);  // without a trim
+            RTPReceiver trimmed(sdp, makeMapping(sdp, 12), bench.harness.context(), "", c.trimDb);
+            CHECK(RTPReceiverTestAccess::prepare(trimmed), "the trimmed stream should be ready");
+            constexpr uint32_t kTimestamp = 4800;
+            constexpr int64_t kPosition = kPtpOffset + kTimestamp;
+            const int64_t arrival = kPosition + static_cast<int64_t>(kFrames);
+            bench.deliver(header(1, kTimestamp), payload, arrival);
+            RTP::RTPPacket packet = header(1, kTimestamp);
+            packet.payload = payload.data();
+            packet.payloadSize = payload.size();
+            RTPReceiverTestAccess::deliver(trimmed, packet, Bench::hostAt(arrival));
+
+            const auto all = [&](uint32_t channel, float value) {
+                const auto samples = bench.hear(kPosition, kFrames, channel).samples;
+                for (const float sample : samples) {
+                    const bool same = c.gain == 1.0f ? sample == value : std::fabs(sample - value) < 1e-6f;
+                    if (!same) return false;
+                }
+                return samples.size() == kFrames;
+            };
+            CHECK(all(12, 0.25f * c.gain) && all(13, -1.0f * c.gain),
+                  encoding << ", " << c.trimDb << " dB: both channels should have the trim");
+            CHECK(bench.hear(kPosition, kFrames, 10).samples == std::vector<float>(kFrames, 0.25f) &&
+                      bench.hear(kPosition, kFrames, 11).samples == std::vector<float>(kFrames, -1.0f),
+                  encoding << ", " << c.trimDb << " dB: the stream beside it should stay as sent");
+            RTPReceiverTestAccess::finish(trimmed);
+        }
     }
 }
 
@@ -697,11 +764,13 @@ void testServoWhenAnotherStreamIsPlacedAgain() {
 int main() {
     testPayloadSizes();
     testConnected();
+    testHadPacketsOutlastsTheCounters();
     testReanchorsAreLoggedOnceAMinute();
     testReanchorLogText();
     testHeaderChecks();
     testRefusedPacketIsNotTheReference();
     testSampleFormats();
+    testTrim();
     testLossAndReordering();
     testLateAndEarlyPackets();
     testMissedPlayout();

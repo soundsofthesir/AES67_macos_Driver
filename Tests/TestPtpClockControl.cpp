@@ -11,9 +11,11 @@
 #include "../NetworkEngine/Clock/AnnouncedGrandmaster.h"
 #include "../NetworkEngine/Clock/PtpClockControl.h"
 #include "../NetworkEngine/Clock/TimelineRestart.h"
+#include "../NetworkEngine/PTP/PtpOwnMaster.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <random>
 
@@ -478,6 +480,68 @@ void testARestartThatKeepsPtpTime(double estimatePhaseNoiseNs) {
           "and the clock stays in phase with PTP (" << worstPhase << " samples, " << allowedPhase << " allowed)");
 }
 
+// #563: host time stands still in sleep, so the Mac's time as the grandmaster does too
+void testTheOwnTimeAfterSleep() {
+    std::cout << "#563: the Mac's own time as the grandmaster moves on by its sleep" << std::endl;
+    constexpr uint64_t kSecond = 1000000000ULL;
+    constexpr uint64_t kBegan = 1000 * kSecond;
+    constexpr uint64_t kSleptBefore = 500 * kSecond;
+    constexpr uint64_t kShortest = Ptp::OwnMaster::kShortestSleepNs;
+    Ptp::OwnMaster own(1);
+    CHECK(own.addSleep(kSleptBefore) == 0, "not the grandmaster: nothing to move");
+    own.begin(kBegan, kTaiEpochNs, kSleptBefore);
+    const auto timeAt = [&](uint64_t hostNs) { return own.timeAt(hostNs).totalNanoseconds(); };
+    CHECK(own.addSleep(kSleptBefore) == 0 && timeAt(kBegan + kSecond) == kTaiEpochNs + kSecond,
+          "sleep from before it began doesn't count");
+    CHECK(own.addSleep(kSleptBefore + kShortest - 1) == 0 && own.addSleep(kSleptBefore - kSecond) == 0 &&
+              timeAt(kBegan + kSecond) == kTaiEpochNs + kSecond,
+          "nor does a small difference between readings, or a lower one");
+    CHECK(own.addSleep(kSleptBefore + 30 * kSecond) == 30 * kSecond, "30 s asleep");
+    CHECK(timeAt(kBegan + kSecond) == kTaiEpochNs + 31 * kSecond, "are in the time it gives out");
+    CHECK(own.addSleep(kSleptBefore + 30 * kSecond) == 0 && own.addSleep(kSleptBefore + 29 * kSecond) == 0 &&
+              timeAt(kBegan + kSecond) == kTaiEpochNs + 31 * kSecond,
+          "once, and it never goes back");
+    CHECK(own.addSleep(kSleptBefore + 30 * kSecond + kShortest) == kShortest, "the next sleep counts from there");
+    own.end();
+    own.begin(kBegan, kTaiEpochNs, kSleptBefore + 90 * kSecond);
+    CHECK(own.addSleep(kSleptBefore + 90 * kSecond) == 0 && timeAt(kBegan) == kTaiEpochNs,
+          "beginning again starts from the sleep until then");
+}
+
+// #563: the Mac's own streams take their time from the offset the control picks
+void testOneNewOffsetAfterSleepAsGrandmaster() {
+    std::cout << "#563: the Mac's own streams get the time after its sleep in one step" << std::endl;
+    constexpr uint64_t kSleepNs = 30000000000ULL;
+    const HostTimebase timebase = HostTimebase::current();
+    uint64_t ticks = timebase.nanosToTicks(1000ULL * 1000000000ULL);
+    MediaClock clock;
+    clock.reset(ticks, 5000000, MediaClock::samplesPerTick(48000.0, 1.0, timebase));
+    Ptp::OwnMaster own(1);
+    own.begin(timebase.ticksToNanos(ticks), kTaiEpochNs, 0);
+    PtpClockControl control;
+    PtpReference reference;
+    reference.following = true;
+    reference.generation = 1;
+    const auto newOffsets = [&] {
+        int count = 0;
+        for (int i = 0; i < 80; ++i) {
+            ticks += timebase.nanosToTicks(kTickNs);
+            reference.estimate = own.clock();
+            const auto update = control.update(clock.snapshot(), 48000.0, ticks, reference);
+            if (update.samplesPerTick) clock.setRate(ticks, *update.samplesPerTick);
+            if (update.offsetChanged) ++count;
+        }
+        return count;
+    };
+    CHECK(newOffsets() == 1 && control.active(), "an offset when it begins");
+    const int64_t before = *control.offset();
+    CHECK(own.addSleep(kSleepNs) == kSleepNs, "it sleeps for 30 s");
+    ++reference.generation;  // as TimeReceiver::followSleep() does
+    CHECK(newOffsets() == 1 && control.active(), "one new offset, and PTP keeps the clock");
+    const int64_t moved = before - *control.offset();
+    CHECK(std::llabs(moved - 30 * 48000) <= 1, "the streams' time moves on by 30 s (" << moved << " samples)");
+}
+
 } // namespace
 
 int main() {
@@ -501,6 +565,8 @@ int main() {
     testADeviceTimelineRestart();
     testARestartThatKeepsPtpTime(0.0);
     testARestartThatKeepsPtpTime(200000.0);
+    testTheOwnTimeAfterSleep();
+    testOneNewOffsetAfterSleepAsGrandmaster();
 
     std::cout << "\nPTP clock control: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

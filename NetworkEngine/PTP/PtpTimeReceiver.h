@@ -140,6 +140,20 @@ private:
     bool fallenBack_{false};
 };
 
+/// What the TimeReceiver has measured of another sender of the same grandmaster,
+/// to decide whether the line can be kept for it (TimeReceiver::keptPathDelay()).
+/// Not nested in TimeReceiver: clang with libstdc++ can't make a std::optional's
+/// value there, as the default member values aren't known until the class ends.
+struct PathCheck {
+    std::size_t syncs{0};
+    std::size_t delays{0};
+    Servo::SyncTimes lastSync;   // the last one counted
+    double syncErrors[2]{};      // the two highest, highest first
+    double delayResiduals[2]{};  // the two lowest, lowest first
+    void onSync(double error);
+    void onDelay(double residual);
+};
+
 /// Listens for a PTP master on one interface and models its clock in host
 /// time. Announces pick the master (BestMaster); Sync and Follow_Up give
 /// t1 and t2, Delay_Req and Delay_Resp give t3 and t4 (end-to-end); the
@@ -187,7 +201,8 @@ private:
 /// A Sync's time (t1) is read just before sendto(), as t3 is: too early only
 /// looks like a delay on the way. It does not start while any grandmaster
 /// announces on our domain, also one that Config::bestMaster does not expect,
-/// but once it has started only an expected one makes it stop (#150).
+/// but once it has started only an expected one makes it stop (#150). After the
+/// Mac has slept it goes on at once, with its time moved on by the sleep (#563).
 ///
 /// With Config::peerDelay on, the delay is measured peer to peer instead
 /// (PeerDelay, #349): to the neighbouring port and not to the master. No
@@ -363,6 +378,7 @@ private:
     void decidePath(std::optional<double> carriedPathDelay);
     void sendDelayRequestIfDue(uint64_t nowNs);
     void decideGrandmaster(uint64_t nowNs);
+    void followSleep(uint64_t asleepNs);
     void sendAsGrandmaster(uint64_t nowNs);
     bool sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes);
     void answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
@@ -428,15 +444,6 @@ private:
     std::optional<ClockIdentity> pendingGrandmaster_;  // another one, named in one Announce so far
     std::optional<PortIdentity> servoMaster_;  // whose Syncs the servo holds
     std::optional<ClockIdentity> servoGrandmaster_;  // and whose grandmaster's time
-    struct PathCheck {
-        std::size_t syncs{0};
-        std::size_t delays{0};
-        Servo::SyncTimes lastSync;   // the last one counted
-        double syncErrors[2]{};      // the two highest, highest first
-        double delayResiduals[2]{};  // the two lowest, lowest first
-        void onSync(double error);
-        void onDelay(double residual);
-    };
     std::optional<PathCheck> pathCheck_;
     DelayReqRoute route_{config_.unicastFallbackAfter,
                          static_cast<uint64_t>(config_.unicastFallbackSeconds * 1e9)};

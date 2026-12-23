@@ -4,6 +4,7 @@
 #include "PlayCheck.h"
 #include "Checks.h"
 #include "../../NetworkEngine/LogText.h"
+#include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include <algorithm>
 #include <arpa/inet.h>
 #include <cstdio>
@@ -87,6 +88,17 @@ std::string inputsProblem(const SDPSession& sdp, const ThisMac& mac) {
     return "no " + std::to_string(sdp.numChannels) + " free device inputs in a row";
 }
 
+/// The probe joins the group itself, so whether the driver has joined isn't
+/// the reason (#575)
+std::string noPacketsText(std::chrono::milliseconds duration) {
+    return "no packets in " + std::to_string(duration.count() / 1000) +
+           " s: check the sender and the address, then the switch's IGMP querier, the firewall and this terminal's "
+           "Local Network permission";
+}
+
+/// The driver drops every packet that came from the stream's sender
+std::string cannotPlayText(const ProbeResult& result) { return result.refused + ": the driver can't play it"; }
+
 /// Only another device than the stream's source address sends to its group (#107)
 std::string otherSenderText(const SDPSession& sdp, const ProbeResult& result) {
     return "no packets from " + onlySender(sdp) + ", but " + result.otherSender + " is sending";
@@ -95,9 +107,15 @@ std::string otherSenderText(const SDPSession& sdp, const ProbeResult& result) {
 std::string packetsProblem(const SDPSession& sdp, const ProbeResult& result) {
     if (!result.joined) return "can't listen on its group (does this terminal have Local Network permission?)";
     if (result.packets > 0) return "";
+    if (!result.refused.empty()) return cannotPlayText(result);
     if (!result.otherSender.empty()) return otherSenderText(sdp, result);
-    return "no packets in " + std::to_string(kCountTime.count() / 1000) +
-           " s: usually the switch has no IGMP querier, or multicast is routed out another interface";
+    return noPacketsText(kCountTime);
+}
+
+/// Whether a stream names an interface that this Mac doesn't have now
+bool isInterfaceMissing(const PersistedStreamConfig& stream) {
+    return !NetworkInterfaceDetection::isAuto(stream.networkInterface) &&
+           !NetworkInterfaceDetection::currentState(stream.networkInterface, stream.sdp.connectionAddress);
 }
 
 }  // namespace
@@ -120,10 +138,14 @@ std::string describeProbe(const PersistedStreamConfig& stream, const ProbeResult
                           std::chrono::milliseconds duration) {
     const bool send = Setup::directionOf({stream, {}}) == Setup::Direction::Send;
     if (!result.joined) return "can't listen on the group";
-    if (!send && result.packets == 0 && !result.otherSender.empty()) return otherSenderText(stream.sdp, result);
     if (result.packets == 0) {
+        if (!result.refused.empty()) return cannotPlayText(result);
+        if (!result.otherSender.empty()) {
+            return send ? "no packets from this Mac, but " + result.otherSender + " is sending"
+                        : otherSenderText(stream.sdp, result);
+        }
         return send ? "no packets (driver not loaded, or this terminal lacks Local Network permission)"
-                    : "no packets (the driver joins only while an app uses the device; check the sender)";
+                    : noPacketsText(duration);
     }
     const double perSecond = result.packets * 1000.0 / static_cast<double>(duration.count());
     char text[96];
@@ -134,27 +156,49 @@ std::string describeProbe(const PersistedStreamConfig& stream, const ProbeResult
     } else {
         std::snprintf(text, sizeof(text), "%.0f packets/s", perSecond);
     }
+    // Receivers without a source address play both
+    if (send && !result.otherSender.empty()) return text + (", but " + result.otherSender + " sends to this group too");
     return text;
 }
 
 bool canProbe(const PersistedStreamConfig& stream) {
-    return !stream.networkInterface.empty() && Setup::isMulticastIPv4(stream.sdp.connectionAddress);
+    return stream.enabled && !stream.networkInterface.empty() && Setup::isMulticastIPv4(stream.sdp.connectionAddress);
 }
 
 std::string statusText(const PersistedStreamConfig& stream, const ProbeResult& result,
-                       std::chrono::milliseconds duration) {
+                       std::chrono::milliseconds duration, bool isDriverLoaded) {
+    if (!stream.enabled) return "disabled";
     if (stream.networkInterface.empty()) return "default interface" + fromText(stream) + ", not probed";
     const std::string start = forLog(stream.networkInterface, 64) + fromText(stream);
+    if (canProbe(stream) && !result.joined && isInterfaceMissing(stream)) return start + "  interface not found";
+    const bool isSilent = result.joined && result.packets == 0 && result.otherSender.empty();
+    if (!isDriverLoaded && isSilent && canProbe(stream) &&
+        Setup::directionOf({stream, {}}) == Setup::Direction::Send) {
+        return start + "  no packets";
+    }
     return canProbe(stream) ? start + "  " + describeProbe(stream, result, duration) : start + "  unicast, not probed";
 }
 
-bool isSilentSend(const PersistedStreamConfig& stream, const ProbeResult& result) {
-    return Setup::directionOf({stream, {}}) == Setup::Direction::Send && canProbe(stream) && result.packets == 0;
+bool isFailing(const PersistedStreamConfig& stream, const ProbeResult& result) {
+    if (!canProbe(stream) || result.packets > 0) return false;
+    return Setup::directionOf({stream, {}}) == Setup::Direction::Send || !result.refused.empty();
+}
+
+PacketFilter filterFor(const SDPSession& sdp) {
+    PacketFilter filter;
+    if (const std::string sender = onlySender(sdp); !sender.empty()) filter.senders.push_back(sender);
+    filter.session = sdp;
+    return filter;
+}
+
+PacketFilter filterFor(const PersistedStreamConfig& stream, const std::vector<std::string>& macAddresses) {
+    if (Setup::directionOf({stream, {}}) == Setup::Direction::Send) return {macAddresses, std::nullopt};
+    return filterFor(stream.sdp);
 }
 
 PacketCounter countOn(const std::string& interfaceAddress) {
     return [interfaceAddress](const SDPSession& sdp) {
-        return probe(sdp.connectionAddress, sdp.port, interfaceAddress, kCountTime, onlySender(sdp));
+        return probe(sdp.connectionAddress, sdp.port, interfaceAddress, kCountTime, filterFor(sdp));
     };
 }
 

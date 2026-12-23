@@ -137,6 +137,7 @@ Testers do this alongside the phases. The [hardware test guide](HardwareTesting.
 - Formal SMPTE ST 2110-30 conformance.
 - NMOS connection control (IS-05), and the Mac as an NMOS node. `aes67ctl browse` only lists the streams NMOS devices offer.
 - Redundant networks (ST 2022-7).
+- SIP, which other devices may use to set up unicast streams.
 
 These matter for broadcast facilities, which usually buy certified products. They may come later if people need them.
 

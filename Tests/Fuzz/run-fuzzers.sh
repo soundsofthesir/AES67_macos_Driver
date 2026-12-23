@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the libFuzzer targets for the code that reads untrusted input (the
-# parsers of network packets and hand-edited config files, and what a receive
-# stream does with a packet once it is parsed) and runs them.
+# parsers of network packets and hand-edited config files, what aes67ctl reads
+# from the network, and what a receive stream and the PTP receiver do with a
+# packet once it is parsed) and runs them.
 #
 #   Tests/Fuzz/run-fuzzers.sh [seconds] [build-dir]
 #
@@ -12,7 +13,8 @@
 # input to Tests/Fuzz/corpus/<target>/.
 #
 # Needs clang with the libFuzzer runtime (the clang package on Linux; Xcode's
-# clang or Homebrew LLVM on macOS) and, on Linux, the libuuid headers.
+# clang or Homebrew LLVM on macOS) and, on Linux, the libuuid and
+# libcurl headers.
 
 set -euo pipefail
 
@@ -70,6 +72,8 @@ fuzz() {
 
 fuzz FuzzSdpParser       sdp          Tests/Fuzz/FuzzSdpParser.cpp Driver/SDPParser.cpp Shared/Types.cpp
 fuzz FuzzPtpMessages     ptp          Tests/Fuzz/FuzzPtpMessages.cpp NetworkEngine/PTP/PtpMessages.cpp
+fuzz FuzzPtpReceiver     ptpreceiver  Tests/Fuzz/FuzzPtpReceiver.cpp NetworkEngine/PTP/PtpBestMaster.cpp \
+                                      NetworkEngine/PTP/PtpMessages.cpp NetworkEngine/PTP/PtpServo.cpp
 fuzz FuzzRtpPacket       rtp          Tests/Fuzz/FuzzRtpPacket.cpp NetworkEngine/RTP/RtpPacket.cpp
 fuzz FuzzRtpReceiver     rtpreceiver  Tests/Fuzz/FuzzRtpReceiver.cpp NetworkEngine/RTP/RTPReceiver.cpp \
                                       NetworkEngine/RTP/RtpPlacement.cpp \
@@ -87,6 +91,12 @@ fuzz FuzzStreamConfig    streamconfig Tests/Fuzz/FuzzStreamConfig.cpp NetworkEng
                                       Driver/SDPParser.cpp Shared/Types.cpp
 fuzz FuzzPtpSettings     ptpsettings  Tests/Fuzz/FuzzPtpSettings.cpp NetworkEngine/PTP/PtpSettings.cpp \
                                       NetworkEngine/Json.cpp
+fuzz FuzzPacketProbe     rtp          Tests/Fuzz/FuzzPacketProbe.cpp Tools/aes67ctl/PacketProbe.cpp \
+                                      NetworkEngine/RTP/RtpPacket.cpp
+fuzz FuzzNmos            nmos         Tests/Fuzz/FuzzNmos.cpp Tools/aes67ctl/Nmos.cpp Tools/aes67ctl/HttpGet.cpp \
+                                      Tools/aes67ctl/Ravenna.cpp NetworkEngine/Discovery/RTSPClient.cpp \
+                                      NetworkEngine/Json.cpp NetworkEngine/NetworkUtils.cpp \
+                                      Driver/SDPParser.cpp Shared/Types.cpp
 
 if ((${#failed[@]})); then
     echo "Failed: ${failed[*]}"

@@ -25,6 +25,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     FUZZ_CHECK(reparsed->encoding == parsed->encoding, "encoding changed in round trip");
     FUZZ_CHECK(reparsed->sampleRate == parsed->sampleRate, "sample rate changed in round trip");
     FUZZ_CHECK(reparsed->numChannels == parsed->numChannels, "channel count changed in round trip");
+    FUZZ_CHECK(reparsed->framecount == parsed->framecount, "frame count changed in round trip");
     FUZZ_CHECK(reparsed->ptpDomain == parsed->ptpDomain || parsed->ptpMasterMAC.empty(),
                "PTP domain changed in round trip");
     FUZZ_CHECK(reparsed->ptpMasterMAC == parsed->ptpMasterMAC, "grandmaster changed in round trip");

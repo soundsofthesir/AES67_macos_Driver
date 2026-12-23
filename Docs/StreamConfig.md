@@ -86,7 +86,8 @@ The example below has one stream of each kind. The receive stream puts a 1-chann
 |---|---|
 | `enabled` | `false` keeps the stream in the file without running it. It still holds its device channels. |
 | `networkInterface` | The interface name, such as `en0`. Leave it empty to use the interface that the Mac's routing table gives for the stream's group. The stream moves when that route does, so a VPN that takes over the default route can pull a running stream onto the VPN interface. Name the interface if you use a VPN. An IP address also works, but stops working when the address changes. |
-| `dscp` | Optional, send streams only. The DSCP mark on the stream's packets, 0 to 63. Without it the driver marks them AF41 (34), as AES67 recommends. A stream with a value outside 0 to 63 doesn't load. |
+| `dscp` | Optional, send streams only. The DSCP mark on the stream's packets and its [RTCP reports](#rtcp-reports), 0 to 63. Without it the driver marks them AF41 (34), as AES67 recommends. A stream with a value outside 0 to 63 doesn't load. |
+| `trimDb` | Optional. A fixed level correction in dB, -20 to 20, for a device that is too quiet or too loud. See [Level trim](#level-trim). A stream with a value outside -20 to 20 doesn't load. |
 | `description` | Optional. Your own note. The driver doesn't use it. |
 | `createdTimestamp`, `modifiedTimestamp` | Optional. When the stream was added and last changed, in seconds since 1970. |
 | `sdp.connectionAddress`, `sdp.port` | The stream's multicast group and port. A receive stream plays only packets sent to its group. If the sender sends straight to the Mac, put the Mac's own IPv4 address here, and a port that no other receive stream uses. |
@@ -119,6 +120,25 @@ It is optional, 2 to 20, and 8 without it. Anything else is ignored: the driver 
 - A packet that arrives later than this plays as silence. Lower it only on a wired network with short, even delays. Raise it if audio drops out on a busy network or Wi-Fi.
 - It must be longer than the packet time of every receive stream, with time left for the network. The driver logs a warning for a stream whose packets are as long as the latency or longer.
 - The driver reports it to Core Audio as the input's latency. As the output's latency it reports the longest packet time of the send streams, because a packet is sent when it is full. What the network and the receiving device add isn't in that number.
+
+### Level trim
+
+`trimDb` in a stream's entry, next to `networkInterface`, makes the stream louder (above 0) or quieter (below 0) by that many dB:
+
+```json
+"networkInterface": "en0",
+"trimDb": -6.5,
+```
+
+It works for receive and send streams, and on all channels of the stream. Other streams don't change. Without it, or with 0, the samples stay exactly as they are.
+
+- On a receive stream it comes before the device's input volume. Audio that a boost takes above full scale isn't clipped by the driver, so the input volume or the app can bring it down again.
+- On a send stream it comes after the device's output volume and mute, just before the samples are put into packets. Anything above full scale is clipped there, so leave room for a boost.
+- Level meters in the app that records or plays are outside the driver: a recording app shows the received level with the trim, and a playing app shows its own level without it.
+- The peak level in `aes67ctl status` is measured in the packets on the network. It includes the trim of a send stream, but not that of a receive stream.
+- The driver's saves keep the setting, and `aes67ctl list` shows it. The Manager doesn't write this file.
+- When `aes67ctl setup` or `add` replaces the stream on the same address, port and direction, the new one keeps the trim but not the `dscp`. The command prints the trim it kept. If the new stream comes from another sender, check that the trim still fits.
+- Each part of a [split send stream](#wide-send-streams) has its own `trimDb`. If you add an 8-channel stream again with 16 channels, only the first 8 keep the trim. Set it on the second part too.
 
 ### Clock source
 
@@ -179,6 +199,7 @@ It is optional and `false` without it. It hasn't been tried with other devices y
 - When receivers of a multicast stream report back, the log says how many do, and which one loses the most packets, on lines that start with `RTCP:`, at most once a minute for each stream. A receiver of a unicast stream is heard only if it answers to the address and port the reports come from.
 - Each receive stream reports on its sender while Core Audio IO runs: the packets lost, the highest sequence number, the jitter, and when the sender's last report came. A multicast stream's reports go to its group, on the same port and at the same intervals as a send stream's. A unicast stream's go to the address and port its sender's reports come from. That address must be the one its audio comes from, so reports from any other host are not answered. If the sender's address changes, the reports follow once a second of audio has come from the new one alone. They leave on the stream's own interface, even if the sender's came in on another. It sends none to a sender without RTCP, or once the sender has said goodbye or stopped reporting (after about 25 seconds). It also sends none while the port after its own is taken: by another unicast receive stream, by a multicast receive stream that was open on that port before it, or by another program. It tries that port again when it next starts, or when the receive stream that had it is removed.
 - A receive stream's `Stream counters:` log line says how many packets its sender has counted, and how many of the sender's reports told of packets sent while the stream received none. The line also appears when that number goes up: the sender is sending, and its packets don't reach the stream.
+- A send stream's reports carry the same DSCP mark as its audio. A receive stream's are marked AF41 (34).
 - A report from the network never starts, stops or changes a stream.
 
 ### Wide send streams
@@ -197,7 +218,7 @@ Only one program changes the file at a time. `aes67ctl` and the driver lock its 
 
 The driver saves only where no other user can redirect the write. It logs a line that starts `WARNING: streams are not saved` and names the reason if:
 
-- `streams.json` is a symlink. The driver still loads streams through it, but `aes67ctl` refuses it.
+- `streams.json` is a symlink. The driver still loads streams through it, and `aes67ctl doctor` checks the file it points to, but the other `aes67ctl` commands refuse it.
 - the directory belongs to a user other than root or the one the driver runs as (`_coreaudiod`), or every user can write in it. A directory with the sticky bit, such as `/tmp`, is fine.
 - the path has a symlink made by a user other than those two. The symlinks macOS has at `/tmp` and `/var` are fine.
 
@@ -216,8 +237,10 @@ A switch with IGMP snooping, or a bridge, can stop sending a stream's multicast 
 - Streams with the same group on the same interface leave and join together, and only when none of them hears anything. macOS reports nothing while one of them is still in the group. With [`rtcp`](#rtcp-reports) on, the streams of that group stop hearing RTCP reports for that second too.
 - After a change of the interface, such as a new address or a cable plugged in again, the driver also does this once after 2 seconds. The other times stay the same.
 - If a stream has a `sourceAddress`, the driver joins again for that sender.
-- The driver logs one line that starts with `RTP: nothing from`, and no other until packets have come again. It logs nothing for a group that has had no packet since the driver joined it.
+- The driver logs one line that starts with `RTP: nothing from`, and no other until packets have come again. It logs no such line for a group that has had no packet since the driver joined it.
+- A stream that has never had a packet gets one line that starts with `RTP: no packet yet for`, after 10 seconds in which an app used the device. It isn't logged again before Core Audio restarts.
 - `RTP: cannot join` or `RTP: cannot leave` means that macOS refused, with the reason. The driver tries a join again every second.
+- `RTP: already out of` means that macOS had dropped the stream from its group, or that the interface is gone. The driver joins the group again. It logs the line once until packets have come again.
 - With `networkInterface` empty and no route to the group, the driver doesn't join again.
 - The driver misses packets that are sent in the second it is out of the group.
 - If another program on the Mac is in the same group on the same interface, leaving and joining doesn't make the Mac send a new report.
@@ -227,8 +250,9 @@ A switch with IGMP snooping, or a bridge, can stop sending a stream's multicast 
 A stream can fail to start because its interface isn't up yet, for example, or because another program has its port. The driver tries it again after about 1 second, then after 2, 4, 8 and 16 seconds, and then every 30 seconds. It also tries when the stream's interface changes. You don't need to restart Core Audio.
 
 - It tries a receive stream only while an app uses the device.
-- The log says `still could not start` with the stream's name after each try that fails, and `started on a retry` when it runs.
-- A stream that the driver doesn't load, for example because a value in its entry is wrong, isn't tried again. The log says why. Correct the entry, then restart Core Audio.
+- The log says `still could not start` with the stream's name after each try that fails, and `started on a retry` when it runs. macOS keeps those lines only for a few hours.
+- One line that contains `isn't running:` has the reason, and stays in the log for days. The driver logs it once for each reason, and again only if the stream has run in between.
+- A stream that the driver doesn't load, for example because a value in its entry is wrong, isn't tried again. The log says why, on such a line. Correct the entry, then restart Core Audio.
 
 ## ptp.json
 
@@ -241,6 +265,7 @@ PTP is off unless `ptp.json` turns it on:
 - `interface` is a name, an address, or `""` for the interface that the Mac's routing table gives for 224.0.1.129, the PTP group. That can differ from the one it gives for audio groups. A VPN that takes over the default route can pull PTP onto the VPN interface too, so name the interface if you use one.
 - `domain` is 0 to 127, and must be the master's. If it isn't, the log [names the domain that has a master](#when-the-master-is-on-another-domain).
 - `hybrid` sends Delay_Req unicast to the master instead of multicast.
+- The driver sends its multicast PTP packets with a TTL of 1, so they stay inside one subnet. This can't be changed. A PTP master in another subnet never gets them. Delay_Req sent unicast with `hybrid` isn't limited this way.
 - `dscp` is optional: the DSCP mark on every PTP packet the driver sends, 0 to 63. Without it the driver marks them EF (46), as AES67 recommends.
 - `kernelSendTime` is optional, `false` by default. When `true`, the Delay_Req send time (t3) comes from the kernel stamp on the driver's own multicast Delay_Req as it loops back, instead of the time read before sending. This is for testing: it has not been measured on hardware yet ([#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143)), and a stamp later than the real send time would make the path delay look too short. With `hybrid` it only affects the Delay_Req that the driver sends multicast, for example after the master has left the unicast ones unanswered.
 - `grandmaster` is optional, `false` by default. When `true`, the Mac becomes the PTP grandmaster if its domain has none. See [below](#when-there-is-no-grandmaster).
@@ -264,6 +289,7 @@ With `"grandmaster": true`, the Mac gives out PTP time itself when nothing else 
 - Streams get a new time when that happens, and also when the Mac takes over. The driver isn't locked until it has locked to the new grandmaster. What other receivers do at the step hasn't been tested.
 - If two Macs have it on, the one that starts first is the grandmaster and the other follows it. If both start at once, the one with the higher clock identity stops.
 - The time starts at the Mac's system clock and then runs at the rate of its own hardware clock. It isn't traceable to UTC or TAI.
+- That clock stands still while the Mac sleeps. After waking, the driver moves the time on by as long as the Mac slept and sends again at once, as the same grandmaster. The log says `PTP: this Mac slept for 30.0 s: its time as the grandmaster moves on by that`. A receiver that held its time meanwhile should find the time where it expects it. The Mac's own streams stay locked, and their time moves on once, by the same amount, within about a quarter of a second. If another device became the grandmaster meanwhile, the rules above decide which of them stays. If the network interface is gone after waking, the Mac stops being the grandmaster and starts over once it is back. Sleep hasn't been tested on real hardware.
 
 macOS has no hardware timestamps for sent packets, so a Sync carries the time read just before it was sent. How well other devices lock to that hasn't been measured. The log says `PTP: locked to grandmaster ... via this Mac` when the Mac becomes the grandmaster, and `aes67ctl status` shows that line.
 
@@ -394,7 +420,7 @@ The driver follows masters on its own `domain` only. When that domain has had no
 PTP: no master on domain 0; Announces on domain 1 from grandmaster 00-1D-C1-FF-FE-D1-7B-F3
 ```
 
-`aes67ctl status` shows the line on its `domain` row with the time it was logged. What it says, also how many more domains there are, is from that time. The driver logs nothing when it stops being true, because the other domain went quiet or the driver's own domain got a master. The row stays until a later PTP line replaces it: another of these lines, `PTP: locked`, `PTP: not locked (acquiring)` or a `PTP: path delay:` line. When a master returns while the driver is still holding its lock, no new `locked` line comes, so it is the path delay line that ends the row.
+`aes67ctl status` shows the line on its `domain` row with the time it was logged. What it says, also how many more domains there are, is from that time. The driver logs nothing when it stops being true, because the other domain went quiet or the driver's own domain got a master. The row stays until a later PTP line replaces it: another of these lines, `PTP: locked`, `PTP: not locked (acquiring)`, `PTP: not locked (interface not usable)` or a `PTP: path delay:` line. When a master returns while the driver is still holding its lock, no new `locked` line comes, so it is the path delay line that ends the row.
 
 Check which domain the grandmaster is meant to use, then set `domain` in `ptp.json` to it and restart Core Audio. The driver can't use a domain over 127, although it names one if it hears it: a larger value in `ptp.json` turns PTP off. In that case change the grandmaster's domain. The driver never changes domain itself. Announces aren't authenticated, so any device on the network can cause this line.
 

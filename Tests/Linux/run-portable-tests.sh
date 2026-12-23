@@ -100,6 +100,7 @@ run TestStreamsFile     Tests/TestStreamsFile.cpp NetworkEngine/StreamsFile.cpp 
                         NetworkEngine/StreamChannelMapper.cpp Driver/SDPParser.cpp Shared/Types.cpp
 run TestChannelAllocator Tests/TestChannelAllocator.cpp NetworkEngine/ChannelAllocator.cpp NetworkEngine/Json.cpp \
                         NetworkEngine/StreamChannelMapper.cpp Driver/SDPParser.cpp Shared/Types.cpp
+run TestStreamLifecycle Tests/TestStreamLifecycle.cpp NetworkEngine/StreamChannelMapper.cpp Shared/Types.cpp
 EXTRA_DEFS=("-DAES67_CONTROL_MESSAGES_DIR=\"$ROOT/Tests/ControlMessages\"")
 run TestControlMessages Tests/TestControlMessages.cpp NetworkEngine/Control/ControlMessages.cpp \
                         NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp \
@@ -116,7 +117,8 @@ run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Args.cpp Tools/aes6
                         Tools/aes67ctl/PacketProbe.cpp Tools/aes67ctl/PlayCheck.cpp \
                         Tools/aes67ctl/Ravenna.cpp NetworkEngine/Discovery/RTSPClient.cpp \
                         NetworkEngine/Discovery/SAPListener.cpp NetworkEngine/StreamSetup.cpp \
-                        NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
+                        NetworkEngine/NetworkInterfaceDetection.cpp NetworkEngine/Json.cpp \
+                        NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
 EXTRA_LIBS=()
@@ -172,6 +174,9 @@ run TestRTPReceiverPackets Tests/TestRTPReceiverPackets.cpp "${RTP_RECEIVE[@]}"
 run TestRTPReceiver     Tests/TestRTPReceiver.cpp "${RTP_RECEIVE[@]}"
 run TestClockRecovery   Tests/TestClockRecovery.cpp "${RTP_RECEIVE[@]}"
 run TestRTPTransmitter  Tests/TestRTPTransmitter.cpp NetworkEngine/RTP/RTPTransmitter.cpp "${RTP_COMMON[@]}"
+run TestStreamRecovery  Tests/TestStreamRecovery.cpp NetworkEngine/RTP/RTPTransmitter.cpp \
+                        NetworkEngine/RTP/RtcpReporter.cpp NetworkEngine/RTP/RtcpSession.cpp \
+                        NetworkEngine/RTP/RtcpPacket.cpp "${RTP_COMMON[@]}"
 run TestTxMediaClock    Tests/TestTxMediaClock.cpp NetworkEngine/RTP/RTPTransmitter.cpp "${RTP_RECEIVE[@]}"
 RTP_DEFS=("${EXTRA_DEFS[@]}")
 EXTRA_DEFS+=(-DAES67_LOAD_TEST_HOOK)

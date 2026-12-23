@@ -185,6 +185,9 @@ public:
     bool joinGroup();
     /// Whether the last open, leaveGroup() or joinGroup() left it in the group
     bool inGroup() const { return inGroup_; }
+    /// Whether the last leaveGroup() found that the socket was already out of
+    /// the group, or that the interface is gone
+    bool lostMembership() const { return lostMembership_; }
 
     /// Whether this is an open multicast receiver that joined on a known
     /// interface. With none, joining again could land on another one.
@@ -205,6 +208,10 @@ public:
 private:
     bool isMulticast() const;
 
+    // One setsockopt() each. False with the reason in errno
+    bool addMembership() const;
+    bool dropMembership() const;
+
     /// Closes the socket and keeps why for openFailure(). @return false
     bool failOpen(const char* what, int error);
 
@@ -214,6 +221,7 @@ private:
     in_addr sender_{};  // receiver: the only host to accept packets from (0.0.0.0: any)
     unsigned joinedInterfaceIndex_{0};  // interface the group was joined on (for the leave)
     bool inGroup_{false};
+    bool lostMembership_{false};
     std::string openFailure_;
 };
 

@@ -125,6 +125,18 @@ bool setMembership(int fd, const sockaddr_in& group, unsigned interfaceIndex, in
                         sizeof(request)) == 0;
 }
 
+/// Join or leave as RTPSocket does: the socket can already be out of the group,
+/// or still in it.
+bool changeMembership(int fd, const sockaddr_in& group, unsigned interfaceIndex, in_addr source, bool isJoining) {
+    if (setMembership(fd, group, interfaceIndex, source, isJoining)) return true;
+    if (!isJoining) return errno == EADDRNOTAVAIL;
+    if (source.s_addr != 0 && errno == EADDRNOTAVAIL && setMembership(fd, group, interfaceIndex, source, false) &&
+        setMembership(fd, group, interfaceIndex, source, true)) {
+        return true;
+    }
+    return errno == EADDRINUSE;
+}
+
 /// A socket that hears `group`, or -1 with the reason in errno. Bound to the
 /// group's address, so it takes no unicast packet from a receive stream that
 /// uses the same port.
@@ -216,10 +228,19 @@ bool RtcpReporter::openSockets(Entry& entry, unsigned interfaceIndex) {
     const sockaddr_in address = rtcpAddress(entry.stream);
     const std::string name = forLog(entry.stream.name, kMaxLoggedName);
     entry.interfaceIndex = interfaceIndex;
+    // Unmarked reports still arrive: a failure only costs their priority
+    const auto mark = [&](int fd) {
+        if (setDscp(fd, entry.stream.dscp)) return;
+        AES67_LOGF("RTCP: reports for '%s' are sent unmarked: cannot set DSCP %u (%s)", name.c_str(),
+                   static_cast<unsigned>(entry.stream.dscp), std::strerror(errno));
+    };
     if (isUnicastReceiver(entry)) {
         entry.receiving.reset(-1);  // the new one needs its port
         entry.receiving.reset(openUnicastReceiving(address, interfaceIndex, entry.stream.ttl));
-        if (entry.receiving.fd() >= 0) return true;
+        if (entry.receiving.fd() >= 0) {
+            mark(entry.receiving.fd());
+            return true;
+        }
         AES67_NOTICEF("WARNING: RTCP: no reports for '%s': can't use port %u (%s)", name.c_str(),
                       static_cast<unsigned>(ntohs(address.sin_port)), std::strerror(errno));
         return false;
@@ -230,6 +251,7 @@ bool RtcpReporter::openSockets(Entry& entry, unsigned interfaceIndex) {
                       std::strerror(errno));
         return false;
     }
+    mark(entry.sending.fd());
     if (isMulticast(address.sin_addr)) {
         entry.receiving.reset(openReceiving(address, interfaceIndex, entry.stream.source));
         entry.isInGroup = entry.receiving.fd() >= 0;
@@ -283,7 +305,7 @@ bool RtcpReporter::setInGroup(unsigned interfaceIndex, in_addr group, bool isInG
         if (entry->interfaceIndex != interfaceIndex && entry->interfaceIndex != 0) continue;
         const sockaddr_in address = rtcpAddress(entry->stream);
         if (address.sin_addr.s_addr != group.s_addr) continue;
-        if (setMembership(entry->receiving.fd(), address, entry->interfaceIndex, entry->stream.source, isInGroup)) {
+        if (changeMembership(entry->receiving.fd(), address, entry->interfaceIndex, entry->stream.source, isInGroup)) {
             entry->isInGroup = isInGroup;
         } else {
             error = errno;

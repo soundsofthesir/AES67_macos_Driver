@@ -44,7 +44,9 @@ namespace AES67 {
 /// rejoins come when they would have come without it.
 ///
 /// A silence is logged once, and only if a stream of the group had received
-/// packets since the last such line. A sender that is off is not logged.
+/// packets since the last such line. A sender that is off is not logged here:
+/// StreamManager logs a stream that never got a packet (FirstPacketWatch). That
+/// a stream was already out of the group is logged once for a silence too.
 ///
 /// Not thread-safe. Not for the receive or IO threads: it allocates and logs.
 class GroupRejoin {
@@ -134,6 +136,7 @@ private:
         bool allLeft{false};
         bool logSilence{false};     // packets came since the last silence logged
         bool failureLogged{false};  // since the last rejoin that worked
+        bool lossLogged{false};     // a lost membership, since packets last came
     };
 
     /// For a group without members. If they went while it was left, the other
@@ -158,7 +161,10 @@ private:
         } else if (isHeard) {
             group.changeCheckNs.reset();
         }
-        if (heard.received > group.received) group.logSilence = true;
+        if (heard.received > group.received) {
+            group.logSilence = true;
+            group.lossLogged = false;
+        }
         group.received = heard.received;
         group.unusable = heard.unusable;
 
@@ -190,6 +196,11 @@ private:
             if (!socket->leaveGroup()) {
                 logFailure(key, group, "leave");
                 group.allLeft = false;
+            } else if (socket->lostMembership() && !group.lossLogged) {
+                group.lossLogged = true;
+                AES67_NOTICEF("RTP: already out of %s on '%s': macOS dropped it, or the interface is gone. Joining it "
+                              "again",
+                              groupName(key).text, interfaceName(key).text);
             }
         }
         if (others != nullptr && !others->leaveGroup(key.first, in_addr{key.second})) {

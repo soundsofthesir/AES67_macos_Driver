@@ -4,14 +4,29 @@
 # Installs the control channel probe (#27) and restarts Core Audio once.
 # remove.sh takes it all away again. See Docs/Spikes/S5-Control-Channel.md.
 #
-#   sudo Tools/ControlProbe/install.sh [build-dir]
+#   sudo Tools/ControlProbe/install.sh [--yes] [build-dir]
 #
+# It asks before it changes anything. --yes answers for a run without a person.
 # It installs only the paths below, and stops if any of them exists.
 #
 set -u
 
+YES=false
+BUILD=""
+for arg in "$@"; do
+    case "$arg" in
+        --yes) YES=true ;;
+        -*)
+            echo "Unknown option: $arg"
+            echo "Usage: sudo $0 [--yes] [build-dir]"
+            exit 1
+            ;;
+        *) BUILD="$arg" ;;
+    esac
+done
+
 HERE="$(cd "$(dirname "$0")" && pwd)"
-BUILD="${1:-$HERE/../../build-probe}"
+BUILD="${BUILD:-$HERE/../../build-probe}"
 BUILT_DRIVER="$BUILD/Tools/AES67ControlProbe.driver"
 BUILT_CLIENT="$BUILD/Tools/AES67ControlProbeClient"
 
@@ -43,8 +58,12 @@ echo "  - the service's program and two test key files: $PROBE_DIR"
 echo "Then it restarts Core Audio once. All sound on this Mac stops for a few"
 echo "seconds, and some apps may need to be started again."
 echo ""
-read -p "Continue? (y/N): " -n 1 -r
-echo
+if [ "$YES" = true ]; then
+    REPLY=y
+else
+    read -p "Continue? (y/N): " -n 1 -r
+    echo
+fi
 if [[ ! $REPLY =~ ^[Yy]$ ]]; then
     echo "Nothing was changed."
     exit 0

@@ -7,6 +7,7 @@
 #include "RTPReceiver.h"
 #include "SimpleRTP.h"
 #include "StartFailure.h"
+#include "../StreamTrim.h"
 #include "../Clock/ClockSourceSetting.h"
 #include "../Clock/HostTime.h"
 #include "../LogText.h"
@@ -38,12 +39,14 @@ RTPReceiver::RTPReceiver(
     const SDPSession& sdp,
     const ChannelMapping& mapping,
     RxContext context,
-    const std::string& networkInterface
+    const std::string& networkInterface,
+    double trimDb
 )
     : sdp_(sdp)
     , mapping_(mapping)
     , context_(context)
     , bytesPerSample_(sdp.encoding == "L16" ? 2 : 3)
+    , trimGain_(trimGain(trimDb))
     , networkInterface_(networkInterface)
 {
     // The interface is resolved at each start(), never here: its address or
@@ -265,7 +268,14 @@ std::vector<RtpPlacement::Reanchor> RTPReceiver::reanchorsAfterStop() const {
         reanchorsKept_.begin(), reanchorsKept_.begin() + static_cast<std::ptrdiff_t>(reanchorsKeptCount_));
 }
 
+bool RTPReceiver::hadPackets() const {
+    const StatisticsSnapshot stats = stats_.snapshot();
+    return hadPacketsBefore_.load() || stats.packetsReceived > 0 || stats.malformedPackets > 0 ||
+           foreignDrops_.load(std::memory_order_relaxed) > 0;
+}
+
 void RTPReceiver::resetStatistics() {
+    if (hadPackets()) hadPacketsBefore_.store(true);
     stats_.reset();
     margins_.clear();
     for (auto* counter : {&lateDrops_, &earlyDrops_, &foreignDrops_, &missedPlayout_, &reanchors_, &timestampResyncs_,
@@ -426,10 +436,7 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     arrivalHostTime_ = arrivalHostTime;
     // Exactly the stream's channels for one packet time (#59): the payload
     // alone can't tell 24 frames of 16 channels from 48 of 8
-    const size_t bytesPerFrame = bytesPerSample_ * sdp_.numChannels;
-    const size_t frames = bytesPerFrame > 0 ? packet.payloadSize / bytesPerFrame : 0;
-    const bool sizeMatches = bytesPerFrame > 0 && packet.payloadSize % bytesPerFrame == 0 &&
-                             acceptsPacketFrames(sdp_, frames) && frames <= kMaxFramesPerPacket;
+    const size_t frames = acceptedPayloadFrames(sdp_, packet.payloadSize);
 
     // Reject a structurally unusable packet before it becomes the timestamp
     // reference. Otherwise a single bad packet (the wrong payload type or a
@@ -437,7 +444,7 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     // count in continuity_, and the next valid packet is then dropped for a
     // timestamp step that never happened (#144). A forged zero-length packet
     // could do this forever, one real packet at a time.
-    if (!validatePacket(packet) || !packet.payload || !sizeMatches) {
+    if (!validatePacket(packet) || !packet.payload || frames == 0) {
         const bool headerFits = packet.header.version == 2 && packet.header.payloadType == sdp_.payloadType;
         rejectMalformed(packet, headerFits ? MalformedReason::Size : MalformedReason::Header);
         return;
@@ -653,6 +660,9 @@ size_t RTPReceiver::decode(const uint8_t* payload, size_t payloadSize) {
             decodeBuffer_[i] = (static_cast<int32_t>(raw) >> 8) / 8388608.0f;
         }
     }
+    // Before the device's input volume. A boost may go past full scale:
+    // floats hold it, so the volume or the app can still bring it down
+    applyTrim(decodeBuffer_.data(), samples, trimGain_);
     return frames;
 }
 

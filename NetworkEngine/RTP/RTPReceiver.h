@@ -71,11 +71,13 @@ public:
     /// @param mapping Channel mapping from stream channels to device channels.
     /// @param context Device clock, network time mapping, IO routing and link offset.
     /// @param networkInterface Interface name ("en0") or IP to bind multicast. Empty = INADDR_ANY.
+    /// @param trimDb Level correction of the received audio, in dB.
     RTPReceiver(
         const SDPSession& sdp,
         const ChannelMapping& mapping,
         RxContext context,
-        const std::string& networkInterface = ""
+        const std::string& networkInterface = "",
+        double trimDb = 0.0
     );
 
     ~RTPReceiver();
@@ -118,6 +120,9 @@ public:
     /// What was wrong with the last packet counted as malformed, for the log.
     /// Empty if there was none.
     std::string lastMalformedText() const;
+    /// Whether a packet ever came, in this run or an earlier one, also one the
+    /// stream couldn't use.
+    bool hadPackets() const;
     /// Zero every counter. start() does this too, so they all cover one run.
     void resetStatistics();
 
@@ -193,7 +198,7 @@ private:
     void rejectMalformed(const RTP::RTPPacket& packet, MalformedReason reason);
     void countMalformed(LastMalformed what);
 
-    /// Decode into decodeBuffer_ (interleaved floats); returns frames, 0 if rejected.
+    /// Decode into decodeBuffer_ (interleaved floats, with the trim); returns frames, 0 if rejected.
     size_t decode(const uint8_t* payload, size_t payloadSize);
 
     /// Count a packet of this stream's sender.
@@ -215,6 +220,7 @@ private:
     ChannelMapping mapping_;
     RxContext context_;
     size_t bytesPerSample_;
+    const float trimGain_;
 
     // RTP socket
     RTP::RTPSocket rtpSocket_;
@@ -244,6 +250,7 @@ private:
 
     // Statistics
     Statistics stats_;
+    std::atomic<bool> hadPacketsBefore_{false};  // before the counters were last zeroed
     RtpSequenceTracker sequence_;  // receive thread only
     uint64_t arrivalHostTime_{0};  // of the packet in processPacket(); receive thread only
     RtpReceptionStats reception_;

@@ -54,16 +54,17 @@ check "list takes no arguments" '[ $? -eq 2 ]'
 "$CTL" lsit >/dev/null 2>"$DIR/err"
 check "an unknown command is a usage error" '[ $? -eq 2 ] && grep -q "unknown command: lsit" "$DIR/err"'
 
-# doctor reads both files, and one it can't use doesn't stop the rest (#354)
+# doctor reads both files, and one it can't use doesn't stop the rest (#354),
+# but makes it exit with 1 (#567)
 doctorRun() { "$CTL" doctor >"$DIR/out" 2>"$DIR/err"; }
 doctorRun
-check "doctor without a ptp.json says nothing about it" 'grep -q "driver installed" "$DIR/out" && [ ! -s "$DIR/err" ]'
+check "doctor without a ptp.json says nothing about it" '[ $? -eq 0 ] && grep -q "driver installed" "$DIR/out" && ! grep -q "ptp.json" "$DIR/out" && [ ! -s "$DIR/err" ]'
 echo "not json" >"$AES67_PTP_CONFIG_PATH"
 doctorRun
-check "doctor reports a broken ptp.json and goes on" 'grep -q "ptp.json: .*leaves PTP off" "$DIR/err" && grep -q "driver installed" "$DIR/out"'
+check "doctor fails for a broken ptp.json and goes on" '[ $? -eq 1 ] && grep -q "^FAIL  .*ptp.json: .*leaves PTP off" "$DIR/out" && grep -q "driver installed" "$DIR/out"'
 printf '{"x\033[2J": [1]}' >"$AES67_PTP_CONFIG_PATH"
 doctorRun
-check "doctor prints a control character in ptp.json's error as ?" 'grep -qF "x?[2J" "$DIR/err" && ! grep -q "$(printf "\033")" "$DIR/err"'
+check "doctor prints a control character in ptp.json's error as ?" 'grep -qF "x?[2J" "$DIR/out" && ! grep -q "$(printf "\033")" "$DIR/out"'
 # setup checks the file as it would rewrite it: without unknown keys, and with an
 # escape code written as \u001b. DEL stays as it is, so its error can quote one.
 # On the group that has output 1, or setup stops at the channels first
@@ -85,13 +86,54 @@ check "doctor only warns for an interface in the files that is a bridge" '[ $? -
 AES67_CONFIG_PATH="$DIR/bridge.json" "$CTL" setup --interface lo0 --send 239.69.250.9 --no-ptp --no-restart >"$DIR/out" 2>/dev/null
 check "setup accepts a bridge that has members" '[ $? -eq 0 ] && grep -qF "warn  lo0 is a bridge;" "$DIR/out" && grep -q "239.69.250.9" "$DIR/bridge.json"'
 unset AES67_IFCONFIG_PATH
+# An interface that this Mac doesn't have, for PTP that is on, then off (#576)
+echo '{"enabled": true, "interface": "gone0"}' >"$AES67_PTP_CONFIG_PATH"
+doctorRun
+check "doctor fails for an interface in the files that isn't there" '[ $? -eq 1 ] && grep -qF "FAIL  gone0 (ptp.json) not found" "$DIR/out"'
+echo '{"enabled": false, "interface": "gone0"}' >"$AES67_PTP_CONFIG_PATH"
+doctorRun
+check "but not if PTP is off" '[ $? -eq 0 ] && ! grep -q gone0 "$DIR/out"'
 cp "$AES67_CONFIG_PATH" "$DIR/kept.json"
 echo "not json" >"$AES67_PTP_CONFIG_PATH"
 echo "not json" >"$AES67_CONFIG_PATH"
 doctorRun
-check "doctor reports both files when both are broken" 'grep -q "ptp.json: " "$DIR/err" && grep -q "streams.json " "$DIR/err" && grep -q "driver installed" "$DIR/out"'
-mv "$DIR/kept.json" "$AES67_CONFIG_PATH"
+check "doctor fails for both files when both are broken" '[ $? -eq 1 ] && grep -q "^FAIL  .*ptp.json: " "$DIR/out" && grep -q "^FAIL  .*streams.json " "$DIR/out" && grep -q "driver installed" "$DIR/out"'
 rm "$AES67_PTP_CONFIG_PATH"
+doctorRun
+check "doctor fails for a broken streams.json alone" '[ $? -eq 1 ] && grep -q "^FAIL  .*streams.json " "$DIR/out"'
+mv "$DIR/kept.json" "$AES67_CONFIG_PATH"
+
+# The driver reads through a symlink, so doctor judges the file it points to.
+# The other commands refuse a symlink
+ln -s "$AES67_CONFIG_PATH" "$DIR/streams-link.json"
+ln -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-link.json"
+linkRun() { AES67_CONFIG_PATH="$DIR/streams-link.json" AES67_PTP_CONFIG_PATH="$DIR/ptp-link.json" "$CTL" "$@" >"$DIR/out" 2>"$DIR/err"; }
+echo '{"enabled": false, "interface": "lo0"}' >"$AES67_PTP_CONFIG_PATH"
+linkRun doctor
+check "doctor only warns for symlinks to good files" '[ $? -eq 0 ] && grep -q "^warn  .*ptp-link.json is a symlink" "$DIR/out" && grep -q "^warn  .*streams-link.json is a symlink" "$DIR/out"'
+echo "not json" >"$AES67_PTP_CONFIG_PATH"
+linkRun doctor
+check "doctor fails for a symlink to a broken file" '[ $? -eq 1 ] && grep -q "^FAIL  .*ptp-link.json: .*leaves PTP off" "$DIR/out"'
+linkRun list
+check "list refuses a symlink" '[ $? -eq 1 ] && grep -q "streams-link.json is a symlink" "$DIR/err"'
+
+# A file that can't be read without sudo may be a good one. Root can read any
+# file, and CI runs this as root, so doctor then runs as nobody. That user
+# can't get into $DIR or a home directory: everything it needs goes in /tmp
+SHARED="$(mktemp -d /tmp/aes67ctl-test.XXXXXX)"
+trap 'rm -rf "$DIR" "$SHARED"' EXIT
+mkdir "$SHARED/AES67Driver.driver"
+cp "$CTL" "$SHARED/aes67ctl"
+cp "$AES67_CONFIG_PATH" "$SHARED/streams.json"
+echo '{"enabled": false}' >"$SHARED/ptp.json"
+chmod 755 "$SHARED" "$SHARED/AES67Driver.driver" "$SHARED/aes67ctl"
+chmod 000 "$SHARED/streams.json" "$SHARED/ptp.json"
+withoutRoot() { if [ "$(id -u)" -eq 0 ]; then sudo -n -u nobody "$@"; else "$@"; fi; }
+(cd "$SHARED" && withoutRoot env AES67_CONFIG_PATH="$SHARED/streams.json" AES67_PTP_CONFIG_PATH="$SHARED/ptp.json" \
+    AES67_DRIVER_PATH="$SHARED/AES67Driver.driver" "$SHARED/aes67ctl" doctor) >"$DIR/out" 2>"$DIR/err"
+code=$?
+check "doctor only warns for files it can't read without sudo (got $code: $(cat "$DIR/out" "$DIR/err"))" '[ "$code" -eq 0 ] && grep -q "^warn  can.t read .*ptp.json without sudo" "$DIR/out" && grep -q "^warn  can.t read .*streams.json without sudo" "$DIR/out"'
+rm -f "$AES67_PTP_CONFIG_PATH"
 
 "$CTL" remove 239.69.250.3 --no-restart >/dev/null
 check "a group is removed" '[ $? -eq 0 ] && ! "$CTL" list | grep -q 239.69.250.3'
@@ -224,6 +266,17 @@ check "list shows a receive stream's source address" '"$CTL" list | grep -q "  f
 "$CTL" add receive 239.69.252.1 --interface lo0 --no-restart >/dev/null
 check "adding the stream again clears it" '[ $? -eq 0 ] && "$CTL" list | grep -q 239.69.252.1 && ! "$CTL" list | grep -q "  from "'
 
+# A trim is set by hand. list shows it, and a replacement that keeps it says so (#172)
+rm -f "$AES67_CONFIG_PATH"
+"$CTL" add receive 239.69.252.5 --interface lo0 --no-restart >"$DIR/out"
+check "add and list say nothing of a trim without one" '! grep -q trim "$DIR/out" && ! "$CTL" list | grep -q trim'
+sed -i.orig 's/"networkInterface": "lo0"/"networkInterface": "lo0", "trimDb": -6.5/' "$AES67_CONFIG_PATH"
+check "list shows the trim" '"$CTL" list | grep -q "239.69.252.5:5004 .*  trim -6.5 dB$"'
+"$CTL" add receive 239.69.252.5 --interface lo0 --no-restart >"$DIR/out"
+check "add says that the replacement keeps the trim" '[ $? -eq 0 ] && grep -q "239.69.252.5 .*  lo0  trim -6.5 dB kept" "$DIR/out" && "$CTL" list | grep -q "  trim -6.5 dB$"'
+setupRun --receive 239.69.252.5 --send 239.69.252.6
+check "and so does setup, only for that stream" '[ $? -eq 0 ] && grep -q "^receive  239.69.252.5 .*  trim -6.5 dB kept" "$DIR/out" && grep -q "^send     239.69.252.6 .*  lo0$" "$DIR/out"'
+
 # The device's latency is set by hand in the same file (#169)
 echo '{"version": "1.0", "latencyMs": 4.5, "streams": []}' >"$AES67_CONFIG_PATH"
 "$CTL" add receive 239.69.252.2 --interface lo0 --no-restart >/dev/null
@@ -257,15 +310,25 @@ rm -f "$AES67_CONFIG_PATH"
 "$CTL" add receive 239.69.253.2 --interface lo0 --no-restart >/dev/null
 sed -i.orig -e 's/"connectionAddress": "239.69.253.1"/"connectionAddress": "192.0.2.9"/' \
     -e 's/"networkInterface": "lo0"/"networkInterface": "127.0.0.1"/' "$AES67_CONFIG_PATH"
+echo '{"enabled": true, "interface": "lo0"}' >"$AES67_PTP_CONFIG_PATH"
 "$CTL" status >"$DIR/out" 2>&1
 check "status doesn't fail for a unicast send stream" '[ $? -eq 0 ] && grep -q "^send     192.0.2.9 .*  127.0.0.1  unicast, not probed$" "$DIR/out"'
 check "status listens on an interface set by its address" 'grep -q "^receive  239.69.253.2 .*  127.0.0.1  no packets" "$DIR/out"'
 if pgrep -x coreaudiod >/dev/null; then
     check "status says that it can't read the log" 'grep -q "^ptp      lock unknown: " "$DIR/out"'
 fi
+rm -f "$AES67_PTP_CONFIG_PATH"
+"$CTL" status >"$DIR/out" 2>&1
+check "status says that there is no ptp.json (#576)" '[ $? -eq 0 ] && grep -q "^ptp      .*; no ptp.json now$" "$DIR/out"'
 sed -i.orig 's/^{/{"clockSource": "mac",/' "$AES67_CONFIG_PATH"
 "$CTL" status >"$DIR/out" 2>&1
 check "status says that clockSource keeps PTP off" '[ $? -eq 0 ] && grep -qF "ptp      off: \"clockSource\" in streams.json is \"mac\"" "$DIR/out"'
+sed -i.orig 's/"enabled": true/"enabled": false/' "$AES67_CONFIG_PATH"
+"$CTL" status >"$DIR/out" 2>&1
+check "status shows disabled streams, and doesn't say there are none (#575)" '[ $? -eq 0 ] && grep -q "^receive  239.69.253.2 .*  disabled$" "$DIR/out" && ! grep -q "no streams in" "$DIR/out"'
+echo '{"version": "1.0", "streams": [{"enabled": true, "sdp": {"port": "not a number"}, "mapping": {}}]}' >"$AES67_CONFIG_PATH"
+"$CTL" status >"$DIR/out" 2>&1
+check "status says that an entry can't be read (#575)" '[ $? -eq 0 ] && grep -qF "1 entry in $AES67_CONFIG_PATH can'"'"'t be read, and the driver skips it" "$DIR/out" && ! grep -q "no streams in" "$DIR/out"'
 unset AES67_LOG_TOOL_PATH
 
 # keepalive looks at the file every 5 s, and logs a problem once (#515). With

@@ -75,6 +75,8 @@ public:
     bool waiting() const { return running() > 0; }
 
 private:
+    friend struct NmosStreamsTestAccess;  // Tests/Fuzz/FuzzNmos.cpp
+
     struct Service {
         MdnsService mdns;
         bool registry{false};
@@ -96,7 +98,8 @@ private:
 
     struct Description {
         std::optional<DiscoveredSession> session;
-        std::string problem;  ///< "" without a session: it has no audio
+        std::string problem;  ///< the line to print; "" without a session: it has no audio
+        std::optional<UnreadableStream> unreadable{};  ///< without its text
     };
     struct Stream {
         enum class State { Waiting, Asked, Read, Failed };

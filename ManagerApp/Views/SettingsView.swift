@@ -213,14 +213,6 @@ struct NetworkSettings: View {
 struct DriverSettings: View {
     @EnvironmentObject var driverManager: DriverManager
 
-    private var appVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? localized("Unknown")
-    }
-
-    private var buildNumber: String {
-        Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? localized("Unknown")
-    }
-
     var body: some View {
         Form {
             Section("Driver Status") {
@@ -231,11 +223,13 @@ struct DriverSettings: View {
                     StatusBadge(isConnected: driverManager.isDriverLoaded)
                 }
 
-                HStack {
-                    Text("Version")
-                    Spacer()
-                    Text(appVersion)
-                        .foregroundColor(.secondary)
+                if let version = driverManager.driverVersion {
+                    HStack {
+                        Text("Version")
+                        Spacer()
+                        Text(verbatim: version)
+                            .foregroundColor(.secondary)
+                    }
                 }
 
                 HStack {

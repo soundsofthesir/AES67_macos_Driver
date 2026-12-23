@@ -7,6 +7,7 @@
 #include "RTPTransmitter.h"
 #include "SimpleRTP.h"
 #include "StartFailure.h"
+#include "../StreamTrim.h"
 #include "CriticalWait.h"
 #include "../../Driver/DebugLog.h"
 #include "../Clock/HostTime.h"
@@ -43,13 +44,15 @@ RTPTransmitter::RTPTransmitter(
     const ChannelMapping& mapping,
     TxContext context,
     const std::string& networkInterface,
-    uint8_t dscp
+    uint8_t dscp,
+    double trimDb
 )
     : sdp_(sdp)
     , mapping_(mapping)
     , context_(context)
     , networkInterface_(networkInterface)
     , dscp_(dscp)
+    , trimGain_(trimGain(trimDb))
     , framesPerPacket_(framesPerPacketFor(sdp))
     , maxLatePackets_(maxLatePackets(framesPerPacket_, sdp.sampleRate))
     , timeline_(framesPerPacket_, parseMediaClockOffset(sdp.mediaClockType), maxLatePackets_)
@@ -287,6 +290,9 @@ void RTPTransmitter::sendPosition(int64_t position, uint32_t timestamp) {
     const size_t frames = framesPerPacket_;
     // Unwritten positions (no client running, or not yet written) read as silence
     buffer_->read(position, frames, audioBuffer_.data(), sdp_.numChannels, 0);
+    // On this stream's copy of the mix, which has the device's output volume
+    // in it already. The encoder clips what a boost takes past full scale
+    applyTrim(audioBuffer_.data(), frames * sdp_.numChannels, trimGain_);
 
     uint8_t* payload = payloadBuffer_.data();
     size_t payloadSize = 0;

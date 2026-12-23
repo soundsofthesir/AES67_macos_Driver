@@ -341,6 +341,9 @@ void testBadValuesOnlyLoseTheirEntry() {
         {"dscp 64 (#48)", replaced(base, "\"networkInterface\": \"\"", "\"networkInterface\": \"\", \"dscp\": 64")},
         {"dscp -1 (#48)", replaced(base, "\"networkInterface\": \"\"", "\"networkInterface\": \"\", \"dscp\": -1")},
         {"dscp as a string (#48)", replaced(base, "\"networkInterface\": \"\"", "\"networkInterface\": \"\", \"dscp\": \"34\"")},
+        {"trimDb 20.5 (#172)", replaced(base, "\"networkInterface\": \"\"", "\"networkInterface\": \"\", \"trimDb\": 20.5")},
+        {"trimDb -21 (#172)", replaced(base, "\"networkInterface\": \"\"", "\"networkInterface\": \"\", \"trimDb\": -21")},
+        {"trimDb as a string (#172)", replaced(base, "\"networkInterface\": \"\"", "\"networkInterface\": \"\", \"trimDb\": \"3\"")},
     };
 
     for (const auto& c : cases) {
@@ -389,6 +392,30 @@ void testDscpIsOptionalAndRoundTrips() {
     CHECK(loaded.entries[0].config->dscp == 34, "no field reads as 34");
     CHECK(loaded.entries[1].config->dscp == 10, "10 is kept, got " << int(loaded.entries[1].config->dscp));
     CHECK(loaded.entries[2].config->dscp == 63, "63 is kept, got " << int(loaded.entries[2].config->dscp));
+}
+
+void testTrimIsOptionalAndRoundTrips() {
+    std::cout << "#172: a stream's trim defaults to 0 dB and a set value is saved" << std::endl;
+    CHECK(entryText(makeConfig("Plain")).find("trimDb") == std::string::npos, "0 dB is not written");
+
+    const std::string path = testDir() + "/trim.json";
+    StreamConfigManager manager;
+    manager.setConfigPath(path);
+    const std::vector<double> trims = {0.0, -6.5, kMinTrimDb, kMaxTrimDb};
+    std::vector<PersistedStreamConfig> configs;
+    for (const double trim : trims) {
+        configs.push_back(makeConfig("Trim"));
+        configs.back().trimDb = trim;
+    }
+    CHECK(manager.saveConfig(configs), "should save");
+    const LoadedStreamConfig loaded = manager.loadConfig();
+    CHECK(loaded.entries.size() == trims.size(), "every entry should come back");
+    if (loaded.entries.size() != trims.size()) return;
+    for (size_t i = 0; i < trims.size(); ++i) {
+        const auto& config = loaded.entries[i].config;
+        CHECK(config && config->trimDb == trims[i], trims[i] << " dB should be kept");
+        CHECK(config && config->otherFields.empty(), "trimDb is a known field");
+    }
 }
 
 void testClockReferencesRoundTrip() {
@@ -1001,6 +1028,7 @@ int main() {
     testOldFormatStillLoads();
     testBadValuesOnlyLoseTheirEntry();
     testDscpIsOptionalAndRoundTrips();
+    testTrimIsOptionalAndRoundTrips();
     testClockReferencesRoundTrip();
     testCorruptFileIsBackedUpAndKept();
     testKeptEntriesAreWrittenBack();

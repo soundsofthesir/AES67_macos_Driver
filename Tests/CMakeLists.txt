@@ -186,6 +186,19 @@ target_include_directories(TestChannelAllocator PRIVATE
 
 target_compile_features(TestChannelAllocator PRIVATE cxx_std_17)
 
+# Test: how one stream starts, stops and is tried again (#141)
+add_executable(TestStreamLifecycle
+    TestStreamLifecycle.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestStreamLifecycle PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestStreamLifecycle PRIVATE cxx_std_17)
+
 # Test: the driver's messages to the apps as JSON (#27)
 add_executable(TestControlMessages
     TestControlMessages.cpp
@@ -240,6 +253,7 @@ add_executable(TestAes67ctl
     ../Tools/aes67ctl/Ravenna.cpp
     ../NetworkEngine/Discovery/SAPListener.cpp
     ../NetworkEngine/Discovery/RTSPClient.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
     ../NetworkEngine/StreamSetup.cpp
     ../NetworkEngine/Json.cpp
     ../NetworkEngine/StreamConfig.cpp
@@ -576,6 +590,29 @@ target_include_directories(TestRtcp PRIVATE
 
 target_compile_features(TestRtcp PRIVATE cxx_std_17)
 
+# Test: streams whose socket was cut off without a visible change (#562)
+add_executable(TestStreamRecovery
+    TestStreamRecovery.cpp
+    ../NetworkEngine/RTP/RTPTransmitter.cpp
+    ../NetworkEngine/RTP/RtcpPacket.cpp
+    ../NetworkEngine/RTP/RtcpReporter.cpp
+    ../NetworkEngine/RTP/RtcpSession.cpp
+    ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPacket.cpp
+    ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../Driver/AudioThreadPriority.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestStreamRecovery PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestStreamRecovery PRIVATE cxx_std_17)
+
 # Test: SAP announcements (RFC 2974)
 add_executable(TestSAPAnnouncer
     TestSAPAnnouncer.cpp
@@ -870,11 +907,13 @@ add_test(NAME RTPReceiverPackets COMMAND TestRTPReceiverPackets)
 add_test(NAME RTPReceiver COMMAND TestRTPReceiver)
 add_test(NAME TimestampContinuity COMMAND TestTimestampContinuity)
 add_test(NAME RTPTransmitter COMMAND TestRTPTransmitter)
+add_test(NAME StreamRecovery COMMAND TestStreamRecovery)
 add_test(NAME GeneratedStreamID COMMAND TestGeneratedStreamID)
 add_test(NAME PcmCodes COMMAND TestPcmCodes)
 add_test(NAME StreamConfig COMMAND TestStreamConfig)
 add_test(NAME StreamsFile COMMAND TestStreamsFile)
 add_test(NAME ChannelAllocator COMMAND TestChannelAllocator)
+add_test(NAME StreamLifecycle COMMAND TestStreamLifecycle)
 add_test(NAME ControlMessages COMMAND TestControlMessages)
 add_test(NAME StreamSetup COMMAND TestStreamSetup)
 add_test(NAME Aes67ctl COMMAND TestAes67ctl)
@@ -942,6 +981,7 @@ endif()
 #   TestClockRecovery            239.69.96.x                 22000-22299
 #   TestIntegrationAudioPath     239.69.69.x                 15000-15299
 #   LoadTest                     239.69.95.x                 16000-16299
+#   TestStreamRecovery           239.69.94.x                 17000-17299
 #   TestPtpTimeReceiver                                                    31319
 #   TestPtpClockSource                                                     31329
 #   TestSAPAnnouncer                                                               19885
@@ -977,11 +1017,13 @@ set(AES67_NETWORK_TESTS
     ClockRecovery
     RTPReceiver
     RTPTransmitter
+    StreamRecovery
     TxMediaClock
     AudioThreadAllocations
     IntegrationAudioPath
     HalExceptions
     SAPAnnouncer
+    Aes67ctl
     PtpTimeReceiver
     PtpClockSource
 )

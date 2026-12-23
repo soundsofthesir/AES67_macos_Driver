@@ -164,6 +164,20 @@ bool RTPSocket::joinGroup() {
     if (inGroup_) {
         return true;
     }
+    inGroup_ = addMembership();
+    // For one sender this can also mean that the socket is still in the group:
+    // a leave fails with it too while the interface is gone (#562). Leave
+    // then, or every later join fails as well
+    if (!inGroup_ && sender_.s_addr != 0 && errno == EADDRNOTAVAIL && dropMembership()) {
+        inGroup_ = addMembership();
+    }
+    if (!inGroup_ && errno == EADDRINUSE) {
+        inGroup_ = true;  // already in the group
+    }
+    return inGroup_;
+}
+
+bool RTPSocket::addMembership() const {
     // Join on the interface by index, not address: a new address on the
     // interface (DHCP renewal, Wi-Fi roam) leaves the membership intact.
     // Index 0 means "let the routing table choose", which only the
@@ -180,13 +194,13 @@ bool RTPSocket::joinGroup() {
         source->sin_family = AF_INET;
         source->sin_len = sizeof(struct sockaddr_in);
         source->sin_addr = sender_;
-        inGroup_ = setsockopt(sockfd_, IPPROTO_IP, MCAST_JOIN_SOURCE_GROUP, &join, sizeof(join)) == 0;
+        return setsockopt(sockfd_, IPPROTO_IP, MCAST_JOIN_SOURCE_GROUP, &join, sizeof(join)) == 0;
     } else if (sender_.s_addr != 0) {
         struct ip_mreq_source mreq {};
         mreq.imr_multiaddr = multicastAddr_.sin_addr;
         mreq.imr_sourceaddr = sender_;
         mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-        inGroup_ = setsockopt(sockfd_, IPPROTO_IP, IP_ADD_SOURCE_MEMBERSHIP, &mreq, sizeof(mreq)) == 0;
+        return setsockopt(sockfd_, IPPROTO_IP, IP_ADD_SOURCE_MEMBERSHIP, &mreq, sizeof(mreq)) == 0;
     } else if (joinedInterfaceIndex_ != 0) {
         struct group_req join {};
         join.gr_interface = joinedInterfaceIndex_;
@@ -194,22 +208,32 @@ bool RTPSocket::joinGroup() {
         group->sin_family = AF_INET;
         group->sin_len = sizeof(struct sockaddr_in);
         group->sin_addr = multicastAddr_.sin_addr;
-        inGroup_ = setsockopt(sockfd_, IPPROTO_IP, MCAST_JOIN_GROUP, &join, sizeof(join)) == 0;
+        return setsockopt(sockfd_, IPPROTO_IP, MCAST_JOIN_GROUP, &join, sizeof(join)) == 0;
     } else {
         struct ip_mreq mreq {};
         mreq.imr_multiaddr = multicastAddr_.sin_addr;
         mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-        inGroup_ = setsockopt(sockfd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) == 0;
+        return setsockopt(sockfd_, IPPROTO_IP, IP_ADD_MEMBERSHIP, &mreq, sizeof(mreq)) == 0;
     }
-    return inGroup_;
 }
 
 bool RTPSocket::leaveGroup() {
+    lostMembership_ = false;
     if (!inGroup_) {
         return true;
     }
+    inGroup_ = !dropMembership();
+    // EADDRNOTAVAIL: not in the group any more, or the interface is gone. The
+    // system can drop a membership without telling the socket (#562)
+    if (inGroup_ && errno == EADDRNOTAVAIL) {
+        inGroup_ = false;
+        lostMembership_ = true;
+    }
+    return !inGroup_;
+}
+
+bool RTPSocket::dropMembership() const {
     // On the interface it was joined on. This also ends a join for one sender
-    int left = 0;
     if (joinedInterfaceIndex_ != 0) {
         struct group_req leave {};
         leave.gr_interface = joinedInterfaceIndex_;
@@ -217,15 +241,13 @@ bool RTPSocket::leaveGroup() {
         group->sin_family = AF_INET;
         group->sin_len = sizeof(struct sockaddr_in);
         group->sin_addr = multicastAddr_.sin_addr;
-        left = setsockopt(sockfd_, IPPROTO_IP, MCAST_LEAVE_GROUP, &leave, sizeof(leave));
+        return setsockopt(sockfd_, IPPROTO_IP, MCAST_LEAVE_GROUP, &leave, sizeof(leave)) == 0;
     } else {
         struct ip_mreq mreq {};
         mreq.imr_multiaddr = multicastAddr_.sin_addr;
         mreq.imr_interface.s_addr = htonl(INADDR_ANY);
-        left = setsockopt(sockfd_, IPPROTO_IP, IP_DROP_MEMBERSHIP, &mreq, sizeof(mreq));
+        return setsockopt(sockfd_, IPPROTO_IP, IP_DROP_MEMBERSHIP, &mreq, sizeof(mreq)) == 0;
     }
-    inGroup_ = left != 0;
-    return !inGroup_;
 }
 
 bool RTPSocket::openTransmitter(const char* multicastIP, uint16_t port, unsigned interfaceIndex, uint8_t ttl) {

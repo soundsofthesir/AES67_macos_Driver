@@ -224,8 +224,8 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 
 [#141](https://github.com/soundsofthesir/AES67_macos_Driver/issues/141) has four parts.
 
-- **Status (steps 1 to 4): none.** The queries exist. Step 1 adds why a stream isn't running: `startFailure()` of `RTPReceiver` and `RTPTransmitter` gives the reason, `StreamManager` stores it with the stream, and `listStreams()` returns it. `SavedStreamInfo::reason` has one for every saved stream that isn't loaded. Part 3 later moves that along with the rest.
-- **Reload (step 6): part 1 and part 3.** Part 1 is `NetworkEngine/StreamsFile.h`, the one place that knows what the file held and whether a save worked. `StreamManager::lastSave()` returns the result of a change's save, once the change has returned. `StreamsFile::changedSinceUse()` says whether someone has edited the file since. Part 3 gives one way to stop and start single streams, also those that are saved but not running.
+- **Status (steps 1 to 4): none.** The queries exist. Step 1 adds why a stream isn't running: `startFailure()` of `RTPReceiver` and `RTPTransmitter` gives the reason, `NetworkEngine/StreamLifecycle.h` stores it with the stream, and `listStreams()` returns it. `SavedStreamInfo::reason` has one for every saved stream that isn't loaded.
+- **Reload (step 6): part 1 and part 3.** Part 1 is `NetworkEngine/StreamsFile.h`, the one place that knows what the file held and whether a save worked. `StreamManager::lastSave()` returns the result of a change's save, once the change has returned. `StreamsFile::changedSinceUse()` says whether someone has edited the file since. Part 3 is `NetworkEngine/StreamLifecycle.h`, the one way to start, stop and restart a single loaded stream. A saved stream that isn't loaded has none: `StreamManager` keeps its entry and still loads it.
 - **Changes (steps 8a and 8b): also part 2.** That is `NetworkEngine/ChannelAllocator.h`. It lets a request be checked against free channels before anything is touched, and puts a stream back on its old channels if its move fails. It undoes one stream's move, not a whole request.
 - **Part 4 (announcing) isn't needed.** It can wait for [#47](https://github.com/soundsofthesir/AES67_macos_Driver/issues/47).
 
@@ -252,7 +252,7 @@ A small driver and client next to the other spikes in `Tools/`, run once on a re
 
 If item 8 shows old values, the driver has to notify on `aess` once a second too. It then no longer sees every read, so the control thread can't use reads to know when to sleep, and step 2 lets it run all the time. If writes fail (1, 2 or 4) or other clients see them (9), steps 1 to 4 still stand if reads pass, and steps 6, 8a and 8b use XPC with a daemon, if item 10 passes. The messages stay the same.
 
-It's worth trying the probe on a CI runner as well. The runners have root, so the driver could perhaps be installed there and tested through Core Audio every night. **[not confirmed]**
+It's worth trying the probe on a CI runner as well. The runners have root, so the driver could perhaps be installed there and tested through Core Audio every night. **[not confirmed]** `.github/workflows/control-probe.yml` tries it, and starts only by hand. [S5](Spikes/S5-Control-Channel.md#on-a-github-runner) says which answers count for a real Mac.
 
 ## Questions for the owner
 

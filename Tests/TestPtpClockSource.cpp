@@ -8,6 +8,7 @@
 //
 
 #include "../NetworkEngine/Clock/PtpClockSource.h"
+#include "NoticeCount.h"
 #include "PtpTestMaster.h"
 #include "TestWait.h"
 #include <atomic>
@@ -133,10 +134,38 @@ void testKeepsTryingWithoutItsInterface() {
     config.receiver.networkInterface = "aes67test9";  // no such interface
     config.retryPeriod = std::chrono::milliseconds(100);
     PtpClockSource source(config, device.clock, device.sampleRate, [&](uint32_t, double) { ++device.rateWrites; });
+    const int before = TestSupport::noticesLogged;
     source.start();
     std::this_thread::sleep_for(std::chrono::milliseconds(500));
     CHECK(!source.receiving() && !source.active() && device.rateWrites == 0, "not receiving, no rate written");
     source.stop();
+    const int logged = TestSupport::noticesLogged - before;
+    CHECK(logged == 1, "one notice says so, not one for each try (" << logged << ")");
+}
+
+// #577: also when it goes later. While PTP is locked the loss of lock is
+// logged instead (testRejoinsWhenItsInterfaceChanges)
+void testInterfaceLossWithoutLockIsLoggedOnce() {
+    std::cout << "#577: an interface that goes while PTP isn't locked is logged once" << std::endl;
+    Device device;
+    std::atomic<bool> isGone{false};
+    PtpClockSource::Config config;
+    config.receiver = receiverConfig();
+    config.retryPeriod = std::chrono::milliseconds(100);
+    config.monitor.interval = std::chrono::milliseconds(100);
+    config.monitor.provider = [&](const std::string& setting, const std::string& destination) {
+        return isGone ? std::nullopt : NetworkInterfaceDetection::currentState(setting, destination);
+    };
+    PtpClockSource source(config, device.clock, device.sampleRate, [](uint32_t, double) {});
+    source.start();
+    CHECK(waitFor([&] { return source.receiving(); }, 5), "starts receiving");
+    const int before = TestSupport::noticesLogged;
+    isGone = true;
+    CHECK(waitFor([&] { return !source.receiving(); }, 5), "gone: not receiving");
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    source.stop();
+    const int logged = TestSupport::noticesLogged - before;
+    CHECK(logged == 1, "one notice, not one for each try (" << logged << ")");
 }
 
 void testFollowsAMaster() {
@@ -283,6 +312,7 @@ void testRejoinsWhenItsInterfaceChanges() {
     CHECK(source.active(), "PTP keeps the clock");
 
     std::optional<NetworkInterfaceDetection::InterfaceState> saved;
+    const int noticesBefore = TestSupport::noticesLogged;
     {
         std::lock_guard<std::mutex> lock(stateMutex);
         saved = state;
@@ -299,11 +329,16 @@ void testRejoinsWhenItsInterfaceChanges() {
     CHECK(last && std::fabs(correction) < 0.001,
           "at PTP's last rate, with no phase correction left in it (" << correction << " ppm, #508)");
     CHECK(waitFor([&] { return !source.status().announcedGrandmaster; }, 1), "and its grandmaster is not announced");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // a few tries
+    const int notices = TestSupport::noticesLogged - noticesBefore;
+    CHECK(notices == 1, "a loss while locked is logged once (" << notices << ", #563, #577)");
     {
         std::lock_guard<std::mutex> lock(stateMutex);
         state = saved;
     }
     CHECK(waitFor([&] { return source.receiving(); }, 2), "back: receiving again");
+    CHECK(TestSupport::noticesLogged > noticesBefore + notices,
+          "and that is logged, so aes67ctl status doesn't go on saying that the interface isn't usable");
     CHECK(waitFor([&] { return source.locked() && source.active(); }, 20), "and PTP takes the clock again");
     source.stop();
 }
@@ -490,6 +525,7 @@ void testTheMacAsGrandmaster() {
 int main() {
     testLeavesTheClockAloneWithoutAMaster();
     testKeepsTryingWithoutItsInterface();
+    testInterfaceLossWithoutLockIsLoggedOnce();
     testFollowsAMaster();
     testADeviceTimelineRestart();
     testActiveFollowsTheDeviceTimeline();
