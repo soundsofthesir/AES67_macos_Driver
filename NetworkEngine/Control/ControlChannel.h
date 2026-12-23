@@ -1,5 +1,5 @@
 /// @file ControlChannel.h
-/// @brief The texts of "aesi", "aess" and "aesl", and the thread that makes them (#27).
+/// @brief The texts of "aesi", "aess", "aesl" and "aesd", and the thread that makes them (#27).
 
 #pragma once
 
@@ -31,22 +31,23 @@ struct ControlChannelTimes {
 /// streams start and stop. So one thread makes the texts, and a getter only
 /// copies the last one.
 ///
-/// The thread sleeps until someone reads the status or the list, or the list
-/// may have changed. After a read it makes both texts again every
-/// Times::refresh until Times::keepOn after the last read.
+/// The thread sleeps until someone reads a text other than "aesi", or what is
+/// in the list or the descriptions may have changed. After a read it makes the
+/// three texts again every Times::refresh until Times::keepOn after the last read.
 ///
 /// mutex_ is held only to copy or swap a text or to set a flag, and nothing
 /// else is locked meanwhile. So any thread but an audio thread may call in
 /// here, with any lock held.
 class ControlChannel {
 public:
-    /// All three run on the control thread with no lock held, and the first
-    /// two also in start(). They may wait for locks. They must not take one
+    /// All run on the control thread with no lock held, and all but listChanged
+    /// also in start(). They may wait for locks. They must not take one
     /// that an audio thread takes: this thread has a low priority.
     struct Sources {
         std::function<DriverStatus()> status;
         std::function<std::vector<ListedStream>()> streams;
         std::function<void()> listChanged;  ///< streamsText() has another list than before
+        std::function<StreamDescriptions()> descriptions{[] { return StreamDescriptions{}; }};
     };
 
     ControlChannel(std::string loadID, Sources sources, ControlChannelTimes times = ControlChannelTimes{})
@@ -79,8 +80,10 @@ public:
     std::string statusText() { return read(statusText_); }
     /// "aesl". Before start() it has the revision 0 and no streams.
     std::string streamsText() { return read(streamsText_); }
+    /// "aesd". Before start() it has no descriptions.
+    std::string descriptionsText() { return read(descriptionsText_); }
 
-    /// Call after a change to what Sources::streams gives.
+    /// Call after a change to what Sources::streams or Sources::descriptions gives.
     void listMayHaveChanged() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
@@ -147,11 +150,12 @@ private:
         }
     }
 
-    /// Makes both texts, and reports another list if `report` is set.
+    /// Makes the three texts, and reports another list if `report` is set.
     /// @return false if that threw. The old texts stay then.
     bool refresh(bool report) {
         return runGuarded("Control channel", [&] {
             std::string status = toText(sources_.status());
+            std::string descriptions = toText(sources_.descriptions());
             StreamList list{revision_, sources_.streams()};
             std::string streams = toText(list);
             // Only this thread writes the texts, so it may read them without the lock
@@ -163,6 +167,7 @@ private:
             {
                 std::lock_guard<std::mutex> lock(mutex_);
                 statusText_.swap(status);
+                descriptionsText_.swap(descriptions);
                 if (changed) streamsText_.swap(streams);
             }
             if (!changed) return;
@@ -180,6 +185,7 @@ private:
     std::condition_variable wake_;
     std::string statusText_{toText(DriverStatus{})};
     std::string streamsText_{toText(StreamList{})};
+    std::string descriptionsText_{toText(StreamDescriptions{})};
     std::optional<Clock::time_point> lastRead_;
     bool listDue_{false};
     bool sleeping_{false};

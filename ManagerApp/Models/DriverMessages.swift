@@ -38,6 +38,9 @@ enum DriverMessage {
         let ptp: Ptp?
         /// The streams the driver has loaded. The others are only in the list.
         let streams: [StreamStatus]
+        /// The process IDs of the apps that have audio running on the device,
+        /// in either direction. Nil from a driver before protocol 1.2.
+        var usedBy: [Int32]?
     }
 
     struct Clock: Decodable, Equatable {
@@ -62,6 +65,12 @@ enum DriverMessage {
         let ignoredGrandmaster: String?
         let otherDomain: String?
         let pathDelayReport: String?
+        /// The domain that `otherDomain` names. Nil without one, and from a
+        /// driver before protocol 1.2.
+        var domainWithClock: Int?
+        /// The BSD name of the interface that PTP uses now. Nil while it uses
+        /// none, and from a driver before protocol 1.2.
+        var networkInterface: String?
     }
 
     struct StreamStatus: Decodable, Equatable {
@@ -72,8 +81,18 @@ enum DriverMessage {
         /// Packets are arriving, or being sent
         let connected: Bool
         let counters: Counters
+        // Nil too from a driver before protocol 1.2:
+        /// The BSD name of the interface that the stream uses now. Nil while it
+        /// doesn't run, and for a unicast receive stream.
+        var networkInterface: String?
+        /// How long it has run since its last start, when the status was made
+        var runningForMs: UInt64?
+        /// How long after the status was made the driver tries a failed start again
+        var nextTryInMs: UInt64?
 
-        private enum CodingKeys: CodingKey { case id, direction, state, connected, counters }
+        private enum CodingKeys: CodingKey {
+            case id, direction, state, connected, counters, networkInterface, runningForMs, nextTryInMs
+        }
 
         init(id: UUID, state: State, connected: Bool, counters: Counters) {
             self.id = id
@@ -87,6 +106,9 @@ enum DriverMessage {
             id = try values.decode(UUID.self, forKey: .id)
             state = try values.decode(State.self, forKey: .state)
             connected = try values.decode(Bool.self, forKey: .connected)
+            networkInterface = try values.decodeIfPresent(String.self, forKey: .networkInterface)
+            runningForMs = try values.decodeIfPresent(UInt64.self, forKey: .runningForMs)
+            nextTryInMs = try values.decodeIfPresent(UInt64.self, forKey: .nextTryInMs)
             switch try values.decode(StreamDirection.self, forKey: .direction) {
             case .receive: counters = .receive(try values.decode(ReceiveCounters.self, forKey: .counters))
             case .send: counters = .send(try values.decode(SendCounters.self, forKey: .counters))
@@ -117,6 +139,17 @@ enum DriverMessage {
         /// second arrived. 0 or less is too late. Nil without packets, and
         /// from a driver with protocol 1.0.
         var smallestMarginMs: Double?
+        /// The last packet that was refused for its format. It can be an old
+        /// one: only a rising `malformedPackets` says that they arrive now. Nil
+        /// without one, and from a driver before protocol 1.2.
+        var wrongFormat: WrongFormat?
+    }
+
+    /// All that a packet says about its format. It has no number of channels or bits.
+    struct WrongFormat: Decodable, Equatable {
+        let payloadType: Int
+        /// Bytes of audio in the packet
+        let payloadBytes: Int
     }
 
     struct SendCounters: Decodable, Equatable {
@@ -141,6 +174,22 @@ enum DriverMessage {
         /// Nil if the stream runs or only waits for an app
         let notRunningReason: String?
     }
+
+    // MARK: - "aesd"
+
+    /// "aesd": the SDP of each send stream that is announced. A driver before
+    /// protocol 1.2 doesn't have this message.
+    struct Descriptions: Decodable, Equatable {
+        let descriptions: [Description]
+    }
+
+    struct Description: Decodable, Equatable {
+        let id: UUID
+        /// Whole, as other devices get it
+        let sdp: String
+    }
+
+    // MARK: - An entry of the list
 
     /// What the app shows of an entry in streams.json. A hand edit can leave
     /// out any field or give it another type, and then it is nil. Long texts

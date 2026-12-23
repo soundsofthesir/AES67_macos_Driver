@@ -81,6 +81,7 @@ DriverStatus sampleStatus() {
     ptp.offsetSamples = -0.125;
     ptp.pathDelayNs = 1250.5;
     ptp.pathDelayReport = std::string("being measured, ") + kGrandmaster + " answers Delay_Req";
+    ptp.networkInterface = "en0";
     status.ptp = ptp;
 
     ReceiveCounters received;
@@ -96,9 +97,12 @@ DriverStatus sampleStatus() {
     received.reanchors = 8;
     received.lastPacketAgeMs = 1;
     received.smallestMarginMs = 2.375;
-    status.streams.push_back({kFirst, StreamState::Running, true, received});
-    status.streams.push_back({kSecond, StreamState::StartFailed, false, SendCounters{48000, 2, 6912000, 9}});
+    received.wrongFormat = WrongFormat{97, 576};
+    status.streams.push_back({kFirst, StreamState::Running, true, received, "en0", 360500, std::nullopt});
+    status.streams.push_back({kSecond, StreamState::StartFailed, false, SendCounters{48000, 2, 6912000, 9},
+                              std::nullopt, std::nullopt, 29500});
     status.streams.push_back({kThird, StreamState::WaitingForIO, false, ReceiveCounters{}});
+    status.usedBy = {501, 7332};
     return status;
 }
 
@@ -122,6 +126,7 @@ void testSampleFiles() {
                                        "not in expectedGrandmasters";
     noMaster.ptp->otherDomain =
         std::string("no master on domain 0; Announces on domain 1 from grandmaster ") + kGrandmaster;
+    noMaster.ptp->domainWithClock = 1;
     checkSample("aess-no-master", toText(noMaster));
 
     auto running = makeConfig(kFirst, "B\xC3\xBChne \"Links\" \\ 1\t\x07", "239.69.1.1", 2, 0);
@@ -144,6 +149,27 @@ void testSampleFiles() {
     list.streams.push_back({StreamConfigManager::configToJSON(disabled), true, "Turned off in streams.json"});
     list.streams.push_back({*unreadable, false, "Can't read the entry"});
     checkSample("aesl", toText(list));
+
+    checkSample("aesd", toText(StreamDescriptions{{{kSecond,
+        "v=0\r\no=- 1 3975552000 IN IP4 192.168.1.20\r\ns=Mac to \"desk\"\r\nc=IN IP4 239.69.1.2/32\r\nt=0 0\r\n"
+        "m=audio 5004 RTP/AVP 96\r\na=rtpmap:96 L24/48000/8\r\na=ptime:0.125\r\na=recvonly\r\n"}}}));
+}
+
+void testDescriptions() {
+    std::cout << "A description is whole or left out" << std::endl;
+    CHECK(toText(StreamDescriptions{}) == "{\n\"descriptions\": []\n}", toText(StreamDescriptions{}));
+    // Each line break is written as four bytes
+    const auto described = [](size_t lines) {
+        std::string sdp;
+        for (size_t i = 0; i < lines; ++i) sdp += "a=xy\r\n";
+        const auto json = JsonValue::parse(toText(StreamDescriptions{{{kFirst, sdp}, {kSecond, "v=0\r\n"}}}));
+        const auto& all = *json->find("descriptions")->asArray();
+        CHECK(*all.back().find("sdp")->asString() == "v=0\r\n", "the next one is there");
+        return all.size() == 2 && *all.front().find("sdp")->asString() == sdp;
+    };
+    static_assert(kMaxDescriptionBytes == 512 * 8, "the counts below are for this limit");
+    CHECK(described(512), "one at the limit is whole");
+    CHECK(!described(513), "a longer one isn't there");
 }
 
 void testEmptyMessages() {
@@ -151,7 +177,7 @@ void testEmptyMessages() {
     CHECK(toText(StreamList{}) == "{\n\"revision\": 0,\n\"streams\": []\n}", toText(StreamList{}));
     const std::string status = toText(DriverStatus{});
     CHECK(status == "{\n\"madeAtMs\": 0,\n\"clock\": {\n\"source\": \"internal\",\n\"sampleRate\": 0,\n"
-                    "\"stable\": false,\n\"domain\": 0\n},\n\"streams\": []\n}",
+                    "\"stable\": false,\n\"domain\": 0\n},\n\"streams\": [],\n\"usedBy\": []\n}",
           status);
 }
 
@@ -362,16 +388,29 @@ void testLargestMessages() {
     status.clock = {ClockSource::Internal, kLongNumber, false, std::numeric_limits<uint32_t>::max()};
     const std::string sentence(1000, 'x');
     status.ptp = PtpStatus{PtpState::Acquiring, 255, false, kGrandmaster, false, kLongNumber, kLongNumber,
-                           sentence, sentence, sentence};
+                           sentence, sentence, sentence, 255, sentence};
     const ReceiveCounters counters{kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost,
-                                   kLongNumber};
+                                   kLongNumber, WrongFormat{255, std::numeric_limits<uint32_t>::max()}};
+    const std::string longestInterface(15, 'x');  // IFNAMSIZ less the 0
     for (size_t i = 0; i < kMostStreams; ++i) {
-        status.streams.push_back({StreamID::generate(), StreamState::WaitingForIO, false, counters});
+        status.streams.push_back({StreamID::generate(), StreamState::WaitingForIO, false, counters,
+                                  longestInterface, kMost, kMost});
+        status.usedBy.push_back(std::numeric_limits<int32_t>::max());
     }
     const std::string text = toText(status);
     std::cout << "  aess: " << text.size() << " bytes" << std::endl;
-    CHECK(text.size() < 160'000, "aess grew to " << text.size() << " bytes");
+    CHECK(text.size() < 220'000, "aess grew to " << text.size() << " bytes");
     CHECK(JsonValue::parse(text).has_value(), "the largest status is valid JSON");
+
+    StreamDescriptions descriptions;
+    // Each send stream needs an output channel
+    for (size_t i = 0; i < DeviceConfig::kMaxChannels; ++i) {
+        descriptions.descriptions.push_back({StreamID::generate(), std::string(kMaxDescriptionBytes, 'x')});
+    }
+    const std::string longest = toText(descriptions);
+    std::cout << "  aesd: " << longest.size() << " bytes" << std::endl;
+    CHECK(longest.size() > DeviceConfig::kMaxChannels * kMaxDescriptionBytes && longest.size() < kMostListBytes,
+          "aesd grew to " << longest.size() << " bytes");
 }
 
 } // namespace
@@ -379,6 +418,7 @@ void testLargestMessages() {
 int main() {
     testSampleFiles();
     testEmptyMessages();
+    testDescriptions();
     testTextFromTheNetwork();
     testLongTexts();
     testNumbers();

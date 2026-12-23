@@ -37,17 +37,26 @@ namespace AES67::Control {
 // means raises kProtocolMajor. The files in Tests/ControlMessages show each
 // message in full.
 inline constexpr int kProtocolMajor = 1;
-inline constexpr int kProtocolMinor = 1;  ///< 1 added ReceiveCounters::smallestMarginMs
+/// 1 added ReceiveCounters::smallestMarginMs. 2 added "aesd" and, in "aess",
+/// PtpStatus::networkInterface and domainWithClock, StreamStatus's
+/// networkInterface, runningForMs and nextTryInMs, ReceiveCounters::wrongFormat
+/// and DriverStatus::usedBy.
+inline constexpr int kProtocolMinor = 2;
 
 /// The AES67 device's custom Core Audio properties that hold the messages, each a CFString.
 inline constexpr uint32_t kInfoPropertySelector = 0x61657369;     ///< 'aesi'
 inline constexpr uint32_t kStatusPropertySelector = 0x61657373;   ///< 'aess'
 inline constexpr uint32_t kStreamsPropertySelector = 0x6165736c;  ///< 'aesl'
+inline constexpr uint32_t kDescriptionsPropertySelector = 0x61657364;  ///< 'aesd'
 
 /// Longest text in a message, in bytes as they are in the message: after
 /// invalid bytes are replaced, and with the backslashes JSON needs.
 inline constexpr size_t kMaxTextBytes = 128;
 inline constexpr size_t kMaxReasonBytes = 512;  ///< for ListedStream::notRunningReason and PtpStatus's sentences
+/// For StreamDescription::sdp. A longer one is left out, as part of one is of
+/// no use. The driver announces at most SAPAnnouncer::kMaxSdpBytes, so only
+/// one full of bytes that JSON writes longer can reach this.
+inline constexpr size_t kMaxDescriptionBytes = 4096;
 
 /// "aesi": what this driver can do.
 struct DriverInfo {
@@ -89,6 +98,15 @@ struct PtpStatus {
     std::optional<std::string> otherDomain;
     /// While there is a master: how measuring the path delay goes (Ptp::PathDelayMonitor::Report)
     std::optional<std::string> pathDelayReport;
+    std::optional<uint8_t> domainWithClock;       ///< the domain that otherDomain names
+    std::optional<std::string> networkInterface;  ///< "en0": the one it uses now, also if ptp.json names none
+};
+
+/// A packet that isn't in the stream's format. A packet doesn't say how many
+/// channels or bits it has, so this is all that is certain.
+struct WrongFormat {
+    uint8_t payloadType{0};
+    uint32_t payloadBytes{0};  ///< bytes of audio in the packet
 };
 
 /// A receive stream's counters, from 0 at each start of the stream. They mean
@@ -109,6 +127,10 @@ struct ReceiveCounters {
     /// RTPReceiver::getMarginsLastSecond(). At most 0 is too late. None without
     /// packets in it, or while the stream isn't running.
     std::optional<double> smallestMarginMs;
+    /// The last packet that malformedPackets counts, if its payload type or its
+    /// size was wrong. It can be an old one: only a rising malformedPackets
+    /// says that such packets arrive now. None while the stream isn't running.
+    std::optional<WrongFormat> wrongFormat;
 };
 
 /// A send stream's counters, as in StatisticsSnapshot and
@@ -132,6 +154,16 @@ struct StreamStatus {
     StreamState state{StreamState::WaitingForIO};
     bool connected{false};  ///< packets are arriving, or being sent
     std::variant<ReceiveCounters, SendCounters> counters;  ///< which one gives the direction
+    /// "en0": the one it uses now, also if its entry names none. None while it
+    /// isn't running, and for a unicast receive stream, which takes its packets
+    /// from every interface.
+    std::optional<std::string> networkInterface;
+    /// Since its last start, also one the driver made by itself, as after a
+    /// change of the network or a move to other channels. None while it isn't running.
+    std::optional<uint64_t> runningForMs;
+    /// Until the driver tries a failed start again: 0 if it is about to. It
+    /// looks once a second, so the try can come that much later.
+    std::optional<uint64_t> nextTryInMs;
 };
 
 /// "aess": live status.
@@ -140,6 +172,9 @@ struct DriverStatus {
     ClockStatus clock;
     std::optional<PtpStatus> ptp;  ///< none while PTP is off
     std::vector<StreamStatus> streams;
+    /// The process IDs of the apps that have audio running on the device, each
+    /// once. Only the IO thread could tell which of them record and which play.
+    std::vector<int32_t> usedBy;
 };
 
 struct ListedStream {
@@ -164,8 +199,22 @@ struct StreamList {
     std::vector<ListedStream> streams;
 };
 
+struct StreamDescription {
+    StreamID id;
+    std::string sdp;  ///< as it is announced now, with its line ends
+};
+
+/// "aesd": the SDP of each send stream that is announced. A unicast stream
+/// isn't, nor is one that doesn't run. Apps read it when a user wants one, so
+/// it isn't part of "aess", which they read once a second, nor of "aesl",
+/// which could then pass the 1 MB that Core Audio is known to carry.
+struct StreamDescriptions {
+    std::vector<StreamDescription> descriptions;
+};
+
 std::string toText(const DriverInfo& info);
 std::string toText(const DriverStatus& status);
 std::string toText(const StreamList& list);
+std::string toText(const StreamDescriptions& descriptions);
 
 } // namespace AES67::Control

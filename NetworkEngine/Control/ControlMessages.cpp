@@ -5,6 +5,7 @@
 
 #include "ControlMessages.h"
 #include <cstddef>
+#include <limits>
 #include <string_view>
 #include <utility>
 
@@ -172,7 +173,11 @@ JsonValue toJSON(const PtpStatus& ptp) {
     };
     addSentence("ignoredGrandmaster", ptp.ignoredGrandmaster);
     addSentence("otherDomain", ptp.otherDomain);
+    if (ptp.domainWithClock) {
+        json.add("domainWithClock", JsonValue::number(static_cast<uint64_t>(*ptp.domainWithClock)));
+    }
     addSentence("pathDelayReport", ptp.pathDelayReport);
+    if (ptp.networkInterface) json.add("networkInterface", textValue(*ptp.networkInterface));
     return json;
 }
 
@@ -190,6 +195,11 @@ JsonValue toJSON(const ReceiveCounters& counters) {
         .add("reanchors", JsonValue::number(counters.reanchors));
     if (counters.lastPacketAgeMs) json.add("lastPacketAgeMs", JsonValue::number(*counters.lastPacketAgeMs));
     addIfFinite(json, "smallestMarginMs", counters.smallestMarginMs);
+    if (const auto& wrong = counters.wrongFormat) {
+        json.add("wrongFormat", JsonValue::object()
+                                    .add("payloadType", JsonValue::number(static_cast<uint64_t>(wrong->payloadType)))
+                                    .add("payloadBytes", JsonValue::number(static_cast<uint64_t>(wrong->payloadBytes))));
+    }
     return json;
 }
 
@@ -203,12 +213,16 @@ JsonValue toJSON(const SendCounters& counters) {
 
 JsonValue toJSON(const StreamStatus& stream) {
     const bool sends = std::holds_alternative<SendCounters>(stream.counters);
-    return JsonValue::object()
-        .add("id", JsonValue::string(stream.id.toString()))
+    JsonValue json = JsonValue::object();
+    json.add("id", JsonValue::string(stream.id.toString()))
         .add("direction", JsonValue::string(sends ? "send" : "receive"))
         .add("state", JsonValue::string(nameOf(stream.state)))
-        .add("connected", JsonValue::boolean(stream.connected))
-        .add("counters", std::visit([](const auto& counters) { return toJSON(counters); }, stream.counters));
+        .add("connected", JsonValue::boolean(stream.connected));
+    if (stream.networkInterface) json.add("networkInterface", textValue(*stream.networkInterface));
+    if (stream.runningForMs) json.add("runningForMs", JsonValue::number(*stream.runningForMs));
+    if (stream.nextTryInMs) json.add("nextTryInMs", JsonValue::number(*stream.nextTryInMs));
+    json.add("counters", std::visit([](const auto& counters) { return toJSON(counters); }, stream.counters));
+    return json;
 }
 
 JsonValue toJSON(const ListedStream& stream) {
@@ -244,6 +258,9 @@ std::string toText(const DriverStatus& status) {
     json.add("madeAtMs", JsonValue::number(status.madeAtMs)).add("clock", toJSON(status.clock));
     if (status.ptp) json.add("ptp", toJSON(*status.ptp));
     json.add("streams", toJSON(status.streams));
+    JsonValue usedBy = JsonValue::array();
+    for (const int32_t process : status.usedBy) usedBy.push(JsonValue::number(static_cast<int64_t>(process)));
+    json.add("usedBy", std::move(usedBy));
     return compact(json);
 }
 
@@ -251,6 +268,18 @@ std::string toText(const StreamList& list) {
     return compact(JsonValue::object()
                        .add("revision", JsonValue::number(list.revision))
                        .add("streams", toJSON(list.streams)));
+}
+
+std::string toText(const StreamDescriptions& descriptions) {
+    JsonValue json = JsonValue::array();
+    for (const auto& description : descriptions.descriptions) {
+        JsonValue sdp = JsonValue::string(safeText(description.sdp, std::numeric_limits<size_t>::max()));
+        if (sdp.dump(0).size() > kMaxDescriptionBytes + 2) continue;  // 2 for the quotes
+        json.push(JsonValue::object()
+                      .add("id", JsonValue::string(description.id.toString()))
+                      .add("sdp", std::move(sdp)));
+    }
+    return compact(JsonValue::object().add("descriptions", std::move(json)));
 }
 
 } // namespace AES67::Control

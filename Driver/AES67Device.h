@@ -373,14 +373,18 @@ private:
     // which run only between the two
     std::unique_ptr<PtpClockSource> ptpClock_;
 
+    // Which apps have IO running, for "aess"
+    void NoteClientIO(UInt32 clientID, bool runs);
+
     // What apps read from the driver (#27, Docs/ControlChannel-Plan.md):
-    // "aesi", "aess" and "aesl". Started last and stopped first, as its thread
+    // "aesi", "aess", "aesl" and "aesd". Started last and stopped first, as its thread
     // asks everything above.
     Control::DriverStatus MakeDriverStatus() const;
     Control::ControlChannel controlChannel_{
         StreamID::generate().toString(),
         {[this] { return MakeDriverStatus(); }, [this] { return streamManager_->listStreams(); },
-         [this] { halNotifier_.post(kNoticeStreamList); }}};
+         [this] { halNotifier_.post(kNoticeStreamList); },
+         [this] { return streamManager_->streamDescriptions(); }}};
 };
 
 } // namespace AES67
