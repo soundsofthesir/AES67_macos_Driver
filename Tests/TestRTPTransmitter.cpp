@@ -632,6 +632,10 @@ int main() {
     testSendNeverBlocksAndRetriesALittle();
     testDroppedPacketsAreCounted();
     testSentSamples("L16", 48000, 1.0);
+    testSentSamples("L24", 48000, 0.125);
+    testSentSamples("L24", 48000, 4.0);
+    testSentSamples("L24", 44100, 1.0);
+    testSentSamples("L24", 96000, 0.25);
     testSocketsOpenWithoutOptionalOptions();
     testFailedOpensSayWhy();
     std::cout << std::endl;
