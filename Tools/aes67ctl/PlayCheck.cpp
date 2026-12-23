@@ -4,6 +4,7 @@
 #include "PlayCheck.h"
 #include "Checks.h"
 #include "../../NetworkEngine/LogText.h"
+#include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include <algorithm>
 #include <arpa/inet.h>
 #include <cstdio>
@@ -111,6 +112,12 @@ std::string packetsProblem(const SDPSession& sdp, const ProbeResult& result) {
     return noPacketsText(kCountTime);
 }
 
+/// Whether a stream names an interface that this Mac doesn't have now
+bool isInterfaceMissing(const PersistedStreamConfig& stream) {
+    return !NetworkInterfaceDetection::isAuto(stream.networkInterface) &&
+           !NetworkInterfaceDetection::currentState(stream.networkInterface, stream.sdp.connectionAddress);
+}
+
 }  // namespace
 
 std::string onlySender(const SDPSession& sdp) {
@@ -159,10 +166,16 @@ bool canProbe(const PersistedStreamConfig& stream) {
 }
 
 std::string statusText(const PersistedStreamConfig& stream, const ProbeResult& result,
-                       std::chrono::milliseconds duration) {
+                       std::chrono::milliseconds duration, bool isDriverLoaded) {
     if (!stream.enabled) return "disabled";
     if (stream.networkInterface.empty()) return "default interface" + fromText(stream) + ", not probed";
     const std::string start = forLog(stream.networkInterface, 64) + fromText(stream);
+    if (canProbe(stream) && !result.joined && isInterfaceMissing(stream)) return start + "  interface not found";
+    const bool isSilent = result.joined && result.packets == 0 && result.otherSender.empty();
+    if (!isDriverLoaded && isSilent && canProbe(stream) &&
+        Setup::directionOf({stream, {}}) == Setup::Direction::Send) {
+        return start + "  no packets";
+    }
     return canProbe(stream) ? start + "  " + describeProbe(stream, result, duration) : start + "  unicast, not probed";
 }
 

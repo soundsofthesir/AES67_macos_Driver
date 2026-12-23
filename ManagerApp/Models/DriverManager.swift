@@ -52,6 +52,8 @@ struct PTPDiagnostics {
 class DriverManager: ObservableObject {
     @Published var streams: [StreamInfo] = []
     @Published var isDriverLoaded: Bool = false
+    /// What the driver in Core Audio reports, "0.1.0 build 19 (abc1234)". Nil if none is loaded
+    @Published private(set) var driverVersion: String?
     @Published private(set) var isRestartingCoreAudio = false
     @Published var showAddStreamSheet: Bool = false
 
@@ -160,6 +162,9 @@ class DriverManager: ObservableObject {
         // Assign only changes: each assignment redraws every view
         let deviceID = findAES67DeviceID()
         if isDriverLoaded != (deviceID != nil) { isDriverLoaded = deviceID != nil }
+
+        let version = deviceID.flatMap { reportedVersion(of: $0) }
+        if driverVersion != version { driverVersion = version }
 
         let sampleRate = deviceID.flatMap { nominalSampleRate(of: $0) } ?? 48000.0
         if currentDeviceSampleRate != sampleRate { currentDeviceSampleRate = sampleRate }
@@ -538,6 +543,20 @@ class DriverManager: ObservableObject {
             print("Failed to set device sample rate: \(status)")
             return false
         }
+    }
+
+    /// The driver's own property for its version: see Shared/Version.h.in
+    private func reportedVersion(of deviceID: AudioDeviceID) -> String? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: 0x61657376,  // 'aesv'
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain
+        )
+        var value: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        guard AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &value) == noErr,
+              let version = value?.takeRetainedValue() as String?, !version.isEmpty else { return nil }
+        return version
     }
 
     /// Finds the driver's device by its UID, with or without a name after it

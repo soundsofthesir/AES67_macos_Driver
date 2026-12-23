@@ -2,6 +2,7 @@
 /// @brief `aes67ctl doctor` checks.
 
 #include "Checks.h"
+#include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include <algorithm>
 #include <cctype>
@@ -13,6 +14,7 @@ namespace Ctl {
 namespace {
 
 constexpr const char* kPtpGroup = "224.0.1.129";  // as in Ptp::TimeReceiver::Config
+constexpr size_t kMaxSettingText = 64;                // of an interface setting, as list shows it
 
 std::string trim(const std::string& text) {
     const size_t first = text.find_first_not_of(" \t\r\n");
@@ -90,11 +92,15 @@ std::vector<ConfiguredInterface> configuredInterfaces(const std::optional<Ptp::S
     const auto use = [&](const std::string& setting, const std::string& destination, bool enabled,
                          const std::string& file) {
         if (!enabled && NetworkInterfaceDetection::isAuto(setting)) return;
-        const std::string name = resolve(setting, destination);
-        if (name.empty()) return;
+        std::string name = resolve(setting, destination);
+        const bool missing = name.empty();
+        if (missing) {
+            if (!enabled || NetworkInterfaceDetection::isAuto(setting)) return;
+            name = setting;
+        }
         const auto same = std::find_if(found.begin(), found.end(), [&](const auto& f) { return f.name == name; });
         if (same == found.end()) {
-            found.push_back({name, file, ""});
+            found.push_back({name, file, "", missing});
         } else if (same->files.find(file) == std::string::npos) {
             same->files += ", " + file;
         }
@@ -107,12 +113,35 @@ std::vector<ConfiguredInterface> configuredInterfaces(const std::optional<Ptp::S
     return found;
 }
 
+bool runsOtherVersion(const std::string& installed, const std::string& running) {
+    return !installed.empty() && !running.empty() && running.rfind(installed + " (", 0) != 0;
+}
+
+std::string driverProblem(const DriverState& state) {
+    static const std::string kRestart = "run sudo aes67ctl restart (it interrupts all sound)";
+    if (!state.loaded) return "";
+    if (!*state.loaded) {
+        return state.isInstalled ? "not loaded: " + kRestart : "not installed in /Library/Audio/Plug-Ins/HAL";
+    }
+    if (!runsOtherVersion(state.installedVersion, state.runningVersion)) return "";
+    return forLog(state.runningVersion, kMaxSettingText) + " is running, but " + state.installedVersion +
+           " is installed: " + kRestart;
+}
+
+std::string levelText(const DeviceLevel& level) {
+    if (level.muted) return level.volumeZero ? "muted, volume 0" : "muted";
+    return level.volumeZero ? "volume 0" : "";
+}
+
 std::vector<Finding> diagnose(const Facts& facts) {
     using L = Finding::Level;
     std::vector<Finding> findings;
 
     if (facts.driverInstalled) {
         add(findings, L::Ok, "driver installed");
+        // An older version still plays, so that is only a warning
+        const std::string problem = driverProblem(facts.driver);
+        if (!problem.empty()) add(findings, *facts.driver.loaded ? L::Warn : L::Fail, "driver " + problem);
     } else {
         add(findings, L::Fail, "driver not installed in /Library/Audio/Plug-Ins/HAL");
     }
@@ -126,6 +155,10 @@ std::vector<Finding> diagnose(const Facts& facts) {
 
     for (const auto& used : facts.configured) {
         if (used.name == facts.interfaceName) continue;  // checked below
+        if (used.missing) {
+            add(findings, L::Fail, forLog(used.name, kMaxSettingText) + " (" + used.files + ") not found");
+            continue;
+        }
         addBridge(findings, used.name, used.name + " (" + used.files + ")", used.bridge, facts.internetSharing);
     }
 
@@ -152,6 +185,17 @@ std::vector<Finding> diagnose(const Facts& facts) {
     return findings;
 }
 
+static const std::string kCannotStart = "cannot start on ";
+
+/// "cannot start on 'en9', retrying: reason" as "last failed on 'en9': reason",
+/// because the driver may have started since.
+static std::string failedStartText(const std::string& message) {
+    static const std::string kRetrying = "', retrying: ";
+    std::string text = "last failed on " + message.substr(kCannotStart.size());
+    const size_t at = text.find(kRetrying);
+    return at == std::string::npos ? text : text.replace(at, kRetrying.size(), "': ");
+}
+
 PtpLog parsePtpLog(const std::string& logShowOutput) {
     static const std::string kPrefix = "PTP: ";
     static const std::string kPathDelay = "path delay: ";
@@ -169,6 +213,9 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
         if (at == std::string::npos) continue;
         const std::string message = line.substr(at + kPrefix.size());
         const std::string logged = at > kDateTimeLength ? ", logged " + line.substr(0, kDateTimeLength) : "";
+        // Any other message here shows that it started since. A start alone doesn't show: the
+        // driver logs it at info level, which isn't searched, so this row only tells the past
+        log.cannotStart = message.rfind(kCannotStart, 0) == 0 ? failedStartText(message) + logged : "";
         if (message.rfind(kPathDelay, 0) == 0) {
             log.pathDelay = message.substr(kPathDelay.size()) + logged;
             log.otherDomain.clear();  // logged only while there is a master
@@ -211,12 +258,30 @@ std::string ptpOffText(const ClockSourceSetting& clockSource) {
     return "off: \"clockSource\" in streams.json is \"" + (clockSource.stream.empty() ? "mac" : clockSource.stream) + "\"";
 }
 
-std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource) {
+std::string ptpFileProblem(const PtpFile& file, const ResolveInterface& resolve) {
+    switch (file.state) {
+        case PtpFile::State::None:
+            return "no ptp.json now";
+        case PtpFile::State::Unusable:
+            return "ptp.json can't be used now, and aes67ctl doctor says why";
+        case PtpFile::State::Unknown:
+            return "";
+        case PtpFile::State::Read:
+            break;
+    }
+    if (!file.settings.enabled) return "ptp.json now leaves PTP off";
+    const std::string& setting = file.settings.networkInterface;
+    if (NetworkInterfaceDetection::isAuto(setting) || !resolve(setting, kPtpGroup).empty()) return "";
+    return "interface " + forLog(setting, kMaxSettingText) + " in ptp.json not found";
+}
+
+std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource, const std::string& fileProblem) {
     if (!log.lock.empty()) return log.lock;
     const std::string off = ptpOffText(clockSource);
     if (!off.empty()) return off;
-    if (!log.readable) return "lock unknown: can't read the log (is this an administrator account?)";
-    return "no lock since coreaudiod started";
+    const std::string text = log.readable ? "no lock since coreaudiod started"
+                                          : "lock unknown: can't read the log (is this an administrator account?)";
+    return fileProblem.empty() ? text : text + "; " + fileProblem;
 }
 
 std::string lockedGrandmaster(const std::string& lock) {

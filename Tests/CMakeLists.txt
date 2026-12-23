@@ -253,6 +253,7 @@ add_executable(TestAes67ctl
     ../Tools/aes67ctl/Ravenna.cpp
     ../NetworkEngine/Discovery/SAPListener.cpp
     ../NetworkEngine/Discovery/RTSPClient.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
     ../NetworkEngine/StreamSetup.cpp
     ../NetworkEngine/Json.cpp
     ../NetworkEngine/StreamConfig.cpp

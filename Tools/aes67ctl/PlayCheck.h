@@ -55,9 +55,10 @@ std::string fromText(const PersistedStreamConfig& stream);
 bool canProbe(const PersistedStreamConfig& stream);
 
 /// The end of a saved stream's line in status: its interface, its source
-/// address and, if it canProbe(), what describeProbe() says.
+/// address and, if it canProbe(), what describeProbe() says. If the driver isn't
+/// loaded, status has said so, and a silent send stream gives no reason.
 std::string statusText(const PersistedStreamConfig& stream, const ProbeResult& result,
-                       std::chrono::milliseconds duration);
+                       std::chrono::milliseconds duration, bool isDriverLoaded = true);
 
 /// Whether status fails for a saved stream that canProbe(): a send stream that
 /// sent nothing, or a receive stream whose packets the driver can't play.
