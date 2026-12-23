@@ -15,7 +15,8 @@ namespace Ptp {
 /// The time this Mac gives out as grandmaster, and when its next Announce and
 /// Sync are due. The TimeReceiver decides when to begin and end, and sends.
 ///
-/// The time starts at the system clock's and then runs at host time's rate. It
+/// The time goes on from the one TimeToKeep has, at its rate (#601). Without one
+/// it starts at the system clock's and then runs at host time's rate. It
 /// doesn't follow later changes of the system clock, which can step. Host time
 /// stands still while the Mac sleeps, so addSleep() moves our time on by that
 /// (#563). Others saw time go on meanwhile: for them ours is the same as before,
@@ -38,9 +39,14 @@ public:
     /// Be the grandmaster from hostNs on, with wallNs as the time then.
     /// @param asleepNs How long the Mac has slept until then (hostTimeAsleepNanos()).
     void begin(uint64_t hostNs, uint64_t wallNs, uint64_t asleepNs) {
+        begin(hostNs, Servo::Estimate{hostNs, wallNs, 1.0}, asleepNs);
+    }
+    /// The same, with the time that `line` gives.
+    /// @param asleepNs The Mac's sleep that `line` already has in it. Call addSleep() for the rest.
+    void begin(uint64_t hostNs, const Servo::Estimate& line, uint64_t asleepNs) {
         active_ = true;
         asleepNs_ = asleepNs;
-        clock_ = Servo::Estimate{hostNs, wallNs, 1.0};
+        clock_ = line;
         nextAnnounceNs_ = nextSyncNs_ = hostNs;
     }
     void end() { active_ = false; }
@@ -57,6 +63,8 @@ public:
 
     /// Our time as a line in host time, as the servo gives a master's
     const Servo::Estimate& clock() const { return clock_; }
+    /// The Mac's sleep that clock() already has in it
+    uint64_t asleepNs() const { return asleepNs_; }
 
     Timestamp timeAt(uint64_t hostNs) const {
         constexpr uint64_t kNanosPerSecond = 1000000000ULL;

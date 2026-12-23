@@ -2029,6 +2029,11 @@ void testReopenAsGrandmaster() {
     CHECK(ours.start(), "starts again");
     CHECK(TestWait::waitUntil([&] { return ours.status().isGrandmaster; }, kStateTimeout), "and is the grandmaster again");
     CHECK(ours.status().generation != before.generation, "on a new timeline");
+    // Fails if this machine sleeps during the test
+    const auto again = ours.status();
+    CHECK(again.estimate && before.estimate && again.estimate->hostAnchorNs == before.estimate->hostAnchorNs &&
+              again.estimate->masterAnchorNs == before.estimate->masterAnchorNs,
+          "which goes on with the time from before (#601)");
     ours.stop();
 }
 

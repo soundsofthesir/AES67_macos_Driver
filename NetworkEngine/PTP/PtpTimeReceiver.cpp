@@ -111,6 +111,7 @@ bool TimeReceiver::openSockets() {
         return false;
     }
     startFailure_.clear();
+    timeToKeep_.listenAs(self_.clock.toString());
     // Opening them joined the group: nothing is left of an earlier rejoin
     joinDueNs_.reset();
     leftGroup_ = false;
@@ -266,18 +267,25 @@ TimeReceiver::Status TimeReceiver::status() const {
     return status_;
 }
 
+std::optional<Servo::Estimate> TimeReceiver::followedTime() const {
+    auto time = servo_->estimate();
+    // With peerDelay the servo has no path delay of its own: its time is late by the last link's
+    if (time && config_.peerDelay) {
+        time->masterAnchorNs += static_cast<uint64_t>(std::llround(peerDelay_.delayNs().value_or(0.0)));
+    }
+    return time;
+}
+
 void TimeReceiver::publish() {
     Status s = counters_;
     if (servo_) {
         s.state = servo_->state();
         s.generation = generationBase_ + servo_->generation();
-        s.estimate = servo_->estimate();
+        s.estimate = followedTime();
         s.pathDelayNs = servo_->pathDelayNs();
     }
     if (config_.peerDelay && !ownMaster_.active()) {
-        // The servo has no path delay of its own then: its time is late by the last link's
         s.pathDelayNs = peerDelay_.delayNs().value_or(0.0);
-        if (s.estimate) s.estimate->masterAnchorNs += static_cast<uint64_t>(std::llround(s.pathDelayNs));
     }
     if (bestMaster_) {
         s.master = bestMaster_->selected();
@@ -286,6 +294,7 @@ void TimeReceiver::publish() {
     s.multicastFallback = route_.fallenBack();
     s.pathDelayReport = pathDelayMonitor_.report();
     s.otherDomain = otherDomains_.hint();
+    s.ownTime = timeToKeep_.own();
     s.isGrandmaster = ownMaster_.active();
     if (s.isGrandmaster) {
         s.state = Servo::State::Locked;
@@ -321,6 +330,7 @@ void TimeReceiver::run() {
             }
             servo_->tick(now);
             decideGrandmaster(now);
+            keepTime(now, hostTimeAsleepNanos());
             sendAsGrandmaster(now);
             sendDelayRequestIfDue(now);
             sendPeerDelayRequestIfDue(now);
@@ -501,6 +511,7 @@ void TimeReceiver::handle(const Message& message, uint64_t hostReceiveNs, uint32
 void TimeReceiver::onAnnounce(const Message& message, uint32_t sourceAddress) {
     // Even one BestMaster can't use: its sender is a master all the same
     lastAnnounceNs_ = nowNanos();
+    timeToKeep_.announceHeard();
     if (!addresses_.onAnnounce(message.header.source, sourceAddress)) return;  // the master's identity from elsewhere
     ++counters_.announces;
     const uint64_t now = nowNanos();
@@ -999,14 +1010,29 @@ void TimeReceiver::decideGrandmaster(uint64_t nowNs) {
         return;
     }
     // Not during holdover, which keeps the last master's time in case it returns
-    if (selected || servo_->state() != Servo::State::Acquiring ||
-        nowNs < lastAnnounceNs_ + nanos(config_.grandmasterAfterSeconds)) {
-        return;
-    }
+    const uint64_t asleepNs = hostTimeAsleepNanos();
+    const uint64_t waitNs =
+        timeToKeep_.waitNs(nanos(config_.grandmasterAfterSeconds), config_.logAnnounceInterval, nowNs, asleepNs);
+    if (selected || servo_->state() != Servo::State::Acquiring || nowNs < lastAnnounceNs_ + waitNs) return;
     newTimeline();
     grandmasterWatch_.forget();
     groupSendFailureLogged_ = false;
-    ownMaster_.begin(nowNs, systemClockNanos(), hostTimeAsleepNanos());
+    if (timeToKeep_.beginWith(ownMaster_, nowNs, asleepNs)) {
+        AES67_NOTICEF("PTP: this Mac goes on with %s",
+                      timeToKeep_.own() ? "the time it gave out before" : "the time of the grandmaster it followed");
+    } else {
+        ownMaster_.begin(nowNs, systemClockNanos(), asleepNs);
+    }
+}
+
+void TimeReceiver::keepTime(uint64_t nowNs, uint64_t asleepNs) {
+    if (!config_.grandmaster) return;
+    if (ownMaster_.active()) {
+        timeToKeep_.asMaster(ownMaster_, nowNs, asleepNs);
+    } else {
+        timeToKeep_.asReceiver(servo_->state(), generationBase_ + servo_->generation(), followedTime(), nowNs,
+                               asleepNs);
+    }
 }
 
 void TimeReceiver::followSleep(uint64_t asleepNs) {
