@@ -6,6 +6,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <utility>
 
 namespace AES67 {
 namespace Ptp {
@@ -39,6 +40,10 @@ constexpr double kGapIntervals = 3.0;
 constexpr double kGapWindowFraction = 1.0 / 16.0;
 // After a gap, Syncs are kept for at most this many windows
 constexpr uint64_t kGapMaxWindows = 2;
+
+// The most Syncs looked at for a small step down: a flood of them does not
+// grow the list
+constexpr size_t kMaxSmallDownSyncs = 512;
 
 } // namespace
 
@@ -1394,46 +1399,69 @@ std::optional<Servo::UnqueuedDelays> Servo::unqueuedDelays(const LineSnapshot& l
     return std::nullopt;
 }
 
+std::optional<size_t> Servo::lastOnLine(const LineSnapshot& line) const {
+    const double windowNs = config_.windowSeconds * 1e9;
+    const uint64_t nowNs = samples_.back().host;
+    size_t passed = 0;
+    for (size_t i = samples_.size(); i-- > 0;) {
+        // The first of a Sync and its repeats: when all carry the same send
+        // time, the later ones are below the line by their spacing (#469)
+        if (samples_[i].repeated) continue;
+        if (nanosBetween(nowNs, samples_[i].host) > config_.smallDownWindows * windowNs) break;
+        if (std::fabs(syncResidual(line, samples_[i])) <= config_.hullLiftNs) return i;
+        if (++passed >= kMaxSmallDownSyncs || i == 0) break;
+        if (nanosBetween(samples_[i].host, samples_[i - 1].host) > config_.trustMaxGapFraction * windowNs) break;
+    }
+    return std::nullopt;
+}
+
 std::optional<Servo::SmallDownStep> Servo::startSmallDownStep(const Sample& sample, double error) const {
-    // The first of a Sync and its repeats: when all carry the same send time,
-    // the later ones are below the line by their spacing (#469)
-    const Sample& last = samples_[withRepeats(samples_.size() - 1).first];
     const double windowNs = config_.windowSeconds * 1e9;
     if (error >= -config_.hullLiftNs) return std::nullopt;
-    if (nanosBetween(sample.host, last.host) > config_.trustMaxGapFraction * windowNs) return std::nullopt;
+    if (nanosBetween(sample.host, samples_.back().host) > config_.trustMaxGapFraction * windowNs) return std::nullopt;
     LineSnapshot line{h0_, p0_, slope_, intercept_};
-    const auto isOnLine = [this, &line](const Sample& s) {
-        return std::fabs(syncResidual(line, s)) <= config_.hullLiftNs;
+    std::optional<size_t> lastOn;
+    const auto use = [&](const LineSnapshot& candidate) {
+        if (syncResidual(candidate, sample) >= -config_.hullLiftNs) return false;
+        lastOn = lastOnLine(candidate);
+        if (lastOn) line = candidate;
+        return lastOn.has_value();
     };
-    if (!isOnLine(last) || !trustedLine(Fit{slope_, intercept_})) {
-        // The line of the unqueued Syncs can do, as in trackUpStep
-        const double span = nanosBetween(last.host, samples_.front().host);
-        if (!unqueued_ || span < kTrustedSpanFraction * windowNs) return std::nullopt;
-        line = unqueued_->line;
-        if (!isOnLine(last) || syncResidual(line, sample) >= -config_.hullLiftNs) return std::nullopt;
-    }
-    const std::optional<UnqueuedDelays> before = unqueuedDelays(line, last.host);
+    // The same lines as in lineBelow
+    const double span = nanosBetween(samples_.back().host, samples_.front().host);
+    const bool found = (trustedLine(Fit{slope_, intercept_}) && use(line)) ||
+                       (unqueued_ && span >= kTrustedSpanFraction * windowNs && use(unqueued_->line)) ||
+                       (remembersTrustedLine(sample.host) && use(lastTrusted_->line));
+    if (!found) return std::nullopt;
+    const uint64_t lastOnNs = samples_[*lastOn].host;
+    const std::optional<UnqueuedDelays> before = unqueuedDelays(line, lastOnNs);
     if (!before) return std::nullopt;
     const double burstNs = burstGapNs();
     size_t counted = 0, onLine = 0;
+    std::vector<UpStep::Counted> since;
     std::optional<uint64_t> lastNs;  // the Syncs of one burst share their queueing: count one (#193)
-    for (const Sample& s : samples_) {
-        if (lastNs && nanosBetween(s.host, *lastNs) < burstNs) continue;
-        lastNs = s.host;
-        ++counted;
-        if (isOnLine(s)) ++onLine;
+    for (size_t i = 0; i < samples_.size(); ++i) {
+        const Sample& s = samples_[i];
+        const bool counts = !lastNs || nanosBetween(s.host, *lastNs) >= burstNs;
+        if (counts) lastNs = s.host;
+        const double above = syncResidual(line, s);
+        if (i > *lastOn) {
+            if (!s.repeated) since.push_back(UpStep::Counted{s, above, counts});
+        } else if (counts) {
+            ++counted;
+            if (std::fabs(above) <= config_.hullLiftNs) ++onLine;
+        }
     }
-    return SmallDownStep{line, last.host, static_cast<double>(onLine) / static_cast<double>(counted), *before,
-                         unqueued_ && !unqueued_->early.empty()};
+    return SmallDownStep{line, lastOnNs, static_cast<double>(onLine) / static_cast<double>(counted), *before,
+                         unqueued_ && !unqueued_->early.empty(), std::move(since)};
 }
 
 void Servo::trackSmallDownStep(const Sample& sample, double error) {
     if (config_.smallDownDelays == 0 || !lockedOnce_) return;
     if (smallDown_) {
-        constexpr size_t kMaxSyncs = 512;  // a flood of Syncs does not grow the list
         const double windowNs = config_.windowSeconds * 1e9;
         const double gapNs = nanosBetween(sample.host, smallDown_->syncs.back().sample.host);
-        if (smallDown_->syncs.size() >= kMaxSyncs || gapNs > config_.trustMaxGapFraction * windowNs ||
+        if (smallDown_->syncs.size() >= kMaxSmallDownSyncs || gapNs > config_.trustMaxGapFraction * windowNs ||
             nanosBetween(sample.host, smallDown_->lastOnNs) > config_.smallDownWindows * windowNs ||
             std::fabs(syncResidual(smallDown_->line, sample)) <= config_.hullLiftNs) {
             smallDown_.reset();
@@ -1485,13 +1513,19 @@ void Servo::judgeSmallDownStep() {
     // such moment that passes is taken
     const double toleranceNs = config_.hullOutlierNs;
     const auto expected = [&step](size_t syncs) { return static_cast<double>(syncs) * step.onLineShare; };
+    const bool earlySyncs = step.earlySyncs || !loneAbove_.empty() || (unqueued_ && !unqueued_->early.empty());
     double height = -std::numeric_limits<double>::infinity();
     size_t counted = 0, early = 0;
     for (size_t i = step.syncs.size(); i-- > 0;) {
         const UpStep::Counted& first = step.syncs[i];
+        // Queueing never puts a Sync above the line, before the step or after
+        // it, so this one is an early timestamp
+        if (first.aboveNs > config_.hullLiftNs) continue;
         if (first.counts) ++counted;
-        if (step.earlySyncs && first.aboveNs > height + toleranceNs &&
-            static_cast<double>(early + 1) <= config_.upStepShare * static_cast<double>(counted)) {
+        // One below it may be too, where they are about
+        if (earlySyncs && counted > 1 && first.aboveNs > height + toleranceNs &&
+            (early < config_.smallDownEarlySyncs ||
+             static_cast<double>(early + 1) <= config_.upStepShare * static_cast<double>(counted))) {
             ++early;
             continue;
         }
