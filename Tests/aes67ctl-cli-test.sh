@@ -256,7 +256,16 @@ cp "$AES67_CONFIG_PATH" "$DIR/before.json"
 check "a rate the device won't run at is refused" '[ $? -eq 1 ] && grep -q "run the device at 48 kHz" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
 "$CTL" add receive 239.69.254.1 --interface lo0 --rate 96000 --channels 8 --no-restart 2>"$DIR/err" >/dev/null
 check "so are packets that are too big" '[ $? -eq 1 ] && grep -q "fit in one packet" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
-for bad in "--payload-type 95" "--encoding AM824" "--packet-time 1ms" "--packet-time 0" "--rate x"; do
+for bad in "--payload-type 95" "--encoding AM824" "--packet-time 0" "--packet-time 20" "--rate 0" "--rate 32000"; do
+    # shellcheck disable=SC2086  # an option and its value
+    "$CTL" add receive 239.69.254.1 --interface lo0 $bad --no-restart 2>"$DIR/err" >/dev/null
+    check "$bad is refused, with the reason" '[ $? -eq 1 ] && [ -s "$DIR/err" ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+done
+for option in --payload-type --encoding --rate --packet-time; do
+    "$CTL" add receive 239.69.254.1 --interface lo0 "$option" "" --no-restart 2>"$DIR/err" >/dev/null
+    check "an empty $option is a usage error" '[ $? -eq 2 ] && grep -q "needs a value" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+done
+for bad in "--payload-type 300" "--packet-time 1ms" "--rate x"; do
     # shellcheck disable=SC2086  # an option and its value
     "$CTL" add receive 239.69.254.1 --interface lo0 $bad --no-restart 2>/dev/null >/dev/null
     check "$bad is a usage error" '[ $? -eq 2 ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'

@@ -108,8 +108,9 @@ no stream for 40 s, and what to turn on.
 add receive --session adds the stream with that name as its sender describes
 it: its group, port, channels and format. It finds the streams browse lists.
 It listens 45 s (--seconds), to be sure no other stream has the name. With G
-it takes the first stream of that name on G, so it is done sooner. If it
-finds descriptions of the stream that differ, it lists them and adds nothing.
+it listens at least 3 s and stops at the first description it finds on G. One
+that differs and comes later isn't seen; leave out G to compare all it hears.
+If it finds descriptions that differ, it lists them and adds nothing.
 It then makes the same check as browse.
 )";
 
@@ -444,22 +445,27 @@ Setup::StreamRequest baseRequest(Setup::Direction direction, const std::string& 
 /// The format of a stream added by its group (#580). With --session it comes
 /// from the sender's description.
 constexpr const char* kFormatOptions[] = {"--payload-type", "--encoding", "--rate", "--packet-time"};
-constexpr double kMaxPacketTimeMs = 100;  // the driver's own limit is lower, and depends on the rate
 
-/// The driver's own check of the values together is in Setup::buildStream()
+/// Whether an option is there, also with an empty value
+bool isGiven(const Args& args, const std::string& option) { return args.values.count(option) > 0; }
+
+/// Only reads the values. Setup::buildStream() has the driver's own check.
 bool readFormatOptions(const Args& args, Setup::StreamRequest& request) {
-    if (!readNumber(args, "--payload-type", 96, 127, request.payloadType) ||
-        !readNumber(args, "--rate", 1, 999999, request.sampleRate)) {
+    for (const char* option : kFormatOptions) {
+        if (isGiven(args, option) && args.value(option).empty()) {
+            std::cerr << option << " needs a value" << std::endl;
+            return false;
+        }
+    }
+    // 127 and 999999 are the most the field in a packet and number() hold
+    if (!readNumber(args, "--payload-type", 0, 127, request.payloadType) ||
+        !readNumber(args, "--rate", 0, 999999, request.sampleRate)) {
         return false;
     }
     request.encoding = args.value("--encoding", request.encoding);
-    if (request.encoding != "L16" && request.encoding != "L24") {
-        std::cerr << "--encoding must be L16 or L24" << std::endl;
-        return false;
-    }
-    if (const std::string text = args.value("--packet-time"); !text.empty()) {
-        const auto ms = decimalNumber(text);
-        if (!ms || *ms <= 0 || *ms > kMaxPacketTimeMs) {
+    if (isGiven(args, "--packet-time")) {
+        const auto ms = decimalNumber(args.value("--packet-time"));
+        if (!ms) {
             std::cerr << "--packet-time must be in milliseconds, such as 1 or 0.125" << std::endl;
             return false;
         }
@@ -655,7 +661,7 @@ int addAnnounced(const Args& args) {
     std::vector<std::string> notHere{"--channels", "--port", "--ttl", "--name"};
     notHere.insert(notHere.end(), std::begin(kFormatOptions), std::end(kFormatOptions));
     for (const auto& option : notHere) {
-        if (!args.value(option).empty()) {
+        if (isGiven(args, option)) {
             std::cerr << option << " can't be used with --session: the stream is added as announced" << std::endl;
             return kUsage;
         }
@@ -681,10 +687,13 @@ int addAnnounced(const Args& args) {
 
     std::cout << (group.empty() ? "listening " + std::to_string(seconds) + " s for \""
                                 : "waiting up to " + std::to_string(seconds) + " s for \"")
-              << forLog(sessionName, 128) << "\"" << (group.empty() ? "" : " on " + group) << std::endl;
+              << forLog(sessionName, 128) << "\"" << (group.empty() ? "" : " on " + group) << ", and up to "
+              << kReadingTime.count() << " s more to read what is found" << std::endl;
     std::string error;
+    std::string notRead;
     const auto offer = findSession(sessionName, group, address, std::chrono::seconds(seconds), ravennaOn(name),
-                                   nmosOn(name), &error);
+                                   nmosOn(name), &error, &notRead);
+    std::cerr << notRead << std::flush;
     if (!offer) {
         std::cerr << error << std::endl;
         return kFailed;
@@ -752,7 +761,7 @@ int add(const Args& args) {
     }
     const auto direction = args.positional[0] == "send" ? Setup::Direction::Send : Setup::Direction::Receive;
     for (const char* option : kFormatOptions) {
-        if (direction == Setup::Direction::Send && !args.value(option).empty()) {
+        if (direction == Setup::Direction::Send && isGiven(args, option)) {
             std::cerr << option << " is only for receive streams" << std::endl;
             return kUsage;
         }

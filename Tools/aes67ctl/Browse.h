@@ -39,9 +39,16 @@ std::string sessionLine(const DiscoveredSession& session);
 std::vector<DiscoveredSession> sessionsNamed(const std::vector<DiscoveredSession>& sessions, const std::string& name,
                                              const std::string& group = "");
 
-/// How long findSession() listens at least when it has the group, so that a
-/// device that offers the stream in two ways is heard in both.
+/// How long findSession() listens at least when it has the group. The
+/// descriptions found on the group by then are compared. If there are none, it
+/// takes the first that comes. One that differs and comes later isn't seen, for
+/// example over SAP, where a device announces about every 30 s.
 constexpr std::chrono::seconds kOtherWaysWait{3};
+
+/// How long findSession() can take after it has listened, to read the
+/// descriptions already found over RTSP and NMOS.
+constexpr std::chrono::seconds kReadingTime =
+    kFinishAsking + std::chrono::duration_cast<std::chrono::seconds>(kDescribeTimeout);
 
 /// `problems` (see playProblems()) as indented lines to print under a
 /// session's, or "will play here" if there are none.
@@ -138,23 +145,26 @@ constexpr size_t kMaxOfferBytes = 4096;
 const char* overText(ListedStreams::Over over);
 
 /// The one stream that `offers`, all named `name`, describe. A description is
-/// left out if there is a newer version of it. The same stream found in more
-/// than one way counts once if the driver would play it alike from each
-/// description, and the first of those is returned. nullopt with `error` set
+/// left out if there is a newer version of it from the same sender, who also
+/// names the same source address. The same stream found in more than one way
+/// counts once if the driver would play it alike from each description, and
+/// the first of those that isn't too long is returned. nullopt with `error` set
 /// if there is no offer, more than one stream or description is left, or the
 /// one that is left is too long.
 std::optional<Offer> pickOffer(const std::vector<Offer>& offers, const std::string& name, std::string* error);
 
 /// The stream named `name` on `interfaceAddress`, announced over SAP or among
-/// those `ravenna` and `nmos` find. With `group`, the first one found on it,
-/// within `timeout` but not before kOtherWaysWait. Without, the one found in
-/// the whole of `timeout`, since another device may announce the same name
-/// later. Those found and not read yet by then are still read, as in browse().
-/// nullopt with `error` set if none is found, or pickOffer() can't tell which.
-/// If only one that can't be read is found, `error` says why.
+/// those `ravenna` and `nmos` find. With `group`, it stops at the first one
+/// found on it, within `timeout` but not before kOtherWaysWait. Without, all
+/// found in the whole of `timeout` are compared, since another device may
+/// announce the same name later. Those found and not read yet by then are
+/// still read, as in browse(). nullopt with `error` set if none is found, or pickOffer() can't tell which.
+/// If only one that can't be read is found, `error` says why. `notRead` gets
+/// the lines for the devices that gave no description, whatever is returned.
 std::optional<Offer> findSession(const std::string& name, const std::string& group,
                                  const std::string& interfaceAddress, std::chrono::seconds timeout,
-                                 const MdnsFinder& ravenna, const NmosFinders& nmos, std::string* error);
+                                 const MdnsFinder& ravenna, const NmosFinders& nmos, std::string* error,
+                                 std::string* notRead = nullptr);
 
 }  // namespace Ctl
 }  // namespace AES67

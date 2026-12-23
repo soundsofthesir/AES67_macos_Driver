@@ -95,7 +95,7 @@ RavennaStreams::Found RavennaStreams::finish(std::chrono::milliseconds asking) {
             continue;
         }
         found.failures += notRead(service.addresses.front(), service.name,
-                                  "not read over RTSP before browse ended: browse for longer");
+                                  "not read over RTSP in time: try a longer --seconds");
     }
     return found;
 }

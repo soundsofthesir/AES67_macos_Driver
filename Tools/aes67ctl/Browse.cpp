@@ -23,6 +23,8 @@ constexpr auto kPollInterval = std::chrono::milliseconds(200);
 constexpr size_t kMaxListed = 1024;
 /// Streams joined at once to count packets, so a long list doesn't fill the link
 constexpr size_t kCheckedAtOnce = 8;
+/// Devices that didn't answer, kept to print at the end of findSession()
+constexpr size_t kMaxNotReadBytes = 64u << 10;
 /// Reading the driver's log takes seconds, so not for every stream
 constexpr auto kLookAgainAfter = std::chrono::seconds(60);
 
@@ -136,10 +138,12 @@ bool isSameStream(const DiscoveredSession& a, const DiscoveredSession& b) {
     return a.sourceAddress == b.sourceAddress || (!identity.empty() && identity == sapSessionIdentity(b.sdpText));
 }
 
-/// Whether `a` is a later version of the description `b`. Versions of
+/// Whether `a` is a later version of the description `b`, from the same
+/// sender: any host can copy an o= line and raise its version. Versions of
 /// different o= lines can't be compared.
 bool isNewerVersion(const DiscoveredSession& a, const DiscoveredSession& b) {
     if (a.sdp.sessionVersion <= b.sdp.sessionVersion || !isSameStream(a, b)) return false;
+    if (a.sourceAddress != b.sourceAddress || onlySender(a.sdp) != onlySender(b.sdp)) return false;
     const std::string identity = sapSessionIdentity(a.sdpText);
     return !identity.empty() && identity == sapSessionIdentity(b.sdpText);
 }
@@ -372,6 +376,7 @@ const char* overText(ListedStreams::Over over) {
 
 std::optional<Offer> pickOffer(const std::vector<Offer>& offers, const std::string& name, std::string* error) {
     const std::string quoted = "\"" + forLog(name, kMaxNameLength) + "\"";
+    const auto fits = [](const Offer& offer) { return offer.session.sdpText.size() <= kMaxOfferBytes; };
     std::vector<Offer> found;
     std::string differ;
     for (const Offer& offer : offers) {
@@ -379,15 +384,19 @@ std::optional<Offer> pickOffer(const std::vector<Offer>& offers, const std::stri
             return isNewerVersion(other.session, offer.session);
         });
         if (outdated) continue;
-        const bool known = std::any_of(found.begin(), found.end(), [&](const Offer& other) {
+        const auto known = std::find_if(found.begin(), found.end(), [&](const Offer& other) {
             if (!isSameStream(other.session, offer.session)) return false;
             const std::string difference = playDifference(other.session.sdp, offer.session.sdp);
             if (differ.empty()) differ = difference;
             return difference.empty();
         });
-        if (!known) found.push_back(offer);
+        if (known == found.end()) {
+            found.push_back(offer);
+        } else if (!fits(*known) && fits(offer)) {
+            *known = offer;
+        }
     }
-    if (found.size() == 1 && found.front().session.sdpText.size() <= kMaxOfferBytes) return found.front();
+    if (found.size() == 1 && fits(found.front())) return found.front();
     if (!error) return std::nullopt;
     if (found.size() == 1) {
         *error = "the description of " + quoted + " is over " + std::to_string(kMaxOfferBytes) + " bytes";
@@ -414,7 +423,8 @@ std::optional<Offer> pickOffer(const std::vector<Offer>& offers, const std::stri
 
 std::optional<Offer> findSession(const std::string& name, const std::string& group,
                                  const std::string& interfaceAddress, std::chrono::seconds timeout,
-                                 const MdnsFinder& ravenna, const NmosFinders& nmos, std::string* error) {
+                                 const MdnsFinder& ravenna, const NmosFinders& nmos, std::string* error,
+                                 std::string* notRead) {
     using Clock = std::chrono::steady_clock;
     // Why a stream that may be the one asked for can't be read, or empty
     const auto whyUnreadable = [&](const std::string& sdpText, const std::string& sender, const std::string& problem) {
@@ -445,6 +455,7 @@ std::optional<Offer> findSession(const std::string& name, const std::string& gro
             const std::string why = whyUnreadable(stream.sdpText, stream.sourceAddress, stream.problem);
             if (!why.empty()) unreadableRead = why;
         }
+        if (notRead && notRead->size() < kMaxNotReadBytes) *notRead += found.failures;
     };
     const auto announced = [&] { return sessionsNamed(listener.discoveredSessions(), name, group); };
     // Without a group, two devices may announce the same name tens of
@@ -473,7 +484,8 @@ std::optional<Offer> findSession(const std::string& name, const std::string& gro
             *error = unreadable;
         } else if (error) {
             *error = "no stream named \"" + forLog(name, kMaxNameLength) + "\"" + (group.empty() ? "" : " on " + group) +
-                     " found in " + std::to_string(timeout.count()) +
+                     " found in " +
+                     std::to_string(std::chrono::round<std::chrono::seconds>(Clock::now() - start).count()) +
                      " s; aes67ctl browse lists the streams it finds, and those it can't read";
         }
         return std::nullopt;
