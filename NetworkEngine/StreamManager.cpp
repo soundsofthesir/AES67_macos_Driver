@@ -181,23 +181,20 @@ StreamManager::~StreamManager() {
 //
 
 StreamID StreamManager::addStream(const SDPSession& sdp) {
-    // Auto-create channel mapping
-    auto optMapping = channels_.createDefaultMapping(Direction::Receive, sdp);
-    if (!optMapping) {
-        AES67_LOGF("StreamManager::addStream: failed to create default mapping for '%s' (%u channels)",
-                   sdp.sessionName.c_str(), sdp.numChannels);
-        return StreamID::null();
-    }
-
-    return addStream(sdp, *optMapping);
+    return addReceiveStream(sdp, std::nullopt, std::string{});
 }
 
-StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapping& mapping) {
-    return addStream(announced, mapping, std::string{});
+StreamID StreamManager::addStream(const SDPSession& sdp, const ChannelMapping& mapping) {
+    return addReceiveStream(sdp, mapping, std::string{});
 }
 
-StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapping& mapping,
+StreamID StreamManager::addStream(const SDPSession& sdp, const ChannelMapping& mapping,
                                   const std::string& networkInterface) {
+    return addReceiveStream(sdp, mapping, networkInterface);
+}
+
+StreamID StreamManager::addReceiveStream(const SDPSession& announced, std::optional<ChannelMapping> mapping,
+                                         const std::string& networkInterface) {
     StreamsEditLock lock(*this);
 
     // A stored stream's direction is our role: the sender's SDP may say
@@ -229,15 +226,26 @@ StreamID StreamManager::addStream(const SDPSession& announced, const ChannelMapp
         return StreamID::null();
     }
 
+    // Under the lock, and with the saved copy's channels free: no other add
+    // can pick the same channels, and the stream can have its own back (#551)
+    if (!mapping) {
+        mapping = channels_.createDefaultMapping(Direction::Receive, sdp);
+    }
+    if (!mapping) {
+        AES67_LOGF("StreamManager::addStream: failed to create default mapping for '%s' (%u channels)",
+                   sdp.sessionName.c_str(), sdp.numChannels);
+        return StreamID::null();
+    }
+
     // Create complete mapping with stream ID
-    ChannelMapping completeMapping = wholeStreamMapping(mapping, sdp.numChannels);
+    ChannelMapping completeMapping = wholeStreamMapping(*mapping, sdp.numChannels);
     completeMapping.streamID = id;
     completeMapping.streamName = sdp.sessionName;
 
     // Add mapping to mapper
     if (!channels_.addMapping(Direction::Receive, completeMapping)) {
         AES67_LOGF("StreamManager::addStream: mapper rejected mapping for '%s' (devCh=%d, count=%d)",
-                   sdp.sessionName.c_str(), mapping.deviceChannelStart, sdp.numChannels);
+                   sdp.sessionName.c_str(), completeMapping.deviceChannelStart, sdp.numChannels);
         return StreamID::null();
     }
 

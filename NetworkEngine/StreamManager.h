@@ -462,6 +462,11 @@ private:
         const std::optional<uint32_t> rateBefore_;
     };
 
+    // What every addStream() does. Without a mapping it takes the first free
+    // channels in a row. Takes streamsMutex_ itself.
+    StreamID addReceiveStream(const SDPSession& announced, std::optional<ChannelMapping> mapping,
+                              const std::string& networkInterface);
+
     // The rate every stream runs at, nullopt with no streams (caller holds streamsMutex_)
     std::optional<uint32_t> streamsSampleRate() const;
 
@@ -557,7 +562,7 @@ private:
     SAPAnnouncer announcer_;                // announces TX streams while they run
     const std::unique_ptr<RtcpReporter> rtcp_;  // reports on streams while they run; null unless streams.json asks
     std::mt19937 sessionIdRandom_{std::random_device{}()};  // guarded by streamsMutex_
-    ChannelAllocator channels_;  // guarded by streamsMutex_, except createDefaultMapping()
+    ChannelAllocator channels_;  // guarded by streamsMutex_
     static Direction directionOf(const ManagedStream& managed) {
         return managed.isTransmit ? Direction::Transmit : Direction::Receive;
     }

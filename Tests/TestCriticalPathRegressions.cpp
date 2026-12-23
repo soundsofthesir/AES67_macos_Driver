@@ -5031,6 +5031,78 @@ void testUnicastTxUsesItsTtlAndInterface() {
     CHECK(announcedSessions(packets, "SAP unicast").empty(), "the unicast TX stream should not be announced");
 }
 
+// #551: addStream() without a mapping picked the channels while the saved copy
+// of the same stream still held its own
+void testReaddedStreamFindsItsSavedChannels() {
+    std::cout << "#551: a failed stream added again without a mapping finds the channels its saved copy holds" << std::endl;
+    const std::string path = useEmptyConfig("readddefault");
+    SDPSession failed = makeRxSDP("239.69.110.231", testPort(26956), 2);
+    failed.sessionName = "Failed";
+    failed.sampleRate = 44100;  // the device runs at 48 kHz, so it fails to load
+    SDPSession parked = makeRxSDP("239.69.110.232", testPort(26958), 125);
+    parked.sessionName = "Parked";
+    // Only the last input is free
+    writeStreamsFile(path, {savedEntry(failed, makeMapping(2, 0), true), savedEntry(parked, makeMapping(125, 2), false)});
+
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    manager.loadSavedStreams();
+    const auto freeInputs = [&] { return manager.getAvailableChannelCount(StreamManager::Direction::Receive); };
+    CHECK(manager.getStreamCount() == 0 && freeInputs() == 1, "no stream loads, and both hold their channels");
+
+    // 3 inputs are free without the saved copy, but not in a row
+    SDPSession wider = failed;
+    wider.sampleRate = 48000;
+    wider.numChannels = 3;
+    CHECK(manager.addStream(wider).isNull(), "a stream that doesn't fit is refused");
+    CHECK(freeInputs() == 1, "and the saved copy holds its channels again");
+
+    failed.sampleRate = 48000;
+    const auto mapping = manager.getMapping(manager.addStream(failed));
+    CHECK(mapping && mapping->deviceChannelStart == 0, "the stream takes the channels of its saved copy");
+    CHECK(manager.getStreamsNotLoaded().size() == 1, "and replaces it");
+}
+
+// #551: two adds at once picked the same channels, and the second was refused
+void testAddsAtOnceTakeDifferentChannels() {
+    std::cout << "#551: two streams added at once without a mapping both get channels" << std::endl;
+    useEmptyConfig("addsatonce");
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    std::atomic<bool> holding{false};
+
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap());
+    // The new send stream holds the streams lock while its address is looked up
+    manager.setAnnounceAddressForTesting([&](const std::string&) {
+        holding = true;
+        released.wait();
+        return std::string{};
+    });
+    auto holder = std::async(std::launch::async, [&] {
+        return manager.createTxStream("Holder", "239.69.110.233", testPort(26964), 2, makeMapping(2, 0), kHostOnly);
+    });
+    CHECK(TestWait::waitUntil([&] { return holding.load(); }), "a send stream should hold the lock");
+
+    const auto add = [&manager](const char* group, int port) {
+        return manager.addStream(makeRxSDP(group, testPort(port), 2));
+    };
+    auto first = std::async(std::launch::async, [&] { return add("239.69.110.234", 26966); });
+    auto second = std::async(std::launch::async, [&] { return add("239.69.110.235", 26992); });
+    // Both now wait for the lock. If one is later than this, the test can
+    // miss the fault but not fail without it.
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    release.set_value();
+
+    CHECK(!holder.get().isNull(), "the send stream should be added");
+    const auto a = manager.getMapping(first.get());
+    const auto b = manager.getMapping(second.get());
+    CHECK(a && b, "both receive streams should be added");
+    CHECK(a && b && a->deviceChannelStart + b->deviceChannelStart == 2, "on inputs 1-2 and 3-4");
+}
+
 void testSavedStreamsHoldTheirChannels() {
     std::cout << "Saved streams that aren't running hold their channels" << std::endl;
     const std::string path = useEmptyConfig("reserve");
@@ -6442,6 +6514,8 @@ int main() {
     testDuplicateEntryIsSavedOnce();
     testOtherStreamWithTheSameIDIsKept();
     testStreamsNotLoadedCanBeListedAndRemoved();
+    testReaddedStreamFindsItsSavedChannels();
+    testAddsAtOnceTakeDifferentChannels();
     testSavedStreamsHoldTheirChannels();
     testDuplicateGroupIsRejected();
     testStreamAddressesAreParsed();
