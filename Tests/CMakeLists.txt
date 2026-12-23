@@ -304,7 +304,7 @@ target_include_directories(LoadTest PRIVATE
 )
 
 target_compile_features(LoadTest PRIVATE cxx_std_17)
-# RTPTransmitter's and RTPReceiver's measurement hooks, compiled into this binary only
+# RTPTransmitter's and RTPReceiver's measurement hooks, compiled into tests only
 target_compile_definitions(LoadTest PRIVATE AES67_LOAD_TEST_HOOK)
 
 if(ASPL_LIBRARY)
@@ -425,6 +425,8 @@ target_include_directories(TestClockRecovery PRIVATE
 )
 
 target_compile_features(TestClockRecovery PRIVATE cxx_std_17)
+# When the receive thread took up each packet (#364)
+target_compile_definitions(TestClockRecovery PRIVATE AES67_LOAD_TEST_HOOK)
 
 # Test: SAP announcement parsing (RFC 2974)
 add_executable(TestSAPListener
