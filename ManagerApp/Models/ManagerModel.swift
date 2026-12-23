@@ -23,12 +23,18 @@ final class ManagerModel: ObservableObject {
             if !isAdvanced && tab == .stats { tab = .streams }
         }
     }
-    @Published var isInMenuBar: Bool {
-        didSet {
-            settings.isInMenuBar = isInMenuBar
+    /// MenuBarExtra writes the value it has back each time the app's scenes are
+    /// updated. Published again, that starts the next update, without end.
+    var isInMenuBar: Bool {
+        get { hasMenuBarItem }
+        set {
+            guard newValue != hasMenuBarItem else { return }
+            hasMenuBarItem = newValue
+            settings.isInMenuBar = newValue
             updateMenuBarWatch()
         }
     }
+    @Published private var hasMenuBarItem: Bool
 
     let appVersion: String
 
@@ -53,7 +59,7 @@ final class ManagerModel: ObservableObject {
         self.longestLiveAge = longestLiveAge
         self.appVersion = appVersion
         isAdvanced = settings.isAdvanced
-        isInMenuBar = settings.isInMenuBar
+        hasMenuBarItem = settings.isInMenuBar
         updateMenuBarWatch()
         subscription = monitor?.$connection.dropFirst().sink { [weak self] in self?.take($0, at: Date()) }
     }

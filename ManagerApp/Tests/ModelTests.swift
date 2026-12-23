@@ -16,6 +16,7 @@ func testModel() {
     testWarningStays()
     testInstalledLater()
     testWatches()
+    testMenuBarWrites()
 }
 
 private func testSelection() {
@@ -173,4 +174,17 @@ private func testWatches() {
     model.isInMenuBar = true
     run(0.1)
     expectTrue(driver.statusReads == before + 1, "the symbol is back")
+}
+
+/// MenuBarExtra writes back what it has. An update for that never ends.
+private func testMenuBarWrites() {
+    let model = model()
+    var updates = 0
+    let watch = model.objectWillChange.sink { updates += 1 }
+    model.isInMenuBar = true
+    expectTrue(updates == 0, "the same value again is no change")
+    model.isInMenuBar = false
+    model.isInMenuBar = false
+    expectTrue(updates == 1 && !model.isInMenuBar, "another value is one change")
+    watch.cancel()
 }
