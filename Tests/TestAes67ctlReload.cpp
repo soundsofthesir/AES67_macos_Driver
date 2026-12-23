@@ -395,8 +395,10 @@ void testAskForAChange() {
     driver.result.saved = true;
     answer = driver.change(command);
     CHECK(answer.state == State::Applied && answer.result.saved == true && answer.result.streams->started == 1, "it is saved");
+    driver.sleeps = 0;
     driver.result.saved = false;
     CHECK(driver.change(command).result.saved == false, "it isn't saved, which aes67ctl then does");
+    driver.sleeps = 0;
     driver.result = Control::CommandResult::refused(Control::Refusal{Control::RefusalCode::kExists, "It is there already"});
     answer = driver.change(command);
     CHECK(answer.state == State::Refused && answer.problem == "It is there already", "got: " << answer.problem);

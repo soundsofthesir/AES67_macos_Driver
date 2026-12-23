@@ -426,6 +426,7 @@ std::string expectedList(Rig& rig, const std::string& text) {
 std::string expectedStatus(Rig& rig, const std::string& text, Control::ClockSource source) {
     const JsonValue json = parsed(text);
     Control::DriverStatus status;
+    status.outputLatencySamples = rig.device->GetOutputStream()->GetLatency();
     status.madeAtMs = numberIn(json, "madeAtMs");
     status.clock = {source, rig.device->GetSampleRate(), rig.device->GetClockIsStable(), rig.device->GetClockDomain()};
     status.streams = rig.manager().streamStatuses();
