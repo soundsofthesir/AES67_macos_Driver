@@ -143,27 +143,34 @@ inline std::pair<size_t, size_t> packetFrameRange(const SDPSession& session) {
     return {static_cast<size_t>(std::floor(exact)), static_cast<size_t>(std::ceil(exact))};
 }
 
-/// AES67's "1 millisecond" packet at 44.1 kHz: 48 frames, as at 48 kHz, so
-/// it lasts 1.088 ms (AES67 7.2.1 and table 2).
 constexpr uint32_t kCdRate = 44100;
-constexpr size_t kCdPacketFrames = 48;
 
 /// The packet time, in ms, that a new send stream has at `sampleRate`:
 /// AES67's "1 millisecond", written as its table 4 writes it. At 44.1 kHz
 /// 1.09 rounds to 48 frames, where 1 would mean 44.
 inline double standardPacketTimeMs(uint32_t sampleRate) { return sampleRate == kCdRate ? 1.09 : 1.0; }
 
-/// Whether `session` may be a stream of AES67's 48-frame packets whose
-/// a=ptime gives the name of the packet time, 1, and not its length.
-inline bool mayHoldCdPackets(const SDPSession& session) {
-    return session.sampleRate == kCdRate && session.ptime == 1.0;
+/// The frames in a 44.1 kHz packet whose a=ptime gives the name of an AES67
+/// packet time and not its length, or nullopt if it isn't such a name (#509,
+/// #522). AES67 has the same counts at 44.1 as at 48 kHz, so the packets last
+/// longer than their names say: "1 ms" is 48 frames, 1.088 ms.
+/// All five counts are in table 2 of A. Hildebrand's paper on AES67 for NAB
+/// 2014. The 48 is also in AES67 itself (7.2.1 and table 2).
+inline std::optional<size_t> namedPacketFrames(const SDPSession& session) {
+    if (session.sampleRate != kCdRate) return std::nullopt;
+    if (session.ptime == 0.125) return 6;
+    if (session.ptime == 0.25) return 12;
+    if (session.ptime >= 0.33 && session.ptime < 0.334) return 16;  // 1/3, to two or more decimals
+    if (session.ptime == 1.0) return 48;
+    if (session.ptime == 4.0) return 192;
+    return std::nullopt;
 }
 
 /// Whether a received packet of `session` may hold `frames` frames: a count
-/// in packetFrameRange(), or 48 at 44.1 kHz with a packet time of 1 ms (#509).
+/// in packetFrameRange(), or the one in namedPacketFrames().
 inline bool acceptsPacketFrames(const SDPSession& session, size_t frames) {
     const auto [fewest, most] = packetFrameRange(session);
-    return (frames >= fewest && frames <= most) || (mayHoldCdPackets(session) && frames == kCdPacketFrames);
+    return (frames >= fewest && frames <= most) || namedPacketFrames(session) == frames;
 }
 
 /// Why packets of `session` don't fit in one network packet, or empty if
