@@ -38,7 +38,7 @@ struct ReloadAnswer {
     enum class State {
         Unavailable,  ///< the driver was asked nothing: it is older, or takes no changes
         Applied,
-        Refused,   ///< the driver changed nothing
+        Refused,   ///< the driver didn't do it, and `problem` is its reason
         NoAnswer,  ///< the driver may still do it
     };
     State state{State::Unavailable};

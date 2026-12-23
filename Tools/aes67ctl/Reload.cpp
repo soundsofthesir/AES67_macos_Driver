@@ -9,7 +9,6 @@
 #include "../../NetworkEngine/StreamSetup.h"
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
 
 namespace AES67 {
 namespace Ctl {
