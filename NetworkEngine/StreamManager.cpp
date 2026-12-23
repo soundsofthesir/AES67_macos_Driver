@@ -1845,6 +1845,12 @@ std::vector<Control::StreamStatus> StreamManager::streamStatuses() const {
             if (const int64_t age = stats.timeSinceLastPacketMs(); age >= 0) {
                 counters.lastPacketAgeMs = static_cast<uint64_t>(age);
             }
+            // A stopped receiver keeps its last second. Reading this takes
+            // nothing away from the log, which has a range of its own
+            if (const auto margins = receiver->getMarginsLastSecond(); margins && receiver->isRunning()) {
+                // In whole µs: a float has no more, and would be written with 17 digits
+                counters.smallestMarginMs = std::round(static_cast<double>(margins->range.smallest) * 1000.0) / 1000.0;
+            }
             status.counters = counters;
         } else {
             Control::SendCounters counters;

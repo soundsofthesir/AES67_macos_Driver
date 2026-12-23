@@ -189,6 +189,7 @@ JsonValue toJSON(const ReceiveCounters& counters) {
         .add("missedPlayout", JsonValue::number(counters.missedPlayout))
         .add("reanchors", JsonValue::number(counters.reanchors));
     if (counters.lastPacketAgeMs) json.add("lastPacketAgeMs", JsonValue::number(*counters.lastPacketAgeMs));
+    addIfFinite(json, "smallestMarginMs", counters.smallestMarginMs);
     return json;
 }
 
