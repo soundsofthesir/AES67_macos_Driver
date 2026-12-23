@@ -90,6 +90,7 @@ They also ignore these settings, without a line in the log:
 - `grandmaster` in `ptp.json`. If this Mac was the grandmaster, turn one on elsewhere, or the other devices have no PTP clock.
 - `peerDelay` in `ptp.json`. The driver measures the delay end to end instead, which may get no answer on a network that uses peer-to-peer delay.
 - `sourceAddress` in `streams.json`. A receive stream plays every sender on its group again.
+- `trimDb` in `streams.json`. The stream plays or sends without the correction, so it can be louder than before, and the first save deletes the setting.
 
 Streams at other rates than 48 kHz stay in the file but don't run.
 
