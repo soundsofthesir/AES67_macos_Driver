@@ -19,12 +19,9 @@ let channelsPerSendStream = 8
 func sendStreamCount(_ channels: Int) -> Int { (channels + channelsPerSendStream - 1) / channelsPerSendStream }
 
 /// A name that the driver takes has at most 64 bytes, and it adds the
-/// channels to the name of each part, as " 121-128". It refuses marks for the
-/// direction of text, which can make a name look like another.
+/// channels to the name of each part, as " 121-128"
 func usableStreamName(_ name: String) -> String {
-    let marks: [ClosedRange<UInt32>] = [0x202A...0x202E, 0x2066...0x2069]
-    let plain = singleLine(name).unicodeScalars.filter { scalar in !marks.contains { $0 ~= scalar.value } }
-    var short = String(String.UnicodeScalarView(plain))
+    var short = singleLine(name)
     while short.utf8.count > 56 { short.removeLast() }
     return short
 }
