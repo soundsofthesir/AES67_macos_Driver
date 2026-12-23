@@ -123,7 +123,7 @@
 "Clear All Mappings" = "Clear All Mappings";
 "Advanced View" = "Advanced View";
 "128-Channel Device Layout" = "128-Channel Device Layout";
-"Active Streams" = "Active Streams";
+"Streams" = "Streams";
 "Device Channels" = "Device Channels";
 "(Stream Ch %lld)" = "(Stream Ch %lld)";
 "Stream channel %lld" = "Stream channel %lld";
@@ -148,9 +148,9 @@
 "Diagnostic" = "Diagnostic";
 "View 128-channel device map and diagnostics" = "View 128-channel device map and diagnostics";
 "Refresh" = "Refresh";
-"Driver Active" = "Driver Active";
+"Driver Loaded" = "Driver Loaded";
 "Driver Not Loaded" = "Driver Not Loaded";
-"No Streams Active" = "No Streams Active";
+"No Stream Selected" = "No Stream Selected";
 "Add an AES67 stream to get started" = "Add an AES67 stream to get started";
 "Import SDP File" = "Import SDP File";
 "Add Manually" = "Add Manually";
@@ -244,7 +244,7 @@
 "Welcome" = "Welcome";
 "Finish" = "Finish";
 "Welcome to AES67 Manager" = "Welcome to AES67 Manager";
-"This wizard will help you set up your first AES67 audio stream in just a few steps." = "This wizard will help you set up your first AES67 audio stream in just a few steps.";
+"This wizard adds your first AES67 stream to the app." = "This wizard adds your first AES67 stream to the app.";
 "AES67 allows you to receive professional audio streams over your network with sample-accurate synchronization." = "AES67 allows you to receive professional audio streams over your network with sample-accurate synchronization.";
 "PTP synchronization for sample accuracy" = "PTP synchronization for sample accuracy";
 "Route up to 128 channels to any app" = "Route up to 128 channels to any app";
@@ -271,15 +271,15 @@
 "Drag & drop SDP file here" = "Drag & drop SDP file here";
 "or" = "or";
 "Choose File..." = "Choose File...";
-"You're All Set!" = "You're All Set!";
+"Saved in the App" = "Saved in the App";
+"Set up streams in the driver with aes67ctl." = "Set up streams in the driver with aes67ctl.";
 "Show in Menu Bar" = "Show in Menu Bar";
-"Quick access to stream status" = "Quick access to stream status";
+"Your streams and whether the driver is loaded" = "Your streams and whether the driver is loaded";
 "Launch at Login" = "Launch at Login";
 "Start automatically when you log in" = "Start automatically when you log in";
 "Quick Tips:" = "Quick Tips:";
 "Use Command+N to quickly add streams" = "Use Command+N to quickly add streams";
 "Import SDP files with Command+O" = "Import SDP files with Command+O";
-"Click the menu bar icon for quick status" = "Click the menu bar icon for quick status";
 "Finish Setup" = "Finish Setup";
 "Launch at Login not changed: %@" = "Launch at Login not changed: %@";
 
@@ -345,12 +345,12 @@
 "Device Channel Allocation" = "Device Channel Allocation";
 
 // StreamListView.swift
-"Active Streams (%lld)" = "Active Streams (%lld)";
+"Streams (%lld)" = "Streams (%lld)";
 "Remove Stream" = "Remove Stream";
 "Export SDP..." = "Export SDP...";
 "View Details" = "View Details";
 "Remove \"%@\"" = "Remove \"%@\"";
-"Are you sure you want to remove \"%@\"? This will stop receiving audio from this stream." = "Are you sure you want to remove \"%@\"? This will stop receiving audio from this stream.";
+"The stream will be removed from the app." = "The stream will be removed from the app.";
 "PTP Diagnostics" = "PTP Diagnostics";
 "Audio signal detected" = "Audio signal detected";
 "No audio signal" = "No audio signal";
