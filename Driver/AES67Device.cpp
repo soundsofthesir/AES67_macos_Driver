@@ -33,27 +33,6 @@ public:
     UInt32 GetTerminalType() const override {
         return kAudioStreamTerminalTypeDigitalAudioInterface;
     }
-
-    // Before the stream is added to the device, so before any IO; never changed after
-    void SetLevelControls(std::shared_ptr<aspl::VolumeControl> volume, std::shared_ptr<aspl::MuteControl> mute) {
-        volume_ = std::move(volume);
-        mute_ = std::move(mute);
-    }
-
-    // Called by libASPL's default OnProcessClientInput (input) and
-    // OnProcessMixedOutput (output), which AES67IOHandler keeps. In place of
-    // the controls' own processing, which clips (see VolumeScale).
-    // RT-SAFE: two atomic loads and a table lookup
-    void ApplyProcessing(Float32* frames, UInt32 frameCount, UInt32 channelCount) const override {
-        const size_t samples = static_cast<size_t>(frameCount) * channelCount;
-        const bool muted = mute_ && mute_->GetIsMuted();
-        const Float32 gain = muted ? 0.0f : (volume_ ? VolumeScale::GainForRaw(volume_->GetRawValue()) : 1.0f);
-        VolumeScale::Apply(frames, samples, gain);
-    }
-
-private:
-    std::shared_ptr<aspl::VolumeControl> volume_;
-    std::shared_ptr<aspl::MuteControl> mute_;
 };
 
 // The caller releases it. Null if `text` isn't UTF-8.
@@ -245,7 +224,6 @@ void AES67Device::InitializeStreams() {
         inputParams
     );
     InitializeControls(kAudioObjectPropertyScopeInput, inputVolume_, inputMute_);
-    inputStream->SetLevelControls(inputVolume_, inputMute_);
     inputStream_ = inputStream;
     AES67_LOG("InitializeStreams: Input stream created, adding to device");
     AddStreamAsync(inputStream_);
@@ -274,7 +252,6 @@ void AES67Device::InitializeStreams() {
         outputParams
     );
     InitializeControls(kAudioObjectPropertyScopeOutput, outputVolume_, outputMute_);
-    outputStream->SetLevelControls(outputVolume_, outputMute_);
     outputStream_ = outputStream;
     AES67_LOG("InitializeStreams: Output stream created, adding to device");
     AddStreamAsync(outputStream_);
@@ -286,7 +263,7 @@ void AES67Device::InitializeStreams() {
 void AES67Device::InitializeControls(AudioObjectPropertyScope scope, std::shared_ptr<aspl::VolumeControl>& volume,
                                      std::shared_ptr<aspl::MuteControl>& mute) {
     // Main element only: one control for all 128 channels. Not attached to the
-    // stream (AttachVolumeControl): AES67NetworkStream applies them itself.
+    // stream (AttachVolumeControl): AES67IOHandler applies them itself.
     // A new VolumeControl starts at the top of its range, 0 dB.
     volume = AddVolumeControlAsync(VolumeScale::Parameters(scope));
     mute = AddMuteControlAsync(scope);
@@ -299,6 +276,7 @@ void AES67Device::InitializeIOHandler() {
         kNumChannels,           // Cache channel count for RT-safe access
         sizeof(Float32)         // Cache bytes per sample for RT-safe access
     );
+    ioHandler_->SetLevelControls({inputVolume_, inputMute_}, {outputVolume_, outputMute_});
     AES67_LOG("InitializeIOHandler: IOHandler created successfully");
 
     // Register IO handler with device

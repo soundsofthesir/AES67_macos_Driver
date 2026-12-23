@@ -129,6 +129,7 @@ run TestRxTimestamp     Tests/TestRxTimestamp.cpp NetworkEngine/RTP/RtpPlacement
                         NetworkEngine/Clock/TimestampedAudioBuffer.cpp
 EXTRA_DEFS=()
 run TestTimestampContinuity Tests/TestTimestampContinuity.cpp
+run TestLevelRamp       Tests/TestLevelRamp.cpp
 run TestSAPListener     Tests/TestSAPListener.cpp NetworkEngine/Discovery/SAPListener.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
 run TestSAPAnnouncerSockets Tests/TestSAPAnnouncerSockets.cpp NetworkEngine/Discovery/SAPAnnouncer.cpp \

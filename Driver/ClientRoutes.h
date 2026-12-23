@@ -8,6 +8,7 @@
 
 #include "../Shared/Types.h"
 #include "HalExceptionGuard.h"
+#include "LevelRamp.h"
 #include <aspl/Client.hpp>
 #include <aspl/ControlRequestHandler.hpp>
 #include <algorithm>
@@ -54,7 +55,9 @@ struct ChannelRoute {
 // not send such apps at all.
 inline constexpr ChannelRoute kRouteOfUnroutedApps{};
 
-// The device's client, with the route its app has at the moment
+// The device's client, with the route its app has at the moment and the input
+// gain it last had. Both go when the HAL removes the client, and an app that
+// comes back is a new client.
 class RoutedClient : public aspl::Client {
 public:
     RoutedClient(const aspl::ClientInfo& info, ChannelRoute route) : aspl::Client(info), route_(route) {}
@@ -63,7 +66,11 @@ public:
     ChannelRoute route() const noexcept { return route_.load(std::memory_order_relaxed); }
     void setRoute(ChannelRoute route) noexcept { route_.store(route, std::memory_order_relaxed); }
 
+    // For the IO thread only
+    LevelRamp& inputRamp() noexcept { return inputRamp_; }
+
 private:
+    LevelRamp inputRamp_;
     std::atomic<ChannelRoute> route_;
     static_assert(std::atomic<ChannelRoute>::is_always_lock_free);
 };
