@@ -95,8 +95,8 @@ by an entry it can't read. remove on any part's group removes every part.
 
 setup without --send and --receive turns PTP on, or off with --no-ptp, and
 leaves the streams alone. Turning PTP on sets domain 0 and no hybrid mode,
-unless --ptp-domain and --ptp-hybrid are given again. Only --send makes the
-device the default output.
+unless --ptp-domain and --ptp-hybrid are given again or an option for the
+grandmaster is used. Only --send makes the device the default output.
 
 --ptp-grandmaster lets this Mac be the PTP grandmaster when its domain has
 none. This isn't tested on a real network. It stays on in later runs of
@@ -351,8 +351,11 @@ int statusAfterRestart(const std::optional<Ptp::Settings>& ptp) {
     }
     const int code = status();
     if (ptp && !isLocked) {
-        for (const auto& advice : noLockAdvice(lastPtpLog(coreAudioStartTime()), *ptp)) {
-            std::cout << "next     " << advice << std::endl;
+        // Without coreaudiod there is no log to judge by
+        const std::string started = coreAudioStartTime();
+        if (started.empty()) return code;
+        for (const auto& line : noLockAdvice(lastPtpLog(started), *ptp, ptpPath())) {
+            std::cout << "next     " << line << std::endl;
         }
     }
     return code;
@@ -521,7 +524,7 @@ bool canAdd(const std::vector<SavedStreamEntry>& before, const std::optional<std
 
 /// False, with a message, if setup would replace a saved receive stream that
 /// has another format or channel count (#590). The message names only
-/// commands that would work.
+/// commands that would work, each at the end of a line, to be copied.
 bool keepsReceiveFormat(const std::vector<SavedStreamEntry>& saved, const Setup::StreamRequest& receive,
                         const Setup::StreamRequest& send, const Args& args) {
     const auto stream = Setup::buildStream(receive, "", nullptr);
@@ -530,17 +533,17 @@ bool keepsReceiveFormat(const std::vector<SavedStreamEntry>& saved, const Setup:
     std::cerr << replaced << ". Nothing was changed";
     const std::string keep = commandWithoutReceive(args);
     if (keep.empty()) {
-        std::cerr << ". To keep the saved stream, nothing has to be run";
+        std::cerr << "\nTo keep the saved stream, nothing has to be run";
     } else if (send.group.empty() ||
                canAdd(saved, Setup::addSendStream(saved, send, interfaceInfo(send.networkInterface).ipv4, nullptr))) {
-        std::cerr << ". To keep the saved stream, run instead: " << keep;
+        std::cerr << "\nTo keep the saved stream, run instead: " << keep;
     }
     size_t removed = 0;
     const auto left = Setup::removeStreams(saved, receive.group, &removed);
     if (canAdd(left, Setup::addStream(left, *stream, nullptr))) {
-        std::cerr << ". To replace it, first run: sudo aes67ctl remove " << receive.group << " --no-restart";
+        std::cerr << "\nTo replace it, first run: sudo aes67ctl remove " << receive.group << " --no-restart";
         if (removed > 1) {
-            std::cerr << ". That also removes " << removed - 1 << (removed == 2 ? " other stream" : " other streams")
+            std::cerr << "\nThat also removes " << removed - 1 << (removed == 2 ? " other stream" : " other streams")
                       << ": it takes all on the group, sent or received and on any port, and every part of a split "
                       << "send stream";
         }
@@ -560,7 +563,8 @@ int turnPtpOff(bool restarts) {
     // With a file the driver refuses PTP is off too, but it would start once
     // the file is put right, so that one is changed
     if (!existing || (!Ptp::Settings::parse(*existing, &error).enabled && error.empty())) {
-        std::cout << "ptp      already off in the settings, so nothing was changed or restarted" << std::endl;
+        std::cout << "ptp      already off in the settings, so nothing was changed or restarted. If Core Audio wasn't "
+                  << "restarted since they changed, run: sudo aes67ctl restart" << std::endl;
         return kOk;
     }
     const auto text = Setup::ptpFileTextOff(*existing, &error);

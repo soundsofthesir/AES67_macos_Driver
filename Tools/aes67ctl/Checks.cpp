@@ -152,6 +152,17 @@ std::vector<Finding> diagnose(const Facts& facts) {
     return findings;
 }
 
+static const std::string kCannotStart = "cannot start on ";
+
+/// "cannot start on 'en9', retrying: reason" as "last failed on 'en9': reason",
+/// because the driver may have started since.
+static std::string failedStartText(const std::string& message) {
+    static const std::string kRetrying = "', retrying: ";
+    std::string text = "last failed on " + message.substr(kCannotStart.size());
+    const size_t at = text.find(kRetrying);
+    return at == std::string::npos ? text : text.replace(at, kRetrying.size(), "': ");
+}
+
 PtpLog parsePtpLog(const std::string& logShowOutput) {
     static const std::string kPrefix = "PTP: ";
     static const std::string kPathDelay = "path delay: ";
@@ -169,6 +180,9 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
         if (at == std::string::npos) continue;
         const std::string message = line.substr(at + kPrefix.size());
         const std::string logged = at > kDateTimeLength ? ", logged " + line.substr(0, kDateTimeLength) : "";
+        // Any other message here shows that it started since. A start alone doesn't show: the
+        // driver logs it at info level, which isn't searched, so this row only tells the past
+        log.cannotStart = message.rfind(kCannotStart, 0) == 0 ? failedStartText(message) + logged : "";
         if (message.rfind(kPathDelay, 0) == 0) {
             log.pathDelay = message.substr(kPathDelay.size()) + logged;
             log.otherDomain.clear();  // logged only while there is a master

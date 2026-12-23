@@ -67,6 +67,7 @@ struct PtpLog {
     std::string pathDelay;  ///< the last "path delay: " message and when it was logged
     std::string otherDomain;  ///< the last "no master on domain" message and when it was logged
     std::string ignored;  ///< while not locked: the last "ignoring grandmaster" message, without "ignoring ", and when
+    std::string cannotStart;  ///< the last failed start and when, if no other message came after it
 };
 
 /// From `log show --style compact` output holding the driver's PTP messages.

@@ -326,6 +326,7 @@ PtpLog lastPtpLog(const std::string& start) {
          "(composedMessage BEGINSWITH \"PTP: locked\" OR composedMessage BEGINSWITH \"PTP: not locked\" OR "
          "composedMessage BEGINSWITH \"PTP: path delay\" OR "
          "composedMessage BEGINSWITH \"PTP: ignoring grandmaster\" OR "
+         "composedMessage BEGINSWITH \"PTP: cannot start on\" OR "
          "composedMessage BEGINSWITH \"PTP: no master on domain\")"},
         &output);
     return ptpLogFrom(status, output);

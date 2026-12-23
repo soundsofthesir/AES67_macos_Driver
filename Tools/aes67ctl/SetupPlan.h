@@ -105,11 +105,14 @@ inline std::string grandmasterText(const Ptp::Settings& written, const Args& arg
 }
 
 /// What to do when setup's wait ended without a PTP lock, a line each. None if
-/// the rows of status say all that is known. `settings` is the ptp.json setup wrote. It
-/// doesn't repeat those rows, and says only what the log shows.
-inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Settings& settings) {
+/// the rows of status say all that is known. `settings` is what setup wrote to
+/// `ptpFile`. It doesn't repeat those rows, and says only what the log shows.
+inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Settings& settings,
+                                             const std::string& ptpFile) {
     const auto startsWith = [&log](const char* text) { return log.lock.rfind(text, 0) == 0; };
     if (!log.readable || startsWith("locked") || startsWith("not locked (interface not usable)")) return {};
+    // Then the driver may never have listened, so the log says nothing about a master
+    if (!log.cannotStart.empty()) return {"the start of PTP " + log.cannotStart};
     // The driver measures the path delay only to a master it hears
     if (!log.pathDelay.empty() || startsWith("not locked (acquiring)")) {
         return {"the driver has heard a PTP master but isn't locked to it. Run aes67ctl status again in a minute"};
@@ -117,25 +120,36 @@ inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Setti
     const std::string setup = "sudo aes67ctl setup --interface " + settings.networkInterface;
     std::vector<std::string> advice;
     if (!log.ignored.empty()) {
-        advice.push_back("to follow the ignored grandmaster, add its clock identity to \"expectedGrandmasters\" in "
-                         "ptp.json, then run: sudo aes67ctl restart");
+        advice.push_back("to follow the ignored grandmaster, add its clock identity to \"expectedGrandmasters\" in " +
+                         ptpFile + ", then run: sudo aes67ctl restart");
     }
     static const std::string kOther = "Announces on domain ";
     if (const size_t at = log.otherDomain.find(kOther); at != std::string::npos) {
         const size_t from = at + kOther.size();
         const std::string domain =
             log.otherDomain.substr(from, log.otherDomain.find_first_not_of("0123456789", from) - from);
-        advice.push_back("to use the master on domain " + domain + ": " + setup + " --ptp-domain " + domain +
-                         (settings.unicastDelayRequests ? " --ptp-hybrid" : ""));
+        if (domain.empty() || domain.size() > 3 || std::stoul(domain) > 127) {
+            advice.push_back("the driver can only use the domains 0 to 127. Set the master to one of them");
+        } else {
+            advice.push_back("to use the master on domain " + domain + ": " + setup + " --ptp-domain " + domain +
+                             (settings.unicastDelayRequests ? " --ptp-hybrid" : ""));
+        }
     }
     if (!advice.empty()) return advice;
-    if (settings.grandmaster) {
-        return {"the driver's log shows no PTP master, and this Mac isn't the grandmaster yet. That takes at least 20 s "
-                "without another one on domain " + std::to_string(settings.domain) + ". Run aes67ctl status again"};
+    // It then sends no Delay_Req, so the log has no path delay lines
+    if (settings.peerDelay) {
+        return {"with \"peerDelay\" on, the driver's log doesn't show whether it hears a PTP master before it locks. "
+                "Run aes67ctl status again in a minute"};
     }
-    return {"the driver's log shows no PTP master. Streams run without one, but most AES67 devices need one to play "
-            "them. Turn one on in one of your devices, or let this Mac be it, which isn't tested on a real network: " +
-            setup + " --ptp-grandmaster"};
+    // A master whose Syncs don't arrive leaves no line either
+    const std::string none = "the driver's log names no PTP master. There may be none on domain " +
+                             std::to_string(settings.domain) + ", or its packets may not all reach this Mac. ";
+    if (settings.grandmaster) {
+        return {none + "This Mac becomes the grandmaster after at least 20 s without one. Run aes67ctl status again in a "
+                       "minute. If there is still no lock, check the network for a master"};
+    }
+    return {none + "Streams run without PTP, but most AES67 devices need it to play them. If none of your devices can be "
+                   "the master, this Mac can, which isn't tested on a real network: " + setup + " --ptp-grandmaster"};
 }
 
 /// What `remove` says if the Mac still plays to the device and none of the

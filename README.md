@@ -147,7 +147,7 @@ Options:
 - `--ptp-domain` sets the PTP domain, from 0 to 127. The default is 0.
 - `--ptp-hybrid` sends Delay_Req unicast, as some grandmasters need. If four or more in a row go unanswered or can't be sent over at least 4 seconds, the driver sends them multicast until the master, grandmaster or interface changes.
 - `--ptp-grandmaster` lets this Mac be the PTP master, see below. It stays on in later runs, and `setup` says so, until you give `--no-ptp-grandmaster`. Both turn PTP on, and keep the domain and the other settings in `ptp.json`.
-- `--no-ptp` leaves `ptp.json` alone. If PTP is on in that file, `setup` says so and names the command that turns it off.
+- `--no-ptp` with a stream leaves `ptp.json` alone. If PTP is on in that file, `setup` says so and names the command that turns it off.
 
 Most AES67 devices play a stream only if they share a PTP clock with its sender, so one device on the network has to be the PTP master. Turn that on in a mixing desk or another audio device if you can. If none can do it, let the Mac be the master:
 
@@ -164,11 +164,11 @@ sudo aes67ctl setup --interface en0            # turns PTP on
 sudo aes67ctl setup --interface en0 --no-ptp   # turns PTP off
 ```
 
-If PTP is already off, the second one changes and restarts nothing. Turning PTP on again sets domain 0 and no hybrid mode, unless you pass `--ptp-domain` and `--ptp-hybrid` again. Use the first one after `add receive --session`, which doesn't turn PTP on.
+If PTP is already off, the second one changes and restarts nothing. Turning PTP on again sets domain 0 and no hybrid mode, unless you pass `--ptp-domain` and `--ptp-hybrid` again. With one of the grandmaster options, both stay as they are in `ptp.json`. Use the first one after `add receive --session`, which doesn't turn PTP on.
 
 When there was no `streams.json`, drivers up to 0.1.0-alpha.5 saved a test receive stream on 239.1.1.1 that takes inputs 1 to 8. It stays there when you update the driver. While it is there, `setup --receive` refuses. Remove it first with `sudo aes67ctl remove 239.1.1.1 --no-restart`, then run `setup`, which restarts Core Audio.
 
-Running `setup` again with the same group replaces that stream; other streams stay. It refuses to replace a receive stream that has another format or channel count, such as one from `add receive --session`: leave out `--receive` to keep that stream, or remove it first. To change a stream's group, remove the old one first, for example with `sudo aes67ctl remove 239.69.1.2 --no-restart`. Otherwise `setup` refuses, because the old stream still uses the device channels. Unless you pass `--no-ptp` or one of the grandmaster options, it also sets the domain and hybrid mode in `ptp.json` again, so pass `--ptp-domain` and `--ptp-hybrid` every time if you need them.
+Running `setup` again with the same group replaces that stream; other streams stay. It refuses to replace a receive stream that has another format or channel count, such as one from `add receive --session`: run the command that `setup` prints to keep that stream, or remove it first. To change a stream's group, remove the old one first, for example with `sudo aes67ctl remove 239.69.1.2 --no-restart`. Otherwise `setup` refuses, because the old stream still uses the device channels. Unless you pass `--no-ptp` or one of the grandmaster options, it also sets the domain and hybrid mode in `ptp.json` again, so pass `--ptp-domain` and `--ptp-hybrid` every time if you need them.
 
 An AES67 send stream carries at most 8 channels. With `--send-channels` over 8, `setup` writes one stream per 8 channels, on the next device channels and the next groups after `--send`. It refuses, and writes nothing, if one of those groups already has another entry on the same port: a send stream, a receive stream, or an entry `aes67ctl` can't read. Running `setup` or `add send` again with the same `--send` group and name replaces every part. `add` with another `--name`, or aimed at a later part's group, changes only the entry on that group. `remove` on any part's group removes every part. [Docs/StreamConfig.md](Docs/StreamConfig.md) has the details.
 
@@ -226,7 +226,7 @@ sudo aes67ctl setup --interface en0 \
   --receive 239.69.1.1 --receive-channels 4
 ```
 
-32 channels both ways, with one restart of Core Audio at the end:
+32 channels both ways, with no streams saved yet and one restart of Core Audio at the end:
 
 ```bash
 sudo aes67ctl add receive 239.69.2.1 --interface en0 --channels 8 --name "Desk 1-8" --no-restart

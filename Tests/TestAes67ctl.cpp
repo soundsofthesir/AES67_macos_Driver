@@ -194,6 +194,11 @@ void testSetupPlan() {
     CHECK(keep({"--interface", "en0", "--receive", receive, "--ptp-domain", "5", "--ptp-hybrid", "--no-restart"}) ==
               "sudo aes67ctl setup --interface en0 --ptp-domain 5 --ptp-hybrid --no-restart",
           "PTP's options stay");
+    for (const std::string option : {"--ptp-grandmaster", "--no-ptp-grandmaster"}) {
+        CHECK(keep({"--interface", "en0", "--receive", receive, "--ptp-domain", "5", option}) ==
+                  "sudo aes67ctl setup --interface en0 --ptp-domain 5 " + option,
+              option << " stays (#591)");
+    }
     CHECK(keep({"--interface", "en0", "--receive", receive, "--no-ptp", "--no-restart"}).empty(),
           "with --no-ptp nothing is left, and PTP isn't turned off");
     CHECK(keep({"--interface", "en0", "--send", send, "--receive", receive, "--receive-channels", "2", "--port", "5006",
@@ -497,19 +502,21 @@ void testNoLockAdvice() {
     settings.enabled = true;
     settings.networkInterface = "en9";
     const std::string prefix = "2026-12-15 10:00:05.123 Df coreaudiod[123:4567] [com.aes67driver:driver] PTP: ";
+    const std::string kFile = "/tmp/dir/ptp.json";
     const auto advice = [&](const std::string& lines) {
         std::string joined;
-        for (const auto& line : noLockAdvice(parsePtpLog(lines), settings)) joined += (joined.empty() ? "" : "\n") + line;
+        for (const auto& line : noLockAdvice(parsePtpLog(lines), settings, kFile)) joined += (joined.empty() ? "" : "\n") + line;
         return joined;
     };
     const auto has = [](const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; };
-    const std::string noMaster = "the driver's log shows no PTP master";
+    const std::string noMaster = "the driver's log names no PTP master. There may be none on domain 0, or its packets "
+                                 "may not all reach this Mac. ";
     const std::string takeOver = "sudo aes67ctl setup --interface en9 --ptp-grandmaster";
 
     std::string text = advice("");
-    CHECK(has(text, noMaster) && has(text, takeOver) && has(text, "Streams run without one") &&
+    CHECK(has(text, noMaster) && has(text, takeOver) && has(text, "Streams run without PTP") &&
               has(text, "isn't tested on a real network"),
-          "no master: " << text);
+          "no master, or one whose Syncs don't arrive, as that leaves no line either: " << text);
     CHECK(advice(prefix + "not locked (no master); PTP lets go of the clock\n") == text, "the same for one that went");
 
     const std::string delay = prefix + "path delay: M has not answered any of 4 Delay_Req\n";
@@ -528,22 +535,42 @@ void testNoLockAdvice() {
     const std::string ignoring = prefix + "ignoring grandmaster B announced from 192.0.2.66 (priority1 128, clockClass 6): "
                                           "not in expectedGrandmasters\n";
     text = advice(ignoring);
-    CHECK(has(text, "\"expectedGrandmasters\"") && has(text, "sudo aes67ctl restart") && !has(text, takeOver) &&
+    CHECK(has(text, "\"expectedGrandmasters\" in " + kFile) && has(text, "sudo aes67ctl restart") && !has(text, takeOver) &&
               !has(text, "192.0.2.66"),
           "an ignored one, without what the ignored row shows: " << text);
     CHECK(has(advice(ignoring + other), "\"expectedGrandmasters\"") && has(advice(ignoring + other), "--ptp-domain 12"),
           "both");
 
+    text = advice(prefix + "no master on domain 0; Announces on domain 200 from grandmaster G\n");
+    CHECK(has(text, "0 to 127") && !has(text, "aes67ctl setup"), "no command for a domain that setup refuses: " << text);
+
+    const std::string failed = prefix + "cannot start on 'en9', retrying: port 319: Address already in use\n";
+    for (const bool isGrandmaster : {false, true}) {
+        settings.grandmaster = isGrandmaster;
+        text = advice(failed);
+        CHECK(has(text, "last failed on 'en9': port 319: Address already in use") && !has(text, "master"),
+              "PTP can't start: the reason, and nothing about a master: " << text);
+        CHECK(has(advice(failed + delay), "has heard a PTP master"), "until a later line shows that it runs");
+
+        settings.peerDelay = true;
+        text = advice("");
+        CHECK(has(text, "\"peerDelay\"") && !has(text, "names no PTP master") && !has(text, takeOver),
+              "peerDelay: the log can't tell: " << text);
+        CHECK(has(advice(other), "--ptp-domain 12"), "but another domain is still named");
+        settings.peerDelay = false;
+    }
+
     settings.grandmaster = true;
     text = advice("");
-    CHECK(has(text, "this Mac isn't the grandmaster yet") && !has(text, takeOver), "the option is on already: " << text);
+    CHECK(has(text, noMaster) && has(text, "after at least 20 s without one") && !has(text, takeOver),
+          "the option is on already, and a master may still be there: " << text);
     CHECK(advice(prefix + "locked to grandmaster G via this Mac, which is the grandmaster: domain 0 had none\n").empty(),
           "nothing once this Mac is the grandmaster: status shows it");
     settings.grandmaster = false;
     CHECK(advice(prefix + "locked to grandmaster G via M, path delay 62.0 us\n").empty(), "nor once locked");
     CHECK(advice(prefix + "not locked (interface not usable); PTP lets go of the clock\n").empty(),
           "nor without the interface, where no master can be heard");
-    CHECK(noLockAdvice(ptpLogFrom(77, ""), settings).empty(), "nor if the log can't be read");
+    CHECK(noLockAdvice(ptpLogFrom(77, ""), settings, kFile).empty(), "nor if the log can't be read");
 }
 
 DiscoveredSession discovered(const std::string& name, const std::string& group, uint32_t rate, double ptime) {

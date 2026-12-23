@@ -218,7 +218,7 @@ rm "$AES67_PTP_CONFIG_PATH"
 rm -f "$AES67_CONFIG_PATH"
 ptpOnlyRun() { "$CTL" setup --interface lo0 --no-restart "$@" >"$DIR/out" 2>"$DIR/err"; }
 ptpOnlyRun --no-ptp
-check "turning PTP off without a ptp.json writes none" '[ $? -eq 0 ] && grep -q "^ptp      already off" "$DIR/out" && [ ! -e "$AES67_PTP_CONFIG_PATH" ]'
+check "turning PTP off without a ptp.json writes none" '[ $? -eq 0 ] && grep -q "^ptp      already off .*run: sudo aes67ctl restart$" "$DIR/out" && [ ! -e "$AES67_PTP_CONFIG_PATH" ]'
 "$CTL" setup --interface lo0 --no-ptp >"$DIR/out" 2>"$DIR/err"
 check "and restarts nothing" '[ $? -eq 0 ] && ! grep -q "restarting" "$DIR/out"'
 ptpOnlyRun --ptp-hybrid
@@ -235,7 +235,7 @@ check "setup says that --no-ptp makes --ptp-domain useless" '[ $? -eq 0 ] && gre
 ptpOnlyRun --no-ptp --ptp-domain 7
 check "and refuses the two without a stream" '[ $? -eq 2 ] && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-on.json"'
 setupRun --send 239.69.251.70 --no-default-output
-check "but not with --no-default-output" '[ $? -eq 0 ] && ! grep -q "^output" "$DIR/out"'
+check "with --no-default-output, setup says nothing of the output" '[ $? -eq 0 ] && ! grep -q "^output" "$DIR/out"'
 cp "$AES67_CONFIG_PATH" "$DIR/before.json"
 echo "not json" >"$AES67_CONFIG_PATH"
 "$CTL" setup --interface gone0 --no-ptp --no-restart >"$DIR/out" 2>"$DIR/err"
@@ -276,7 +276,7 @@ mv "$DIR/kept.json" "$AES67_CONFIG_PATH"
 "$CTL" add receive 239.69.251.71 --interface lo0 --channels 8 --name "Desk" --no-restart >/dev/null
 cp "$AES67_CONFIG_PATH" "$DIR/before.json"
 ptpOnlyRun --receive 239.69.251.71
-check "setup refuses to replace an 8-channel receive stream with 2 channels" '[ $? -eq 1 ] && grep -q "has the receive stream Desk (8 ch" "$DIR/err" && grep -q "run instead: sudo aes67ctl setup --interface lo0 --no-restart\. .*sudo aes67ctl remove 239.69.251.71 --no-restart$" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"'
+check "setup refuses to replace an 8-channel receive stream with 2 channels" '[ $? -eq 1 ] && grep -q "has the receive stream Desk (8 ch" "$DIR/err" && grep -q "run instead: sudo aes67ctl setup --interface lo0 --no-restart$" "$DIR/err" && grep -q "first run: sudo aes67ctl remove 239.69.251.71 --no-restart$" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"'
 setupRun --receive 239.69.251.71
 check "with --no-ptp nothing has to be run to keep the stream" '[ $? -eq 1 ] && grep -q "nothing has to be run" "$DIR/err" && ! grep -q "aes67ctl setup" "$DIR/err"'
 "$CTL" add send 239.69.251.71 --interface lo0 --no-restart >/dev/null
