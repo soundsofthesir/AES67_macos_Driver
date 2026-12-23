@@ -9,6 +9,7 @@
 #include "LogText.h"
 #include "NetworkInterfaceDetection.h"
 #include "SendDescription.h"
+#include "StreamAddress.h"
 #include "../Driver/DebugLog.h"
 #include <algorithm>
 #include <chrono>
@@ -26,23 +27,6 @@
 namespace AES67 {
 
 namespace {
-
-/// The stream address as an IPv4 address in host order, if it is a whole
-/// dotted-quad address. inet_pton refuses "239.1" and "239.1.1.300", which
-/// inet_addr would turn into 239.0.0.1 and INADDR_NONE (#106).
-std::optional<uint32_t> parseStreamAddress(const std::string& text) {
-    in_addr address{};
-    if (inet_pton(AF_INET, text.c_str(), &address) != 1) {
-        return std::nullopt;
-    }
-    return ntohl(address.s_addr);
-}
-
-/// A unicast address a stream can use: not 0.0.0.0/8, and not the reserved
-/// 240.0.0.0/4 block, which includes the broadcast address
-bool isUnicastHostAddress(uint32_t address) {
-    return (address >> 24) != 0 && !IN_MULTICAST(address) && !IN_EXPERIMENTAL(address);
-}
 
 bool isUnicastStream(const SDPSession& sdp) {
     const auto address = parseStreamAddress(sdp.connectionAddress);
