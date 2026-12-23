@@ -34,9 +34,12 @@ DRIVER_BUILD_PATH="${DRIVER_BUILD_PATH:-$BUILD_DIR/$DRIVER_NAME}"
 CTL_BUILD_PATH="${CTL_BUILD_PATH:-$BUILD_DIR/aes67ctl}"
 
 PACKAGE_ID="com.aes67.driver"
-# 0.1.0 from VERSION.txt's "0.1.0-build.19"
-PACKAGE_VERSION="$(sed -E 's/-build\.[0-9]+//' "$PROJECT_ROOT/VERSION.txt" | tr -d '[:space:]')"
-FINAL_PKG="$OUTPUT_DIR/AES67Driver-${PACKAGE_VERSION}-universal.pkg"
+VERSION="$(tr -d '[:space:]' < "$PROJECT_ROOT/VERSION.txt")"
+# 0.1.0.25 from "0.1.0-build.25", so that macOS and an MDM can tell two releases
+# of 0.1.0 apart. It counts as newer than 0.1.0, which all packages had up to
+# 0.1.0-alpha.6.
+PACKAGE_VERSION="${VERSION/-build./.}"
+FINAL_PKG="$OUTPUT_DIR/AES67Driver-${VERSION}-universal.pkg"
 COMPONENT_PKG="$OUTPUT_DIR/AES67Driver.pkg"
 RESOURCES_DIR="$OUTPUT_DIR/resources"
 

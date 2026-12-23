@@ -17,7 +17,7 @@ if [ -z "$pkg" ]; then
 fi
 [ -n "$pkg" ] && [ -f "$pkg" ] || fail "no package: run Installer/build-installer.sh first"
 
-version="$(sed -E 's/-build\.[0-9]+//' VERSION.txt | tr -d '[:space:]')"
+version="$(tr -d '[:space:]' < VERSION.txt)"
 case "$(basename "$pkg")" in
     "AES67Driver-$version-universal.pkg") ;;
     *) fail "$(basename "$pkg") is not AES67Driver-$version-universal.pkg, the version in VERSION.txt" ;;
@@ -45,6 +45,13 @@ for command in aes67ctl aes67driver-uninstall aes67driver-report; do
         fail "$command is not owned by root:wheel with mode 755"
 done
 [ -f "$expanded/pkg/Distribution" ] || fail "expanded package has no Distribution"
+# The receipt gets this version. Without the build number, every release of 0.1.0
+# looks the same to macOS and to an MDM (#175).
+package_version="${version%-build.*}.${version##*-build.}"
+for file in AES67Driver.pkg/PackageInfo Distribution; do
+    grep -Fq " version=\"$package_version\"" "$expanded/pkg/$file" ||
+        fail "$file does not have the package version $package_version"
+done
 # Without it Installer asks for Rosetta on Apple Silicon
 grep -q 'hostArchitectures="arm64,x86_64"' "$expanded/pkg/Distribution" ||
     fail "Distribution does not name both architectures"

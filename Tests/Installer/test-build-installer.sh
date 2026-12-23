@@ -63,7 +63,10 @@ CHECK=$(cd "$WORK/src" && "$ROOT/.github/scripts/check-package.sh" 2>&1) || fail
 cmp -s "$ROOT/Tools/hardware-report.sh" "$WORK/src/Installer/payload/usr/local/bin/aes67driver-report" ||
     fail "aes67driver-report is not the report script"
 LEFT=$(ls "$WORK/src/Installer/output")
-[ "$LEFT" = "AES67Driver-9.8.7-universal.pkg" ] || fail "output/ has more or less than the package" "$LEFT"
+[ "$LEFT" = "AES67Driver-9.8.7-build.65-universal.pkg" ] || fail "output/ has more or less than the package" "$LEFT"
+pkgutil --expand "$WORK/src/Installer/output/$LEFT" "$WORK/expanded"
+grep -q '<pkg-info .* version="9\.8\.7\.65"' "$WORK/expanded/AES67Driver.pkg/PackageInfo" ||
+    fail "the package version is not 9.8.7.65" "$(cat "$WORK/expanded/AES67Driver.pkg/PackageInfo")"
 
 echo "It refuses a driver or an aes67ctl that is not universal (#403)"
 build DRIVER_BUILD_PATH="$WORK/elsewhere/AES67Driver.driver" CTL_BUILD_PATH="$WORK/arm64-only"
