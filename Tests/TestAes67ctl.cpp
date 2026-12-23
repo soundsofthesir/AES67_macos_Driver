@@ -730,7 +730,7 @@ void testPtpLog() {
 }
 
 void testPtpLogPredicate() {
-    std::cout << "#623: log show prints every message that parsePtpLog() reads" << std::endl;
+    std::cout << "#623: the log command prints every message that parsePtpLog() reads" << std::endl;
     const std::string predicate = ptpLogPredicate();
     const auto isPrinted = [&predicate](const std::string& message) {
         const std::string begins = "composedMessage BEGINSWITH \"";
