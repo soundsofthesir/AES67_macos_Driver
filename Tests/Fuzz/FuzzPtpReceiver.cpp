@@ -14,8 +14,10 @@
 // heard before, the servo starts afresh, so it must also lock and give that
 // master's time.
 //
-// Time comes from the input. There is no socket and no thread. The sockets are
-// replaced at the end of this file, and the clock and poll() just below.
+// Host time comes from the input. Only the time that the receiver gives out as
+// the grandmaster starts at the real system clock's, and no check uses it.
+// There is no socket and no thread. The sockets are replaced at the end of this
+// file, and the host clock and poll() just below.
 
 #include "../../NetworkEngine/Clock/HostTime.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
@@ -66,8 +68,9 @@ bool fuzzGuarded(const char*, Body&& body) {
 
 } // namespace
 
-// Its clock is a function of its own file, so the file is included here with
-// the three calls that need the real world renamed
+// Its host clock is a function of its own file, so the file is included here
+// with three calls renamed: the host clock, poll() and the guard around a pass.
+// It still reads the system clock, once each time it becomes the grandmaster
 #define hostTimeNow fuzzHostTime
 #define poll fuzzPoll
 #define runGuarded fuzzGuarded
@@ -98,6 +101,7 @@ struct TimeReceiverTestAccess {
     }
     static size_t masters(const TimeReceiver& r) { return r.bestMaster_->masterCount(); }
     static size_t addresses(const TimeReceiver& r) { return r.addresses_.size(); }
+    static std::optional<uint32_t> masterAddress(const TimeReceiver& r) { return r.addresses_.selectedAddress(); }
 };
 
 } // namespace Ptp
@@ -492,7 +496,8 @@ private:
 
     bool followsSteady() const {
         const auto s = receiver_.status();
-        return !s.isGrandmaster && s.master && s.master->sender == masters_[steady_].id;
+        return !s.isGrandmaster && s.master && s.master->sender == masters_[steady_].id &&
+               TimeReceiverTestAccess::masterAddress(receiver_) == masters_[steady_].address;
     }
 
     /// The steady master sends, and so do the ones that are on, and two more.
@@ -500,14 +505,14 @@ private:
         network_.sendFails = false;
         on_[steady_] = on_[1] = on_[2] = true;
 
-        // What the input announced holds for three intervals of at most 16 s:
-        // a better master, or the steady one's identity at another address.
-        // Then the steady one needs two Announces
+        // What the input announced may still wait in a socket, and then holds
+        // for three intervals of at most 16 s: a better master, or the steady
+        // one's identity at another address or with a short interval. Until
+        // then the steady one may be selected and lost again. After that it
+        // needs two Announces
         constexpr unsigned kMostSlots = 60 * kSlotsPerSecond;
-        for (unsigned sent = 0; !followsSteady(); ++sent) {
-            FUZZ_CHECK(sent < kMostSlots, "the best master, sending steadily, is not selected");
-            slot();
-        }
+        for (unsigned sent = 0; sent < kMostSlots; ++sent) slot();
+        FUZZ_CHECK(followsSteady(), "the best master, sending steadily, is not selected at its address");
 
         // Another master's identity gives the servo no Syncs to start from, so
         // only then is it known how long a lock takes: over 8 s
