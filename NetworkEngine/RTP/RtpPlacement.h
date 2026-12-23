@@ -40,9 +40,10 @@ inline uint32_t parseMediaClockOffset(const std::string& mediaClockType) {
 /// offset of each other. Its timestamps must advance by that much too: with
 /// margins that agree, the packets then also took about that long to arrive,
 /// so a burst sent all at once is no run, however many packets it has (#429).
-/// A packet that arrives again, up to kRunReachPackets later, neither adds to a
-/// run nor breaks it (#507). A sender that jumps back by no more than that looks
-/// the same until it passes where it was, and is followed after that.
+/// A packet that arrives again, up to kRunReachPackets or kCopyReachSeconds
+/// later, whichever is longer, neither adds to a run nor breaks it (#507, #526).
+/// A sender that jumps back by no more than that looks the same until it passes
+/// where it was, and is followed after that.
 /// A timeline change persists while a stall does not:
 /// a stalled sender's late packets can keep pace for a few packets before
 /// its catch-up burst (whose margins then grow by a packet each), so a
@@ -68,6 +69,8 @@ public:
     static constexpr double kSourceSwitchSeconds = 0.05;
     // How far a packet's timestamp can be from the last one of a run, in packets
     static constexpr int32_t kRunReachPackets = 16;
+    // How old a copy of a run's packet can be, if that is more than kRunReachPackets
+    static constexpr double kCopyReachSeconds = 0.016;
 
     struct Config {
         uint32_t mediaClockOffset{0};  // from the SDP a=mediaclk:direct=
@@ -139,7 +142,7 @@ private:
     };
 
     // The packet is the last one of a run again, or one from a little before it
-    static bool isCopy(uint32_t networkTimestamp, uint32_t last, uint32_t frames) noexcept;
+    bool isCopy(uint32_t networkTimestamp, uint32_t last, uint32_t frames) const noexcept;
 
     // Network time for a 32-bit timestamp: the value nearest `reference`.
     static int64_t unwrapNear(uint32_t networkTimestamp, int64_t reference) noexcept;
@@ -159,6 +162,7 @@ private:
     Result rejoinPtp(Reanchor why, int64_t shared, int64_t onPtp) noexcept;
 
     const Config config_;
+    const int64_t copyReachFrames_;  // kCopyReachSeconds at the stream's rate
     NetworkTimeMapping& mapping_;
 
     bool haveSource_{false};  // the stream is placed, by the packets of ssrc_
