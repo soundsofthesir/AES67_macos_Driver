@@ -865,7 +865,7 @@ func testSDPExport() throws {
     expectEqual(sdpText(for: stream, sessionID: 1729346400), exportedSDP, "exported SDP")
     try expectSameAfterExport(stream, "all fields")
 
-    // #581: the Mac's address, only when it is certain that the stream comes from it
+    // #581: the Mac's address, only when the Mac sends the stream and has one address
     let withAddress = exportedSDP.replacingOccurrences(of: "127.0.0.1", with: "192.168.1.20")
     expectEqual(sdpText(for: stream, address: "192.168.1.20", sessionID: 1729346400), withAddress, "sender's address")
     expectTrue(senderAddress(of: stream, macAddresses: ["192.168.1.20"]) == nil, "direction not known")

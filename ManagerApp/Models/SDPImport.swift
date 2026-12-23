@@ -182,7 +182,7 @@ private func ptpDomain(_ text: String) throws -> Int {
 
 /// The SDP of `stream`. parseSDP reads the same stream from it, and the
 /// driver's parser accepts it (testManagerExport in Tests/TestSDPParser.cpp).
-/// `address` is the one that the stream is sent from, or nil when it isn't known.
+/// `address` is the one that the stream is sent from, or nil without a likely one.
 func sdpText(for stream: StreamInfo, address: String? = nil,
              sessionID: Int = Int(Date().timeIntervalSince1970)) -> String {
     let name = singleLine(stream.name)
@@ -205,8 +205,9 @@ func sdpText(for stream: StreamInfo, address: String? = nil,
     return lines.map { $0 + "\r\n" }.joined()  // CRLF, as RFC 4566 asks
 }
 
-/// The address that `stream` is sent from, when it is certain: this Mac sends
-/// it and has one address. The app doesn't know which interface the driver uses.
+/// The address that `stream` is probably sent from: this Mac sends it and has
+/// one address. The app doesn't know which interface the driver uses, so the
+/// address is wrong if that one is unplugged while Wi-Fi, say, is up.
 func senderAddress(of stream: StreamInfo, macAddresses: [String]) -> String? {
     guard stream.direction == .send, macAddresses.count == 1 else { return nil }
     return macAddresses[0]
