@@ -19,7 +19,9 @@ usage() {
 usage: hardware-report.sh --interface IF [options]
 
   --interface IF   the network interface the AES67 network is on, such as en7
-  --minutes N      how far back to read the driver's log, 1 to 1440 (default 60)
+  --minutes N      how far back to read all of the driver's log, 1 to 1440
+                   (default 60). Its notices go back to the start of Core
+                   Audio, but at most 24 hours
   --capture SEC    also record network packets, 1 to 600 seconds for each file
   --group G        with --capture: also record the packet headers of the stream
                    on this address, without its audio
@@ -74,8 +76,8 @@ ifconfig "$interface" >/dev/null 2>&1 || fail "$interface not found; networksetu
 umask 077
 folder="$(mktemp -d "$HOME/Desktop/aes67-report-$(date +%Y%m%d-%H%M%S).XXXX")" || fail "can't make a folder on the Desktop"
 
-# 0.1.0-alpha.5 and older have no browse
-has_browse() { aes67ctl help 2>/dev/null | grep "aes67ctl browse" >/dev/null; }
+# has COMMAND: 0.1.0-alpha.5 and older have no browse and no sdp
+has() { aes67ctl help 2>/dev/null | grep "aes67ctl $1" >/dev/null; }
 
 # section TITLE COMMAND...: the command's output under a heading
 section() {
@@ -96,17 +98,87 @@ link() {
     ifconfig "$interface" | grep -E '^[[:space:]]*(media|status):'
 }
 
-echo "Collecting. This takes a few seconds."
+# aes67ctl status and aes67ctl sdp search the log from the start of Core Audio,
+# which can be slow. How long each may take, sdp for all streams together, and
+# each of the script's own two searches:
+status_seconds=120
+sdp_seconds=60
+log_seconds=300
+
+# stop_command PID: ends the command and what it runs
+stop_command() {
+    local children
+    children=$(pgrep -P "$1")
+    kill "$1" $children 2>/dev/null
+}
+
+# limited SECONDS COMMAND...: stops the command after that time, and returns 124
+limited() {
+    local ticks=$(($1 * 5)) pid
+    shift
+    "$@" &
+    pid=$!
+    # A command in the background doesn't get Ctrl-C itself
+    trap 'stop_command "$pid"; exit 130' INT
+    while kill -0 "$pid" 2>/dev/null; do
+        if [ "$ticks" -le 0 ]; then
+            stop_command "$pid"
+            wait "$pid" 2>/dev/null
+            trap - INT
+            echo "stopped, because it took too long"
+            return 124
+        fi
+        sleep 0.2
+        ticks=$((ticks - 1))
+    done
+    trap - INT
+    wait "$pid" 2>/dev/null
+}
+
+# The description of each send stream, without the Mac's hardware address.
+descriptions() {
+    local end=$((SECONDS + sdp_seconds)) address
+    aes67ctl list 2>/dev/null | awk '$1 == "send" && !seen[$2]++ { print $2 }' |
+        while read -r address; do
+            echo "-- $address"
+            if [ "$SECONDS" -ge "$end" ]; then
+                echo "left out, because the ones before took too long"
+                continue
+            fi
+            limited $((end - SECONDS)) aes67ctl sdp "$address" 2>&1 || echo "(exit code $?)"
+        done | tr -d '\r' | sed 's/localmac=.*/localmac=(left out)/'
+}
+
+# Names only, because the contents can be private. Some names end with the
+# Mac's name, which can have dots in it and is cut off.
+crash_reports() {
+    local reports="/Library/Logs/DiagnosticReports" names
+    [ -r "$reports" ] || { echo "$reports can't be read with this account"; return 1; }
+    names=$(find "$reports" -maxdepth 1 \( -iname '*coreaudiod*' -o -iname '*core*audio*driver*' \) |
+        sed -E -e 's#.*/##' -e 's/([0-9]{6})_.*(\.[a-z]+_resource\.[a-z]+)$/\1\2/' \
+            -e 's/([0-9]{6})_.*(\.[^.]*)$/\1\2/')
+    echo "${names:-none}"
+}
+
+echo "Collecting. This can take a few minutes if Core Audio has run for days."
 {
     echo "AES67 hardware report, $(date '+%Y-%m-%d %H:%M:%S %z')"
     section "Mac" mac
     section "Interface $interface" link
     section "aes67ctl version" aes67ctl version
-    has_browse || echo "This version has no aes67ctl browse and writes no Stream counters lines."
+    has browse || echo "This version has no aes67ctl browse and writes no Stream counters lines."
     section "aes67ctl doctor" aes67ctl doctor --interface "$interface"
     section "aes67ctl list" aes67ctl list
-    section "aes67ctl status" aes67ctl status
+    section "aes67ctl status" limited "$status_seconds" aes67ctl status
+    if has sdp; then
+        section "aes67ctl sdp" descriptions
+    else
+        echo "This version has no aes67ctl sdp."
+    fi
+    section "streams.json" cat "/Library/Application Support/AES67Driver/streams.json"
     section "ptp.json" cat "/Library/Application Support/AES67Driver/ptp.json"
+    section "Keepalive log, last 50 lines" tail -n 50 /var/log/aes67driver-keepalive.log
+    section "Crash reports of Core Audio, names only" crash_reports
 } >"$folder/report.txt"
 
 # capture FILE SNAPLEN FILTER: packets for $seconds. Root only runs tcpdump:
@@ -158,7 +230,7 @@ if [ -n "$seconds" ]; then
             (while sleep 60 && kill -0 $$; do sudo -n -v; done) >/dev/null 2>&1 &
             refresh=$!
         fi
-        if has_browse; then
+        if has browse; then
             # It joins the announcement group: a switch may not send it otherwise
             aes67ctl browse --interface "$interface" --seconds "$seconds" >"$folder/browse.txt" 2>&1 &
             browse=$!
@@ -182,14 +254,71 @@ if [ -n "$seconds" ]; then
     trap - INT
 fi
 
-# Last, so it covers the capture too
-/usr/bin/log show --last "${minutes}m" --info --style compact \
-    --predicate 'subsystem == "com.aes67driver"' >"$folder/driver.log" 2>&1 ||
-    echo "The driver's log could not be read. Use an administrator account." >&2
+# When Core Audio, and so the driver, started, in seconds since 1970
+core_audio_start() {
+    local pid started
+    pid=$(pgrep -x coreaudiod | head -n 1)
+    [ -n "$pid" ] || return 1
+    read -r started <<<"$(LC_ALL=C ps -o lstart= -p "$pid")"
+    LC_ALL=C date -j -f '%a %b %d %T %Y' "$started" +%s 2>/dev/null
+}
+
+stamp() { date -r "$1" '+%Y-%m-%d %H:%M:%S'; }
+
+# read_log WHAT FROM TO OPTIONS...: adds the driver's lines since FROM to
+# driver.log, and says so
+log_failed=""
+read_log() {
+    local what="$1" from to
+    from=$(stamp "$2") to=$(stamp "$3")
+    shift 3
+    limited "$log_seconds" /usr/bin/log show --start "$from" "$@" --style compact \
+        --predicate 'subsystem == "com.aes67driver"' >>"$folder/driver.log" 2>&1
+    case $? in
+        0) echo "driver.log has $what from $from to $to" ;;
+        124) echo "driver.log can lack $what from $from to $to: the search was stopped after $log_seconds s" ;;
+        *)
+            echo "driver.log lacks $what from $from to $to: the log could not be read"
+            log_failed=1 ;;
+    esac
+}
+
+# Last, so it covers the capture too. The driver says why a stream doesn't run
+# only once, often when Core Audio starts, so its notices are read from there.
+# A search over weeks would be slow: it goes back 24 hours at most.
+echo "Reading the driver's log. This can take up to 10 minutes."
+now=$(date +%s)
+recent=$((now - minutes * 60))
+oldest=$((now - 24 * 60 * 60))
+{
+    echo
+    echo "== Log"
+    if start=$(core_audio_start); then
+        echo "Core Audio started $(stamp "$start")"
+    else
+        echo "Core Audio isn't running, or its start isn't known"
+        start=0
+    fi
+    [ "$start" -ge "$oldest" ] || start=$oldest
+    if [ "$start" -lt "$recent" ]; then
+        read_log "only the driver's notices" "$start" "$recent" --end "$(stamp "$recent")"
+    fi
+    read_log "all lines that macOS kept" "$recent" "$(date +%s)" --info
+} >>"$folder/report.txt"
+[ -z "$log_failed" ] || echo "The driver's log could not be read. Use an administrator account." >&2
 
 echo
 echo "Saved in $folder"
 ls "$folder"
 echo
-echo "Nothing was uploaded. The files hold network addresses, device and"
-echo "stream names. Read them before you post them, and don't post .pcap files."
+# GitHub takes about 65,000 characters for all of an issue
+if [ "$(wc -c <"$folder/report.txt")" -gt 50000 ]; then
+    echo "report.txt is too long to paste into the form. Drag the file into the form's"
+    echo "driver.log field, and write \"attached\" in the field for report.txt."
+    echo
+fi
+echo "Nothing was uploaded. The files hold network addresses, device and stream"
+echo "names, and PTP clock names, which contain hardware addresses. report.txt"
+echo "also has what other devices say about their streams, such as a user name, a"
+echo "description, attributes and clocks. Read the files before you post them, and"
+echo "don't post .pcap files."
