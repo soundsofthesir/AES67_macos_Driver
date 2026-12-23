@@ -50,8 +50,12 @@ check "doctor reports a broken ptp.json and goes on" 'grep -q "ptp.json: .*leave
 printf '{"x\033[2J": [1]}' >"$AES67_PTP_CONFIG_PATH"
 doctorRun
 check "doctor prints a control character in ptp.json's error as ?" 'grep -qF "x?[2J" "$DIR/err" && ! grep -q "$(printf "\033")" "$DIR/err"'
-"$CTL" setup --interface lo0 --send 239.69.250.9 --no-restart >/dev/null 2>"$DIR/err"
-check "and so does setup" 'grep -qF "x?[2J" "$DIR/err" && ! grep -q "$(printf "\033")" "$DIR/err"'
+# setup checks the file as it would rewrite it: without unknown keys, and with an
+# escape code written as \u001b. DEL stays as it is, so its error can quote one.
+# On the group that has output 1, or setup stops at the channels first
+printf '{"expectedGrandmasters": ["x\177[2J"]}' >"$AES67_PTP_CONFIG_PATH"
+"$CTL" setup --interface lo0 --send 239.69.250.2 --no-restart >/dev/null 2>"$DIR/err"
+check "and so does setup" '[ $? -eq 1 ] && grep -qF "x?[2J" "$DIR/err" && [ "$(LC_ALL=C tr -cd "\177" <"$DIR/err" | wc -c)" -eq 0 ]'
 
 # The interfaces in the files reach the bridge check (#448). A script stands
 # in for ifconfig, with lo0 in a bridge, then as a bridge
