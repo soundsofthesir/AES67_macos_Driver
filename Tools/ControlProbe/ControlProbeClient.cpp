@@ -5,7 +5,10 @@
 // Runs the ten checks of step 0 against the installed probe driver, and
 // prints one plain text result:
 //
-//   sudo AES67ControlProbeClient [--skip-slow] | tee control-probe-result.txt
+//   sudo AES67ControlProbeClient [--skip-slow | --yes] | tee control-probe-result.txt
+//
+// It asks before item 7. --skip-slow leaves that item out, and --yes runs it,
+// both without a question.
 //
 // It needs root only to act as three accounts: the administrator who ran
 // sudo, "nobody" as a user without rights, and root itself. This process
@@ -506,9 +509,12 @@ bool findAccounts(Accounts& accounts) {
     return true;
 }
 
+/// What to do with item 7, which can hold up the sound of other apps
+enum class SlowItem { ask, run, skip };
+
 bool askForSlowGetter() {
     if (!isatty(STDIN_FILENO)) {
-        progress("Item 7 is skipped: there is no terminal to ask in.");
+        progress("Item 7 is skipped: there is no terminal to ask in. --yes runs it.");
         return false;
     }
     fprintf(stderr,
@@ -545,10 +551,10 @@ void printResult(const std::array<Item, 10>& items) {
     printf("\n%d passed, %d failed, %d not tested\n", counts[0], counts[1], counts[2]);
 }
 
-int runAll(bool skipSlow) {
+int runAll(SlowItem slowItem) {
     Accounts accounts;
     if (!findAccounts(accounts)) return 1;
-    const bool withSlow = !skipSlow && askForSlowGetter();
+    const bool withSlow = slowItem == SlowItem::run || (slowItem == SlowItem::ask && askForSlowGetter());
 
     progress("\nThis takes about a minute, and up to 10 if Core Audio is slow.");
     const Values state = run(accounts.admin, 60, {"state"});
@@ -592,7 +598,9 @@ int main(int argc, char** argv) {
         const std::vector<std::string> task(args.begin() + 3, args.end());
         return ControlProbe::runWorker(args[1], static_cast<unsigned>(strtoul(args[2].c_str(), nullptr, 10)), task);
     }
-    if (args.empty() || (args.size() == 1 && args[0] == "--skip-slow")) return runAll(!args.empty());
-    fprintf(stderr, "Usage: sudo %s [--skip-slow]\n", argv[0]);
+    if (args.empty()) return runAll(SlowItem::ask);
+    if (args.size() == 1 && args[0] == "--skip-slow") return runAll(SlowItem::skip);
+    if (args.size() == 1 && args[0] == "--yes") return runAll(SlowItem::run);
+    fprintf(stderr, "Usage: sudo %s [--skip-slow | --yes]\n", argv[0]);
     return 2;
 }
