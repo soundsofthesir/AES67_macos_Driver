@@ -6,27 +6,26 @@ Use a test network or a quiet day, not a live show. The tests restart Core Audio
 
 ## Before you start
 
-1. Connect the Mac by cable. Turn Wi-Fi off for the test.
-2. Install the latest [release](https://github.com/soundsofthesir/AES67_macos_Driver/releases), or [build](../README.md#building) current `main`. Then see whether it has the newer features:
+1. Install the latest [release](https://github.com/soundsofthesir/AES67_macos_Driver/releases), or [build](../README.md#building) current `main`. Then see whether it has the newer features:
 
    ```bash
    aes67ctl help | grep "aes67ctl browse"
    ```
 
    If that prints a line, you have them. If it prints nothing, as with 0.1.0-alpha.5, you can still do every test. The parts marked **Newer version:** say what to do instead. The version number doesn't tell you, because it can be the same for both.
-3. Find the name of the network interface: run `networksetup -listallhardwareports` in Terminal and look for the `Device:` line under your Ethernet adapter. This guide uses `en7`. Put your own name in its place.
-4. On macOS 15 or later, allow Terminal to use the network: System Settings > Privacy & Security > Local Network.
-5. Run the checks, and fix anything marked `FAIL`:
-
-   ```bash
-   aes67ctl doctor --interface en7
-   ```
-
-6. Download the report script. It is short, so you can read it before you run it. The repository has it in `Tools`.
+2. Download the report script. It is short, so you can read it before you run it. The repository has it in `Tools`.
 
    ```bash
    cd ~/Downloads
    curl -fLO https://raw.githubusercontent.com/soundsofthesir/AES67_macos_Driver/main/Tools/hardware-report.sh
+   ```
+3. Connect the Mac to the AES67 network by cable. Turn Wi-Fi off for the test.
+4. Find the name of the network interface: run `networksetup -listallhardwareports` in Terminal and look for the `Device:` line under your Ethernet adapter. This guide uses `en7`. Put your own name in its place.
+5. On macOS 15 or later, if you use a terminal app other than Terminal and it is listed in System Settings > Privacy & Security > Local Network, turn it on there. macOS allows Terminal without asking.
+6. Run the checks, and fix anything marked `FAIL`:
+
+   ```bash
+   aes67ctl doctor --interface en7
    ```
 
 Write these down for the report:
