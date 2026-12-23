@@ -670,6 +670,36 @@ void testPtpLog() {
     CHECK(parsePtpLog("").lock.empty() && parsePtpLog("").pathDelay.empty(), "nothing logged: nothing");
 }
 
+void testPtpLogPredicate() {
+    std::cout << "#623: log show prints every message that parsePtpLog() reads" << std::endl;
+    const std::string predicate = ptpLogPredicate();
+    const auto isPrinted = [&predicate](const std::string& message) {
+        const std::string begins = "composedMessage BEGINSWITH \"";
+        for (size_t at = predicate.find(begins); at != std::string::npos; at = predicate.find(begins, at)) {
+            at += begins.size();
+            const std::string start = predicate.substr(at, predicate.find('"', at) - at);
+            if (("PTP: " + message).rfind(start, 0) == 0) return true;
+        }
+        return false;
+    };
+    using Change = Ptp::SendFailures::Change;
+    const std::vector<std::string> messages{
+        "locked to grandmaster G via M, path delay 62.0 us",
+        "not locked (no master); PTP lets go of the clock",
+        "not locked since PTP started on 'en9'",
+        "path delay: being measured, M answers Delay_Req",
+        "ignoring grandmaster B announced from 192.168.1.66",
+        "cannot start on 'en9', retrying: no such interface",
+        describe(Change::Fails, "en9", "No route to host"),
+        describe(Change::WorksAgain, "en9", ""),
+        Ptp::describe(Ptp::OtherDomain{}, 0),
+        Ptp::describe(std::nullopt, 0),
+        Ptp::describeOwnMaster(0),
+    };
+    for (const auto& message : messages) CHECK(isPrinted(message), "left out: " << message);
+    CHECK(!isPrinted("peer delay: being measured, M at 192.168.1.66 answers Pdelay_Req"), "others are left out");
+}
+
 void testLockText() {
     std::cout << "#515: status says why there is no PTP lock" << std::endl;
     const ClockSourceSetting stream{ClockSourceSetting::Kind::Stream, "239.69.1.1:5004"};
@@ -2482,6 +2512,7 @@ int main() {
     testDriverState();
     testPacketParsing();
     testPtpLog();
+    testPtpLogPredicate();
     testLockText();
     testFailedSends();
     testGrandmasterText();

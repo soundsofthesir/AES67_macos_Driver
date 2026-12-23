@@ -116,6 +116,10 @@ struct PtpLog {
     std::string sendFailure;  ///< while this Mac is the grandmaster and can't send: that message, without "sending ", and when
 };
 
+/// The predicate that makes `log show` print the messages parsePtpLog() reads.
+/// A message whose start isn't in it never gets there.
+std::string ptpLogPredicate();
+
 /// From `log show --style compact` output holding the driver's PTP messages.
 /// Left out, as it says nothing about now: a path delay message from before
 /// the log says there is no master or no usable interface, or that PTP started

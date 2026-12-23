@@ -270,6 +270,15 @@ bool isOwnGrandmaster(const std::string& lock) {
     return lock.rfind("locked", 0) == 0 && lock.find(kViaThisMac) != std::string::npos;
 }
 
+std::string ptpLogPredicate() {
+    std::string starts;
+    for (const char* start : {"locked", "not locked", "path delay", "ignoring grandmaster", "cannot start on",
+                              "sending as the grandmaster", "no master on domain", "domain "}) {
+        starts += std::string(starts.empty() ? "" : " OR ") + "composedMessage BEGINSWITH \"PTP: " + start + "\"";
+    }
+    return "subsystem == \"com.aes67driver\" AND (" + starts + ")";
+}
+
 PtpLog parsePtpLog(const std::string& logShowOutput) {
     static const std::string kPrefix = "PTP: ";
     static const std::string kPathDelay = "path delay: ";

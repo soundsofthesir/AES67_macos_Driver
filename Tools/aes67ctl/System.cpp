@@ -429,14 +429,7 @@ PtpLog lastPtpLog(const std::string& start) {
     std::string output;
     const std::string tool = logTool();
     const int status = run(
-        {tool, "show", "--start", start, "--style", "compact", "--predicate",
-         "subsystem == \"com.aes67driver\" AND "
-         "(composedMessage BEGINSWITH \"PTP: locked\" OR composedMessage BEGINSWITH \"PTP: not locked\" OR "
-         "composedMessage BEGINSWITH \"PTP: path delay\" OR "
-         "composedMessage BEGINSWITH \"PTP: ignoring grandmaster\" OR "
-         "composedMessage BEGINSWITH \"PTP: cannot start on\" OR "
-         "composedMessage BEGINSWITH \"PTP: sending as the grandmaster\" OR "
-         "composedMessage BEGINSWITH \"PTP: no master on domain\")"},
+        {tool, "show", "--start", start, "--style", "compact", "--predicate", ptpLogPredicate()},
         &output);
     return ptpLogFrom(status, output);
 }
