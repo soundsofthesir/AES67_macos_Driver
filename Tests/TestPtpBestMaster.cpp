@@ -479,6 +479,21 @@ void testGrandmasterWatch() {
     now += 60 * kSecond;
     CHECK(several.ignored(candidate(kSenders).announce, "192.168.1.66", now).has_value(),
           "another is logged once those have been silent for a minute");
+
+    std::cout << "#604: a master that sends to our address is logged too, by its address" << std::endl;
+    const auto dropped = [&](uint8_t id, const char* address) {
+        return watch.dropped(candidate(id).announce, address, "192.168.1.5", "224.0.1.129", now);
+    };
+    CHECK(watch.ignored(candidate(5).announce, "192.168.1.68", now).has_value(), "one is ignored");
+    line = dropped(1, "192.168.1.66");
+    CHECK(line == "dropping Announces from 192.168.1.66, grandmaster 00-1D-C1-FF-FE-00-00-01: sent to 192.168.1.5 and "
+                  "not to the PTP group 224.0.1.129",
+          "and another dropped at once: " << line.value_or("nothing"));
+    for (int i = 0; i < 200; ++i, now += kSecond) {
+        CHECK(!dropped(static_cast<uint8_t>(1 + i % 2), "192.168.1.66"), "once, whatever grandmaster it names");
+    }
+    CHECK(dropped(1, "192.168.1.67").has_value(), "another sender is logged");
+    CHECK(!dropped(1, "192.168.1.69"), "but the next not within a minute");
 }
 
 } // namespace

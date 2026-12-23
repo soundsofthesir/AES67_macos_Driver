@@ -359,9 +359,23 @@ void TimeReceiver::drain(Socket& socket) {
         if (received <= 0) return;
         // Any of our sockets may get a packet sent to this Mac's own address.
         // openSockets() has logged it if the kernel can't tell where they went
-        if (isStray(static_cast<MessageType>(buffer[0] & 0x0F), socket.destination(), group, peerGroup)) continue;
+        if (isStray(static_cast<MessageType>(buffer[0] & 0x0F), socket.destination(), group, peerGroup)) {
+            logStray(buffer, static_cast<size_t>(received), source, socket.destination());
+            continue;
+        }
         receive(buffer, static_cast<size_t>(received), ticks, source);
     }
+}
+
+void TimeReceiver::logStray(const uint8_t* data, size_t size, uint32_t sourceAddress, uint32_t destination) {
+    const auto message = parse(data, size);
+    if (!message || message->header.domain != config_.domain || !BestMaster::usable(*message) ||
+        message->header.source.clock == self_.clock) {
+        return;
+    }
+    const auto line = grandmasterWatch_.dropped(*message->announce, ipv4Text(sourceAddress), ipv4Text(destination),
+                                                config_.group, nowNanos());
+    if (line) AES67_NOTICEF("PTP: %s", line->c_str());
 }
 
 void TimeReceiver::receive(const uint8_t* data, size_t size, uint64_t hostTicks, uint32_t sourceAddress) {

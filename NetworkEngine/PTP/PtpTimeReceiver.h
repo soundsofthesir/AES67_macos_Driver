@@ -367,6 +367,8 @@ private:
     // hold up the timers (#346)
     static constexpr size_t kMaxPacketsPerDrain = 256;
     void drain(Socket& socket);
+    /// Logs a master of our domain whose Announces are dropped because of where it sends them (isStray())
+    void logStray(const uint8_t* data, size_t size, uint32_t sourceAddress, uint32_t destination);
     void receive(const uint8_t* data, size_t size, uint64_t hostTicks, uint32_t sourceAddress);
     void handle(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress);
     void onAnnounce(const Message& message, uint32_t sourceAddress);

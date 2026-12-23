@@ -12,7 +12,8 @@
 // Whatever came before, a steady master that is better than the others must be
 // selected while the others go on sending. If it is one the receiver hasn't
 // heard before, the servo starts afresh, so it must also lock and give that
-// master's time.
+// master's time. Meanwhile Announces, Syncs and Follow_Ups to this Mac's own
+// address must change nothing (#604).
 //
 // Host time comes from the input. Only the time that the receiver gives out as
 // the grandmaster starts at the real system clock's, and no check uses it.
@@ -299,9 +300,27 @@ private:
             deliver(AES67::Ptp::buildSync(m.id, 0, ++m.syncSequence, -3, true, Timestamp{}), m.address, due);
             deliver(AES67::Ptp::buildFollowUp(m.id, 0, m.syncSequence, -3, toTimestamp(m.syncSentNs)), m.address, due);
         }
+        if (sendsStrays_) strays(due);
         ++slots_;
         pass(kSlotNs);
     }
+
+    /// To our own address, so none of it may count: a better master, and a
+    /// wrong time in the name of the steady one
+    void strays(uint64_t due) {
+        const uint32_t to = inet_addr(kOurAddress);
+        Master better = masters_[0];
+        better.body.grandmasterPriority1 = 0;
+        const Master& steady = masters_[steady_];
+        const uint16_t sequence = static_cast<uint16_t>(steady.syncSequence + 1);
+        const Timestamp wrong = toTimestamp(steady.at(due) + 3600 * kNanosPerSecond);
+        deliver(AES67::Ptp::buildAnnounce(better.id, 0, 0, 0, better.body), better.address, due, to);
+        deliver(AES67::Ptp::buildSync(steady.id, 0, sequence, -3, false, wrong), steady.address, due, to);
+        deliver(AES67::Ptp::buildFollowUp(steady.id, 0, steady.syncSequence, -3, wrong), steady.address, due, to);
+    }
+
+    /// Where an Announce, Sync or Follow_Up goes
+    static uint32_t groupOrUs(bool isStray) { return inet_addr(isStray ? kOurAddress : kGroup); }
 
     void pass(uint64_t afterNs) {
         ++passes_;
@@ -369,7 +388,8 @@ private:
         if ((what & 8) != 0) body.grandmasterIdentity = identityOf(input.u8() % kInputMasters);
         const uint32_t address = (what & 16) != 0 ? addressOf(input.u8()) : m.address;
         const uint8_t domain = domainFrom(input, (what & 32) != 0);
-        deliver(AES67::Ptp::buildAnnounce(m.id, domain, m.announceSequence++, logInterval, body), address, nowNs);
+        deliver(AES67::Ptp::buildAnnounce(m.id, domain, m.announceSequence++, logInterval, body), address, nowNs,
+                groupOrUs((what & 64) != 0));
     }
 
     void oddSync(Input& input, Master& m) {
@@ -397,7 +417,7 @@ private:
         const uint64_t sentNs = (m.syncSentNs != 0 ? m.syncSentNs : m.at(nowNs)) + static_cast<uint64_t>(offNs);
         deliver(AES67::Ptp::buildFollowUp(m.id, domainFrom(input, (what & 8) != 0), sequence, -3, toTimestamp(sentNs),
                                           correction),
-                m.address, nowNs);
+                m.address, nowNs, groupOrUs((what & 16) != 0));
     }
 
     void oddDelayResp(Input& input, const Master& m) {
@@ -452,7 +472,12 @@ private:
         const uint8_t what = input.u8();
         switch (what & 3) {
             case 0:
-                network_.sendFails = !network_.sendFails;
+                if ((what & 4) != 0) {  // a Sync to us: oddSync() has no bit left for it
+                    deliver(AES67::Ptp::buildSync(m.id, 0, input.u16(), -3, (what & 8) != 0, toTimestamp(m.at(nowNs))),
+                            m.address, nowNs, groupOrUs(true));
+                } else {
+                    network_.sendFails = !network_.sendFails;
+                }
                 break;
             case 1: {  // any bytes at all
                 std::vector<uint8_t> bytes(input.u8() % 100);
@@ -522,6 +547,7 @@ private:
     void checkSteadyMaster() {
         network_.sendFails = false;
         on_[steady_] = on_[1] = on_[2] = true;
+        sendsStrays_ = true;
 
         // What the input announced may still wait in a socket, and then holds
         // for three intervals of at most 16 s: a better master, or the steady
@@ -565,6 +591,7 @@ private:
     Request pdelayReq_;
     std::pair<uint64_t, uint64_t> answeredAt_{0, 0};  // the pass, and when the requests came
     std::map<uint32_t, uint64_t> answered_;           // Delay_Req answered then, by address
+    bool sendsStrays_{false};
     unsigned slots_{0};
     int passes_{0};
     int packets_{0};
