@@ -7,8 +7,9 @@
 // This binary replaces the global operator new so a test can make the n-th
 // allocation on its own thread throw std::bad_alloc. Sweeping n over every
 // allocation a callback makes (std::thread's state among them) reaches each
-// throw point without a seam in production code. The replacement lives in its
-// own binary so no other suite runs with it.
+// throw point without a seam in production code. It also counts them: the IO
+// callbacks may make none (#536). The replacement lives in its own binary so
+// no other suite runs with it.
 //
 // The callbacks are called as AES67Device's Impl overrides, the code this
 // driver owns. libASPL's own wrappers around them (tracer, property-change
@@ -17,6 +18,7 @@
 // Host-only: whatever is sent goes out with TTL 0 on the loopback interface.
 
 #include "../Driver/AES67Device.h"
+#include "../Driver/ClientRoutes.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
 #include "../NetworkEngine/RTP/RTPTransmitter.h"
 #include "../NetworkEngine/RTP/SimpleRTP.h"
@@ -66,8 +68,10 @@ namespace {
 // 0: off. n > 0: the n-th allocation on this thread from now throws.
 thread_local long failCountdown = 0;
 thread_local bool failureInjected = false;
+thread_local long allocations = 0;  // this thread's, since it started
 
 void* allocate(std::size_t size) {
+    ++allocations;
     if (failCountdown > 0 && --failCountdown == 0) {
         failureInjected = true;
         throw std::bad_alloc();
@@ -720,6 +724,39 @@ void testAudioThroughTheDevice() {
           "the stream should play at the device's latency (" << audio.playedAfter << " frames)");
 }
 
+// The callbacks on Core Audio's IO thread, with a stream each way. Allocating
+// there can wait for another thread, and the app's audio then breaks up.
+void testIOCallbacksAllocateNothing() {
+    std::cout << "#536: the IO callbacks allocate nothing" << std::endl;
+    useAudioConfig();
+    auto device = makeDevice();
+    CHECK(device->StartIOImpl(kClient, 0) == kAudioHardwareNoError && publishedRoutes(*device) == 1,
+          "the streams should run");
+    aspl::IORequestHandler& io = *device->GetIOHandler();
+    const auto in = device->GetInputStream();
+    const auto out = device->GetOutputStream();
+    const std::shared_ptr<aspl::Client> client =
+        std::make_shared<RoutedClient>(aspl::ClientInfo{}, ChannelRoute{kOutputChannel, 2});
+
+    constexpr UInt32 kBlock = 512;
+    std::vector<float> frames(kBlock * kChannels, 0.25f);
+    const auto bytes = static_cast<UInt32>(frames.size() * sizeof(float));
+    const long before = allocations;
+    for (int cycle = 0; cycle < 1000; ++cycle) {
+        const Float64 at = cycle * static_cast<Float64>(kBlock);
+        io.OnReadClientInput(client, in, at, at, frames.data(), bytes);
+        io.OnProcessClientInput(client, in, at, at, frames.data(), kBlock, kChannels);
+        io.OnProcessClientOutput(client, out, at, at, frames.data(), kBlock, kChannels);
+        io.OnProcessMixedOutput(out, at, at, frames.data(), kBlock, kChannels);
+        io.OnWriteMixedOutput(out, at, at, frames.data(), bytes);
+    }
+    const long made = allocations - before;
+    CHECK(made == 0, "1000 IO cycles should allocate nothing (" << made << " allocations)");
+    ::operator delete(::operator new(1));
+    CHECK(allocations - before == made + 1, "the count should see an allocation");
+    device->StopIOImpl(kClient, 0);
+}
+
 } // namespace
 
 int main() {
@@ -737,6 +774,7 @@ int main() {
     testSampleRateAllocationFailures();
     testFactoryChecksTheRequestedType();
     testAudioThroughTheDevice();
+    testIOCallbacksAllocateNothing();
 
     std::cout << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

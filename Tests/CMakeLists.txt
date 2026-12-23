@@ -477,6 +477,31 @@ target_include_directories(TestTxMediaClock PRIVATE
 
 target_compile_features(TestTxMediaClock PRIVATE cxx_std_17)
 
+# Test: the send and receive threads allocate nothing per packet (#536). Its own
+# binary: it replaces the global operator new
+add_executable(TestAudioThreadAllocations
+    TestAudioThreadAllocations.cpp
+    ../NetworkEngine/RTP/RTPTransmitter.cpp
+    ../NetworkEngine/RTP/RTPReceiver.cpp
+    ../NetworkEngine/RTP/SimpleRTP.cpp
+    ../NetworkEngine/RTP/RtpPacket.cpp
+    ../NetworkEngine/RTP/RtpPlacement.cpp
+    ../NetworkEngine/Clock/TimestampedAudioBuffer.cpp
+    ../NetworkEngine/Clock/RecoveredClockSource.cpp
+    ../Driver/SDPParser.cpp
+    ../Driver/AudioThreadPriority.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../NetworkEngine/NetworkInterfaceDetection.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestAudioThreadAllocations PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestAudioThreadAllocations PRIVATE cxx_std_17)
+target_compile_definitions(TestAudioThreadAllocations PRIVATE AES67_LOAD_TEST_HOOK)
+
 # Test: RTCP packets, timing and sessions, without sockets
 add_executable(TestRtcp
     TestRtcp.cpp
@@ -802,6 +827,7 @@ add_test(NAME PtpClockControl COMMAND TestPtpClockControl)
 add_test(NAME PtpSettings COMMAND TestPtpSettings)
 add_test(NAME PtpClockSource COMMAND TestPtpClockSource)
 add_test(NAME TxMediaClock COMMAND TestTxMediaClock)
+add_test(NAME AudioThreadAllocations COMMAND TestAudioThreadAllocations)
 add_test(NAME Rtcp COMMAND TestRtcp)
 
 # The driver bundle must carry a valid signature over its resources: Core
@@ -825,8 +851,8 @@ endif()
 # would hear the test. (TestCriticalPathRegressions listens once on
 # 239.1.1.2:5004 to show that the driver sends nothing there.)
 #
-# TestRtspClient and TestRTPTransmitter are not in the table: they talk TCP
-# and UDP on 127.0.0.1 to a port the system picks.
+# TestRtspClient, TestRTPTransmitter and TestAudioThreadAllocations are not in
+# the table: they talk TCP and UDP on 127.0.0.1 to a port the system picks.
 #
 #   Binary                       Groups                      RTP ports     PTP     SAP
 #   TestCriticalPathRegressions  239.69.99.x, 239.69.110.x   25000-26999   31339   19875
@@ -868,6 +894,7 @@ set(AES67_NETWORK_TESTS
     RTPReceiver
     RTPTransmitter
     TxMediaClock
+    AudioThreadAllocations
     IntegrationAudioPath
     HalExceptions
     SAPAnnouncer

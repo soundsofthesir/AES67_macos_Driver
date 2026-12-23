@@ -164,6 +164,11 @@ run TestRTPReceiver     Tests/TestRTPReceiver.cpp "${RTP_RECEIVE[@]}"
 run TestClockRecovery   Tests/TestClockRecovery.cpp "${RTP_RECEIVE[@]}"
 run TestRTPTransmitter  Tests/TestRTPTransmitter.cpp NetworkEngine/RTP/RTPTransmitter.cpp "${RTP_COMMON[@]}"
 run TestTxMediaClock    Tests/TestTxMediaClock.cpp NetworkEngine/RTP/RTPTransmitter.cpp "${RTP_RECEIVE[@]}"
+RTP_DEFS=("${EXTRA_DEFS[@]}")
+EXTRA_DEFS+=(-DAES67_LOAD_TEST_HOOK)
+run TestAudioThreadAllocations Tests/TestAudioThreadAllocations.cpp NetworkEngine/RTP/RTPTransmitter.cpp \
+                        "${RTP_RECEIVE[@]}"
+EXTRA_DEFS=("${RTP_DEFS[@]}")
 
 # These send and receive in real time throughout
 compile TestIntegrationAudioPath Tests/TestIntegrationAudioPath.cpp
