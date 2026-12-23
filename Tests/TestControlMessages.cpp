@@ -170,6 +170,12 @@ void testDescriptions() {
     static_assert(kMaxDescriptionBytes == 512 * 8, "the counts below are for this limit");
     CHECK(described(512), "one at the limit is whole");
     CHECK(!described(513), "a longer one isn't there");
+
+    // A name in Latin-1, as a hand-edited streams.json can have
+    CHECK(toText(StreamDescriptions{{{kFirst, "v=0\r\ns=B\xFChne\r\n"}}}) == toText(StreamDescriptions{}),
+          "one that JSON can't hold unchanged isn't there");
+    CHECK(toText(StreamDescriptions{{{kFirst, "v=0\r\ns=B\xC3\xBChne\r\n"}}}).find("B\xC3\xBChne") != std::string::npos,
+          "one with a name in UTF-8 is");
 }
 
 void testEmptyMessages() {

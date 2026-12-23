@@ -136,7 +136,7 @@ The control thread sleeps unless someone reads. A read wakes it, and it refreshe
 
 The thread also wakes for one pass when the list may have changed: a stream was added, removed or edited, a saved one was loaded or not, or the reason why one doesn't run changed. It wakes too when a send stream is announced with another SDP, so that the first read of `aesd` after a long time isn't of an old one. Otherwise an app that waits for the notice on `aesl`, without reading, would never get one. `StreamManager` has a callback for the reason, `setStreamReasonCallback()`. The thread notifies only if the new list differs from the last one.
 
-Status holds only what any user can read in `streams.json` today, plus counters and clock state. It never holds the key described below.
+Status holds what any user can read in `streams.json` today, counters, clock state, the names of the network interfaces in use, and the process IDs of the apps that use the device. Any user can list the last two on a Mac anyway. It never holds the key described below.
 
 ### Changing streams
 

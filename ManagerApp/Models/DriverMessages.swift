@@ -139,9 +139,11 @@ enum DriverMessage {
         /// second arrived. 0 or less is too late. Nil without packets, and
         /// from a driver with protocol 1.0.
         var smallestMarginMs: Double?
-        /// The last packet that was refused for its format. It can be an old
-        /// one: only a rising `malformedPackets` says that they arrive now. Nil
-        /// without one, and from a driver before protocol 1.2.
+        /// The last packet that `malformedPackets` counts, if its payload type or
+        /// its size was wrong. Nil if that one was refused for another reason,
+        /// also after others with a wrong format. It can be an old one: only a
+        /// rising `malformedPackets` says that they arrive now. Nil too without
+        /// one, and from a driver before protocol 1.2.
         var wrongFormat: WrongFormat?
     }
 

@@ -134,10 +134,11 @@ public:
         clientsWithIO_.erase(client->GetClientID());
     }
 
-    // Call when IO has started or stopped for a client. Not for the IO thread
+    // Call when IO has started or stopped for a client. Not for the IO thread.
+    // A client removed while its start still ran isn't noted: a later one may get its ID
     void noteIO(UInt32 clientID, bool runs) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (runs) {
+        if (runs && clients_.count(clientID) != 0) {
             clientsWithIO_.insert(clientID);
         } else {
             clientsWithIO_.erase(clientID);
