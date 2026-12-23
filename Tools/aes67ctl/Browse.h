@@ -78,7 +78,7 @@ private:
         std::string sender;
         std::string group;
         uint16_t port{0};
-        uint64_t version{0};
+        std::string version;  ///< sessionVersionDigits()
         /// By Over: the hash of the SDP last heard so since it was listed
         std::array<std::optional<size_t>, 3> sdps;
     };

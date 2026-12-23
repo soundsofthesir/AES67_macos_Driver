@@ -19,6 +19,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     const std::string generated = AES67::SDPParser::generate(*parsed);
     const auto reparsed = AES67::SDPParser::parseString(generated);
     FUZZ_CHECK(reparsed.has_value(), "generated SDP does not parse back");
+    FUZZ_CHECK(reparsed->sessionIDText == parsed->sessionIDText, "session ID changed in round trip");
+    FUZZ_CHECK(AES67::sessionVersionDigits(*reparsed) == AES67::sessionVersionDigits(*parsed),
+               "session version changed in round trip");
     FUZZ_CHECK(reparsed->connectionAddress == parsed->connectionAddress, "address changed in round trip");
     FUZZ_CHECK(reparsed->port == parsed->port, "port changed in round trip");
     FUZZ_CHECK(reparsed->payloadType == parsed->payloadType, "payload type changed in round trip");

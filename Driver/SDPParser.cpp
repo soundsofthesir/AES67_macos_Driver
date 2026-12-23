@@ -38,6 +38,20 @@ std::optional<uint64_t> decimal(const std::string& text, uint64_t max) {
     return value;
 }
 
+bool isDigits(const std::string& text) {
+    return !text.empty() && text.find_first_not_of("0123456789") == std::string::npos;
+}
+
+/// Reads a number of the o= line. One that doesn't fit goes to `text` as it
+/// is, and `number` is then 0. False if it isn't a number.
+bool readOriginNumber(const std::string& field, uint64_t& number, std::string& text) {
+    if (!isDigits(field)) return false;
+    const auto value = decimal(field, UINT64_MAX);
+    number = value.value_or(0);
+    text = value ? std::string{} : field;
+    return true;
+}
+
 /// Whether `text` can be an address field: printable ASCII with no
 /// whitespace (RFC 4566 unicast-address and multicast-address are made of
 /// these). Fields are trimmed before they are split at '/', so a control
@@ -133,6 +147,16 @@ std::string beforeSlash(const std::string& text) {
 // Validation
 // ============================================================================
 
+std::string sessionVersionDigits(const SDPSession& session) {
+    const std::string& text = session.sessionVersionText;
+    if (text.empty()) return std::to_string(session.sessionVersion);
+    return text.substr(std::min(text.find_first_not_of('0'), text.size() - 1));
+}
+
+bool isNewerSessionVersion(const std::string& a, const std::string& b) {
+    return a.size() != b.size() ? a.size() > b.size() : a > b;
+}
+
 const char* fieldWithLineBreak(const SDPSession& session) {
     const auto breaks = [](const std::string& text) {
         return text.find_first_of(std::string("\r\n\0", 3)) != std::string::npos;
@@ -140,6 +164,8 @@ const char* fieldWithLineBreak(const SDPSession& session) {
     const std::pair<const char*, const std::string*> fields[] = {
         {"sessionName", &session.sessionName},
         {"sessionInfo", &session.sessionInfo},
+        {"sessionIDText", &session.sessionIDText},
+        {"sessionVersionText", &session.sessionVersionText},
         {"originUsername", &session.originUsername},
         {"originAddress", &session.originAddress},
         {"originAddressType", &session.originAddressType},
@@ -255,6 +281,14 @@ std::vector<std::string> SDPSession::getValidationErrors() const {
 
     if (const char* field = fieldWithLineBreak(*this)) {
         errors.push_back(std::string("Field ") + field + " must not contain CR, LF or NUL");
+    }
+
+    // From streams.json they can be any text, and generate() writes them as they are
+    for (const std::string* number : {&sessionIDText, &sessionVersionText}) {
+        if (!number->empty() && !isDigits(*number)) {
+            errors.push_back("Session ID and version (o=) must be numbers");
+            break;
+        }
     }
 
     if (connectionAddress.empty()) {
@@ -492,13 +526,10 @@ bool SDPParser::parseOriginLine(const std::string& line, SDPSession& session) {
 
     session.originUsername = parts[0];
 
-    const auto id = decimal(parts[1], UINT64_MAX);
-    const auto version = decimal(parts[2], UINT64_MAX);
-    if (!id || !version) {
+    if (!readOriginNumber(parts[1], session.sessionID, session.sessionIDText) ||
+        !readOriginNumber(parts[2], session.sessionVersion, session.sessionVersionText)) {
         return false;
     }
-    session.sessionID = *id;
-    session.sessionVersion = *version;
 
     session.originNetworkType = parts[3];
     session.originAddressType = parts[4];
@@ -843,14 +874,17 @@ std::string SDPParser::generate(const SDPSession& session) {
 std::string SDPParser::generateOriginLine(const SDPSession& session) {
     std::ostringstream line;
 
-    uint64_t sessId = session.sessionID;
-    if (sessId == 0) {
-        sessId = static_cast<uint64_t>(std::time(nullptr));
+    std::string sessId = session.sessionIDText;
+    if (sessId.empty()) {
+        sessId = std::to_string(session.sessionID != 0 ? session.sessionID
+                                                       : static_cast<uint64_t>(std::time(nullptr)));
     }
+    const std::string version =
+        session.sessionVersionText.empty() ? std::to_string(session.sessionVersion) : session.sessionVersionText;
 
     line << "o=" << session.originUsername
          << " " << sessId
-         << " " << session.sessionVersion
+         << " " << version
          << " " << session.originNetworkType
          << " " << session.originAddressType
          << " " << session.originAddress;

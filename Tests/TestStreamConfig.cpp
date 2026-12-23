@@ -1,6 +1,7 @@
 /// @file TestStreamConfig.cpp
 /// @brief The JSON reader/writer and streams.json save/load (#65, #66, #67).
 
+#include "ArtistSdp.h"
 #include "../NetworkEngine/Json.h"
 #include "../NetworkEngine/ReadFile.h"
 #include "../NetworkEngine/StreamConfig.h"
@@ -456,6 +457,49 @@ void testClockReferencesRoundTrip() {
     tooMany.sdp.otherRefClocks.assign(kMaxOtherRefClocks + 1, "localmac=00-1D-C1-12-34-56");
     const auto many = StreamConfigManager::fromJSON(fileWithEntries({entryText(tooMany)}));
     CHECK(many && many->size() == 1 && !(*many)[0].config, "more references than the parser keeps are refused");
+}
+
+void testLongOriginNumbersRoundTrip() {
+    std::cout << "A session ID and version above 64 bits are saved as text, and only then" << std::endl;
+    CHECK(entryText(makeConfig("Plain")).find("Text\"") == std::string::npos, "not written for other streams");
+    PersistedStreamConfig artist = makeConfig("Artist");
+    const auto sdp = SDPParser::parseString(TestSupport::artistSdp());
+    CHECK(sdp.has_value(), "the description is read");
+    if (!sdp) return;
+    artist.sdp = *sdp;
+    const std::string text = entryText(artist);
+    // Versions before this one need a number here, and keep the texts as fields they don't know
+    CHECK(text.find("\"sessionID\": 0,") != std::string::npos && text.find("\"sessionVersion\": 0,") != std::string::npos,
+          "an older driver can still load the entry");
+    const auto loaded = StreamConfigManager::fromJSON(fileWithEntries({text}));
+    CHECK(loaded && loaded->size() == 1 && (*loaded)[0].config, "the entry reads back");
+    if (!loaded || loaded->empty() || !(*loaded)[0].config) return;
+    CHECK(SDPParser::generate((*loaded)[0].config->sdp) == SDPParser::generate(*sdp), "with the same description");
+}
+
+void testSendStreamHasItsOwnSession() {
+    std::cout << "A send stream copied from a received one gets a session ID of its own, the same at every load" << std::endl;
+    const auto loaded = [](const PersistedStreamConfig& config) {
+        const auto entries = StreamConfigManager::fromJSON(fileWithEntries({entryText(config)}));
+        CHECK(entries && entries->size() == 1 && (*entries)[0].config, "the entry reads back");
+        return entries && !entries->empty() && (*entries)[0].config ? (*entries)[0].config->sdp : SDPSession{};
+    };
+    PersistedStreamConfig copy = makeConfig("Copy");
+    copy.sdp.sessionIDText = TestSupport::kArtistID;
+    copy.sdp.sessionVersionText = TestSupport::kArtistVersion;
+    CHECK(loaded(copy).sessionIDText == TestSupport::kArtistID, "a receive stream keeps the sender's");
+    for (const char* direction : {"sendonly", "sendrecv"}) {
+        copy.sdp.direction = direction;
+        const SDPSession own = loaded(copy);
+        CHECK(own.sessionIDText.empty() && own.sessionVersionText.empty(), direction << ": the sender's are gone");
+        CHECK(own.sessionID != 0 && own.sessionID <= UINT32_MAX, direction << ": it has its own");
+        CHECK(loaded(copy).sessionID == own.sessionID, direction << ": the same one when it is loaded again");
+        PersistedStreamConfig another = copy;
+        another.mapping.streamID = StreamID::generate();
+        CHECK(loaded(another).sessionID != own.sessionID, direction << ": another stream has another one");
+    }
+    copy.sdp.sessionID = 4242;
+    CHECK(loaded(copy).sessionID == 4242, "an ID that is set stays");
 }
 
 void testCorruptFileAndBackupAreLeftAlone() {
@@ -1069,6 +1113,8 @@ int main() {
     testDscpIsOptionalAndRoundTrips();
     testTrimIsOptionalAndRoundTrips();
     testClockReferencesRoundTrip();
+    testLongOriginNumbersRoundTrip();
+    testSendStreamHasItsOwnSession();
     testCorruptFileAndBackupAreLeftAlone();
     testKeptEntriesAreWrittenBack();
     testEveryFieldRoundTrips();

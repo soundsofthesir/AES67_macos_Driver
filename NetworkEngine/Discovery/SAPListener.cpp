@@ -175,8 +175,10 @@ SAPSessionTable::Result SAPSessionTable::apply(const SAPAnnouncement& packet, Cl
     // were sent: a stream that moves to another address is still one stream
     size_t superseded = 0;
     if (!identity.empty()) {
+        const std::string version = sessionVersionDigits(*sdp);
         superseded = eraseWhere([&](const Entry& e) {
-            return e.origin == origin && e.identity == identity && e.session.sdp.sessionVersion < sdp->sessionVersion;
+            return e.origin == origin && e.identity == identity &&
+                   isNewerSessionVersion(version, sessionVersionDigits(e.session.sdp));
         });
     }
     const bool added = existing == entries_.end() && superseded == 0;

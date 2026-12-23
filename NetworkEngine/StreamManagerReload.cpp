@@ -25,6 +25,7 @@ std::string comparable(PersistedStreamConfig config) {
     config.otherSdpFields.clear();
     config.otherMappingFields.clear();
     config.sdp.sessionVersion = 0;  // announcing a send stream raises it, and the file has the old one
+    config.sdp.sessionVersionText.clear();
     config.mapping = wholeStreamMapping(config.mapping, config.sdp.numChannels);
     config.mapping.streamName.clear();  // the name in use is the one in the SDP
     return StreamConfigManager::configToJSON(config).dump(0);
