@@ -11,13 +11,14 @@
 
 #include <functional>
 #include <optional>
+#include <ostream>
 #include <string>
 
 namespace AES67 {
 namespace Ctl {
 
 /// Keeps a problem that is looked for every few seconds from being logged each
-/// time, as nothing shortens the keepalive's log (#515).
+/// time (#515).
 class NewProblems {
 public:
     /// True if `problem` isn't what it was the last time. "" is no problem:
@@ -31,6 +32,11 @@ public:
 private:
     std::string last_;
 };
+
+/// Writes each line of `text` to `terminal`, and to the unified log (subsystem
+/// com.aes67driver, category keepalive), which macOS keeps small. The service
+/// has only the log: a file it needs could be missing (#648).
+void logKeepAlive(const std::string& text, std::ostream& terminal);
 
 /// Runs until killed. Every few seconds asks `wantsIO` (nullopt: the
 /// streams file can't be read, keep the current state) and starts or stops

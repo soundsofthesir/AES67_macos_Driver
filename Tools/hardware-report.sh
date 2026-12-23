@@ -193,7 +193,11 @@ echo "Collecting. This can take a few minutes if Core Audio has run for days."
     fi
     section "streams.json" cat "/Library/Application Support/AES67Driver/streams.json"
     section "ptp.json" cat "/Library/Application Support/AES67Driver/ptp.json"
-    section "Keepalive log, last 50 lines" tail -n 50 /var/log/aes67driver-keepalive.log
+    # Versions up to 0.1.0 alpha 5 write this file. Newer ones write to the
+    # unified log, so driver.log has the service's messages (#648)
+    keepalive_log=/var/log/aes67driver-keepalive.log
+    [ ! -f "$keepalive_log" ] ||
+        section "Keepalive log file of versions up to 0.1.0 alpha 5, last 50 lines" tail -n 50 "$keepalive_log"
     section "Crash reports of Core Audio, names only" crash_reports
 } >"$folder/report.txt"
 

@@ -57,9 +57,11 @@ fi
 # aes67ctl keepalive keeps the device's IO running while a send stream is
 # configured; without a client running IO, macOS throttles the driver and
 # send streams skip packets (#201). Runs as nobody: it only plays silence.
+# The plist must name no output file: launchd opens one as nobody, who can't
+# make it in /var/log, and doesn't start the service while it is missing
+# (#648). aes67ctl keepalive writes to the unified log instead.
 KEEPALIVE_LABEL="com.aes67driver.keepalive"
 KEEPALIVE_PLIST="/Library/LaunchDaemons/$KEEPALIVE_LABEL.plist"
-KEEPALIVE_LOG="/var/log/aes67driver-keepalive.log"
 if [ -x /usr/local/bin/aes67ctl ]; then
     launchctl bootout "system/$KEEPALIVE_LABEL" 2>/dev/null || true
     if ! cat > "$KEEPALIVE_PLIST" <<PLIST
@@ -80,10 +82,6 @@ if [ -x /usr/local/bin/aes67ctl ]; then
     <true/>
     <key>KeepAlive</key>
     <true/>
-    <key>StandardOutPath</key>
-    <string>$KEEPALIVE_LOG</string>
-    <key>StandardErrorPath</key>
-    <string>$KEEPALIVE_LOG</string>
 </dict>
 </plist>
 PLIST
@@ -93,10 +91,6 @@ PLIST
     fi
     if ! chown root:wheel "$KEEPALIVE_PLIST" || ! chmod 644 "$KEEPALIVE_PLIST"; then
         log "ERROR: Failed to set the owner and permissions of $KEEPALIVE_PLIST"
-        exit 1
-    fi
-    if ! touch "$KEEPALIVE_LOG" || ! chown nobody:wheel "$KEEPALIVE_LOG" || ! chmod 644 "$KEEPALIVE_LOG"; then
-        log "ERROR: Failed to prepare $KEEPALIVE_LOG; the keepalive service can't start without it"
         exit 1
     fi
     if launchctl bootstrap system "$KEEPALIVE_PLIST"; then

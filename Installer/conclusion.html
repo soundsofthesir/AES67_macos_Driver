@@ -27,7 +27,7 @@
     <h2>Logs</h2>
     <ul>
         <li>Install: <code>/var/log/aes67driver_install.log</code></li>
-        <li>Keepalive: <code>/var/log/aes67driver-keepalive.log</code></li>
+        <li>Keepalive: <code>/usr/bin/log show --last 1d --predicate 'subsystem == "com.aes67driver" AND category == "keepalive"'</code></li>
     </ul>
 
     <p>Report problems at <a href="https://github.com/soundsofthesir/AES67_macos_Driver/issues">https://github.com/soundsofthesir/AES67_macos_Driver/issues</a>.</p>
