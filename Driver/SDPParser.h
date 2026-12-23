@@ -173,6 +173,16 @@ inline bool acceptsPacketFrames(const SDPSession& session, size_t frames) {
     return (frames >= fewest && frames <= most) || namedPacketFrames(session) == frames;
 }
 
+/// Whether a received packet of `session` may hold `bytes` bytes of audio:
+/// whole frames of all its channels, as many as acceptsPacketFrames() takes.
+/// aes67ctl judges the packets it hears by it too (#575).
+inline bool acceptsPayloadSize(const SDPSession& session, size_t bytes) {
+    const size_t bytesPerFrame = static_cast<size_t>(session.encoding == "L16" ? 2 : 3) * session.numChannels;
+    if (bytesPerFrame == 0 || bytes % bytesPerFrame != 0 || bytes > kMaxReceivePayloadBytes) return false;
+    const size_t frames = bytes / bytesPerFrame;
+    return frames > 0 && frames <= kMaxFramesPerPacket && acceptsPacketFrames(session, frames);
+}
+
 /// Why packets of `session` don't fit in one network packet, or empty if
 /// they do. A send stream (direction sendonly or sendrecv) sends
 /// framesPerPacket() frames and is held to kMaxSendPayloadBytes. A receive

@@ -428,8 +428,7 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     // alone can't tell 24 frames of 16 channels from 48 of 8
     const size_t bytesPerFrame = bytesPerSample_ * sdp_.numChannels;
     const size_t frames = bytesPerFrame > 0 ? packet.payloadSize / bytesPerFrame : 0;
-    const bool sizeMatches = bytesPerFrame > 0 && packet.payloadSize % bytesPerFrame == 0 &&
-                             acceptsPacketFrames(sdp_, frames) && frames <= kMaxFramesPerPacket;
+    const bool sizeMatches = acceptsPayloadSize(sdp_, packet.payloadSize);
 
     // Reject a structurally unusable packet before it becomes the timestamp
     // reference. Otherwise a single bad packet (the wrong payload type or a
