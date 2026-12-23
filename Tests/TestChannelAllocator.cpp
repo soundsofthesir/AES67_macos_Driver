@@ -14,7 +14,6 @@ using namespace AES67;
 namespace {
 
 using Direction = ChannelAllocator::Direction;
-using MoveResult = ChannelAllocator::MoveResult;
 
 void check(bool holds, const std::string& description) {
     if (!holds) TestReport::problem(description);
@@ -230,48 +229,24 @@ void testSavedMappingCoversTheWholeStream() {
 }
 
 void testMoves() {
-    std::cout << "A move that fails puts the stream back" << std::endl;
+    std::cout << "A stream moves to free channels, or keeps its own" << std::endl;
     ChannelAllocator channels;
-    const ChannelMapping before = makeMapping("Moved", 0, 4);
-    const ChannelMapping other = makeMapping("Other", 8, 4);
-    check(channels.addMapping(Direction::Transmit, before) && channels.addMapping(Direction::Transmit, other),
+    const ChannelMapping moved = makeMapping("Moved", 0, 4);
+    check(channels.addMapping(Direction::Transmit, moved) &&
+              channels.addMapping(Direction::Transmit, makeMapping("Other", 8, 4)),
           "two streams hold outputs");
-    ChannelMapping after = before;
-    after.deviceChannelStart = 2;  // overlaps its own old channels
-
-    // What routeTo() answers, and the channels it was asked for
-    std::vector<bool> answers;
-    std::vector<uint16_t> asked;
-    const auto routeTo = [&](const ChannelMapping& mapping) {
-        check(startOf(channels, Direction::Transmit, before.streamID) == mapping.deviceChannelStart,
-              "the stream holds the channels before it is put on them");
-        asked.push_back(mapping.deviceChannelStart);
-        return asked.size() <= answers.size() && answers[asked.size() - 1];
+    const auto move = [&](uint16_t first) {
+        ChannelMapping next = moved;
+        next.deviceChannelStart = first;
+        return channels.moveMapping(Direction::Transmit, next);
     };
-    const auto move = [&](const ChannelMapping& from, const ChannelMapping& to, std::vector<bool> routeAnswers) {
-        answers = std::move(routeAnswers);
-        asked.clear();
-        return channels.moveMapping(Direction::Transmit, from, to, routeTo);
-    };
-    const auto start = [&] { return startOf(channels, Direction::Transmit, before.streamID); };
+    const auto start = [&] { return startOf(channels, Direction::Transmit, moved.streamID); };
 
-    ChannelMapping taken = before;
-    taken.deviceChannelStart = 6;
-    check(move(before, taken, {true}) == MoveResult::Refused && asked.empty(), "taken channels are refused at once");
-    check(start() == 0, "and the stream keeps its own");
-    taken.deviceChannelStart = 126;
-    check(move(before, taken, {true}) == MoveResult::Refused && asked.empty() && start() == 0,
-          "so are channels past the last one");
-
-    check(move(before, after, {false, true}) == MoveResult::Restored, "a move that fails is undone");
-    check(asked == std::vector<uint16_t>{2, 0} && start() == 0, "with the stream on its old channels");
-    check(move(before, after, {false, false}) == MoveResult::NotRestored, "a stream may not get back on them");
-    check(asked == std::vector<uint16_t>{2, 0} && start() == 0, "but still holds them");
-    check(channels.getAvailableChannelCount(Direction::Transmit) == 120, "and no others");
-
-    check(move(before, after, {true}) == MoveResult::Moved && asked == std::vector<uint16_t>{2}, "a move that works");
-    check(start() == 2 && channels.getAvailableChannelCount(Direction::Transmit) == 120, "frees the old channels");
-    check(channels.addMapping(Direction::Transmit, makeMapping("New", 0, 2)), "for another stream");
+    check(!move(6) && start() == 0, "taken channels are refused, and the stream keeps its own");
+    check(!move(126) && start() == 0, "so are channels past the last one");
+    check(move(2) && start() == 2, "the new ones may overlap its old ones");
+    check(channels.getAvailableChannelCount(Direction::Transmit) == 120, "it holds no others");
+    check(channels.addMapping(Direction::Transmit, makeMapping("New", 0, 2)), "another stream can have those it left");
 }
 
 } // namespace

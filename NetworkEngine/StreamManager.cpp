@@ -352,12 +352,18 @@ bool StreamManager::eraseStream(const StreamID& id) {
         return true;
     }
     // A saved stream that isn't running: remove it from the file
-    const auto kept = std::find_if(keptEntries_.begin(), keptEntries_.end(),
-                                   [&](const KeptStream& entry) { return savedStreamID(entry.entry) == id; });
-    if (id.isNull() || kept == keptEntries_.end()) return false;
+    const auto kept = findKept(id);
+    if (kept == keptEntries_.end()) return false;
     channels_.releaseKeptChannels(*kept);
     keptEntries_.erase(kept);
     return true;
+}
+
+std::vector<KeptStream>::iterator StreamManager::findKept(const StreamID& id) {
+    // NOTE: Caller must hold streamsMutex_ lock
+    return std::find_if(keptEntries_.begin(), keptEntries_.end(), [&](const KeptStream& kept) {
+        return !id.isNull() && savedStreamID(kept.entry) == id;
+    });
 }
 
 void StreamManager::stopAndErase(std::map<StreamID, ManagedStream>::iterator it) {
@@ -562,62 +568,49 @@ StreamID StreamManager::createTxStream(
 
 bool StreamManager::updateMapping(const StreamID& id, const ChannelMapping& newMapping) {
     StreamsEditLock lock(*this);
+    const auto it = streams_.find(id);
+    if (it == streams_.end() || !moveLoaded(it->second, newMapping.deviceChannelStart)) return false;
+    // A saved stream may take the channels it left
+    channels_.reserveKeptChannels(keptEntries_);
+    autoSaveIfEnabled();
+    return true;
+}
 
-    auto it = streams_.find(id);
-    if (it == streams_.end()) {
-        return false;
-    }
-    ManagedStream& managed = it->second;
-    if (!managed.receiver() && !managed.transmitter()) {
-        return false;
-    }
-
+bool StreamManager::moveLoaded(ManagedStream& managed, uint16_t firstDeviceChannel) {
+    // NOTE: Caller must hold streamsMutex_ lock, and reserve the kept entries' channels afterwards
     const ChannelMapping previous = managed.mapping;
-    ChannelMapping completeMapping = wholeStreamMapping(newMapping, managed.sdp.numChannels);
-    completeMapping.streamID = id;
-    completeMapping.streamName = previous.streamName;
-
-    // Move the receiver or transmitter, running again afterwards if it ran before
-    const bool wasRunning = managed.lifecycle.isRunning();
-    const auto routeTo = [&managed, wasRunning](const ChannelMapping& mapping) {
-        return managed.lifecycle.routeTo(mapping, wasRunning);
-    };
-
-    const auto moved = channels_.moveMapping(directionOf(managed), previous, completeMapping, routeTo);
-    if (moved == ChannelAllocator::MoveResult::Refused) {
+    ChannelMapping next = previous;
+    next.deviceChannelStart = firstDeviceChannel;
+    if (!channels_.moveMapping(directionOf(managed), next)) return false;
+    if (!managed.lifecycle.routeTo(next)) {
+        // Nothing has taken the old channels while the caller holds the lock (#70)
+        channels_.moveMapping(directionOf(managed), previous);
         return false;
     }
-    if (moved != ChannelAllocator::MoveResult::Moved) {
-        if (moved == ChannelAllocator::MoveResult::NotRestored) {
-            AES67_LOGF("StreamManager::updateMapping: '%s' could not restart on its old channels",
-                       previous.streamName.c_str());
-            managed.lifecycle.noteFailedMove();
-            reportLastStart(managed);
-        }
-        if (managed.transmitter()) {
-            announceTx(id, managed);  // withdrawn if it did not restart
-        } else {
-            followRtcp(id, managed);
-        }
-        return false;
-    }
-
+    managed.mapping = next;
+    managed.saved.modifiedTimestamp = StreamConfigManager::getCurrentTimestamp();
     managed.lifecycle.noteMoved(previous, managed.sdp.numChannels);
     reportReason(managed);
-
-    // A saved stream may take the channels it left
-    managed.mapping = completeMapping;
-    managed.saved.modifiedTimestamp = StreamConfigManager::getCurrentTimestamp();
-    if (managed.transmitter()) {
-        announceTx(id, managed);  // withdrawn if it did not restart
-    } else {
-        followRtcp(id, managed);
-    }
-    channels_.reserveKeptChannels(keptEntries_);
     notifyStreamStatusChanged(managed.info);
+    return true;
+}
 
-    // Auto-save configuration
-    autoSaveIfEnabled();
+bool StreamManager::moveKept(std::vector<KeptStream>::iterator kept, uint16_t firstDeviceChannel) {
+    // NOTE: Caller must hold streamsMutex_ lock, and reserve the kept entries' channels afterwards
+    channels_.releaseKeptChannels(*kept);
+    PersistedStreamConfig& config = *kept->entry.config;  // whyNotMove() refuses one that can't be read
+    config.mapping.deviceChannelStart = firstDeviceChannel;
+    config.modifiedTimestamp = StreamConfigManager::getCurrentTimestamp();
+    kept->entry.raw = StreamConfigManager::configToJSON(config);
+    if (!config.enabled) return false;
+
+    // As at a load, one that is turned off doesn't stop it. Nor does a failure
+    // undo the move: "aesl" then has the reason
+    loadingSavedStreams_ = true;
+    UndoOnExit loaded([this] { loadingSavedStreams_ = false; });
+    kept->reason.clear();
+    if (!loadSavedStream(config, &kept->reason)) return false;
+    keptEntries_.erase(kept);
     return true;
 }
 
