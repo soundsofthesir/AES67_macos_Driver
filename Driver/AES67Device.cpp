@@ -12,6 +12,7 @@
 #include "../NetworkEngine/Clock/DeviceTimeline.h"
 #include "../NetworkEngine/Clock/HostTime.h"
 #include "../NetworkEngine/Clock/TimelineRestart.h"
+#include "../NetworkEngine/Control/PtpStatusFrom.h"
 #include "../NetworkEngine/LogText.h"
 #include "../NetworkEngine/PTP/PtpLogLines.h"
 #include "../NetworkEngine/PTP/PtpSettings.h"
@@ -20,6 +21,7 @@
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreAudio/AudioHardwareBase.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <chrono>
 #include <cmath>
 #include <utility>
 
@@ -39,6 +41,18 @@ public:
 // The caller releases it. Null if `text` isn't UTF-8.
 CFStringRef CopyAsCFString(const std::string& text) {
     return CFStringCreateWithCString(nullptr, text.c_str(), kCFStringEncodingUTF8);
+}
+
+// A control channel text as Core Audio takes it. libASPL can't return an error
+// for a custom property, so without memory apps get an empty message.
+template <typename Text>
+CFStringRef CopyMessage(Text&& text) {
+    CFStringRef message = nullptr;
+    RunHalCallback("control channel read", [&]() -> OSStatus {
+        message = CopyAsCFString(text());
+        return kAudioHardwareNoError;
+    });
+    return message ? message : CFSTR("{}");
 }
 
 // "deviceName" in streams.json, read once when the device is made. Empty if
@@ -93,6 +107,13 @@ AES67Device::AES67Device(std::shared_ptr<aspl::Context> context)
     // clients, but custom properties do reach them
     RegisterCustomProperty(kVersionPropertySelector,
                            []() -> CFStringRef { return CFStringCreateWithCString(nullptr, kVersionString, kCFStringEncodingUTF8); });
+    // They never wait for the streams or the clock: see ControlChannel
+    RegisterCustomProperty(Control::kInfoPropertySelector,
+                           [this] { return CopyMessage([this] { return controlChannel_.infoText(); }); });
+    RegisterCustomProperty(Control::kStatusPropertySelector,
+                           [this] { return CopyMessage([this] { return controlChannel_.statusText(); }); });
+    RegisterCustomProperty(Control::kStreamsPropertySelector,
+                           [this] { return CopyMessage([this] { return controlChannel_.streamsText(); }); });
 
     AES67_LOG("AES67Device constructor: Basic initialization complete");
 }
@@ -155,17 +176,29 @@ void AES67Device::Initialize() {
             UpdateChannelNames();
             return kAudioHardwareNoError;
         });
+        controlChannel_.listMayHaveChanged();
     });
+    streamManager_->setStreamReasonCallback([this](const StreamInfo&) { controlChannel_.listMayHaveChanged(); });
 
     // PTP, only if ptp.json turns it on: it sends Delay_Req onto the network.
-    // Last, so its thread finds the stream manager in place.
+    // After the rest, so its thread finds the stream manager in place.
     StartPtp();
+
+    // Makes the first texts here, before Core Audio has the device and can
+    // read them. Guarded: the device plays without it
+    RunHalCallback("control channel start", [this]() -> OSStatus {
+        controlChannel_.start();
+        return kAudioHardwareNoError;
+    });
 
     AES67_LOG("AES67Device::Initialize() complete");
 }
 
 AES67Device::~AES67Device() {
-    // First: Core Audio may read any property from inside a notice, also the
+    // First: its thread reads the streams and PTP. Reads still get the last texts
+    controlChannel_.stop();
+
+    // Before the rest: Core Audio may read any property from inside a notice, also the
     // rates, which come from the stream manager. Waits for a call being made,
     // while everything it reads is in place. No lock is held here, and what
     // still runs may go on posting: that sends nothing any more
@@ -335,6 +368,7 @@ OSStatus AES67Device::SetNominalSampleRateImpl(Float64 rate) {
             }
             aspl::Device::SetNominalSampleRateImpl(previousRate);
             ApplySampleRate(previousRate);
+            controlChannel_.listMayHaveChanged();  // the rate is why a saved stream isn't loaded
             return kAudioHardwareNoError;
         });
     } else if (status == kAudioHardwareNoError && streamManager_) {
@@ -559,6 +593,8 @@ void AES67Device::SendNotice(size_t notice) {
         NotifyPropertyChanged(kAudioObjectPropertyElementName,
                               input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput,
                               static_cast<AudioObjectPropertyElement>(channel + 1));
+    } else if (notice == kNoticeStreamList) {
+        NotifyPropertyChanged(Control::kStreamsPropertySelector);
     } else if (notice == kNoticeAvailableRates) {
         NotifyPropertyChanged(kAudioDevicePropertyAvailableNominalSampleRates);
     } else if (notice == kNoticeClockIsStable) {
@@ -606,6 +642,31 @@ UInt32 AES67Device::GetClockDomain() const {
     }
     // 0, no domain, unless "clockSource" names a stream and it is followed (#170)
     return clockRecovery_.clockDomain();
+}
+
+Control::DriverStatus AES67Device::MakeDriverStatus() const {
+    // On the control channel's thread. Without clockWriteMutex_: receive
+    // threads take it too, and must not wait for a thread of low priority.
+    // ptpClock_ stays as it is while that thread runs, and the rest is lock-free
+    Control::DriverStatus status;
+    status.madeAtMs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                std::chrono::system_clock::now().time_since_epoch())
+                                                .count());
+    const PtpClockSource* const ptp = ptpClock_.get();
+    status.clock.sampleRate = currentSampleRate_.load();
+    status.clock.stable = ptp ? ptp->locked() : clockRecovery_.stable();
+    status.clock.domain = ptp ? ptp->clockDomain() : clockRecovery_.clockDomain();
+    if (ptp && ptp->active()) {
+        status.clock.source = Control::ClockSource::Ptp;
+    } else if (clockRecovery_.reference()) {
+        status.clock.source = Control::ClockSource::Stream;
+    }
+    if (ptp) {
+        status.ptp = Control::ptpStatusFrom(ptp->status(), ptp->domain(), ptp->receiving(), ptp->usesPeerDelay(),
+                                            HostTimebase::current().ticksToNanos(hostTimeNow()));
+    }
+    status.streams = streamManager_->streamStatuses();
+    return status;
 }
 
 int64_t AES67Device::LinkOffsetFramesFor(Float64 sampleRate) const {

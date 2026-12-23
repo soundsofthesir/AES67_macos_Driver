@@ -463,6 +463,29 @@ target_link_libraries(TestClientRoutes PRIVATE
     "-framework AudioToolbox"
 )
 
+# Test: what apps read from the driver, and the thread that makes it (#27)
+add_executable(TestControlChannel
+    TestControlChannel.cpp
+    ${DRIVER_TEST_SOURCES}
+)
+
+target_include_directories(TestControlChannel PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${ASPL_INCLUDE_DIR}
+)
+
+target_compile_features(TestControlChannel PRIVATE cxx_std_17)
+
+# To hold the streams lock while the test reads
+target_compile_definitions(TestControlChannel PRIVATE AES67_STREAM_MANAGER_TEST_HOOK)
+
+target_link_libraries(TestControlChannel PRIVATE
+    ${ASPL_LIBRARY}
+    "-framework CoreAudio"
+    "-framework CoreFoundation"
+    "-framework AudioToolbox"
+)
+
 # Test: Core Audio is told of changes from a thread of its own (#529)
 add_executable(TestHalNotifier
     TestHalNotifier.cpp
@@ -966,6 +989,7 @@ add_test(NAME CriticalPathRegressions COMMAND TestCriticalPathRegressions)
 add_test(NAME HalExceptions COMMAND TestHalExceptions)
 add_test(NAME HalNotifier COMMAND TestHalNotifier)
 add_test(NAME ClientRoutes COMMAND TestClientRoutes)
+add_test(NAME ControlChannel COMMAND TestControlChannel)
 add_test(NAME SDPParser COMMAND TestSDPParser)
 add_test(NAME ChannelMapper COMMAND TestChannelMapper)
 add_test(NAME RTPReceiverPackets COMMAND TestRTPReceiverPackets)
@@ -1052,12 +1076,14 @@ endif()
 #   TestIntegrationAudioPath     239.69.69.x                 15000-15299
 #   LoadTest                     239.69.95.x                 16000-16299
 #   TestStreamRecovery           239.69.94.x                 17000-17299
+#   TestControlChannel           239.69.93.x                 18000-18299           9875 (lo0)
 #   TestPtpTimeReceiver                                                    31319
 #   TestPtpClockSource                                                     31329
 #   TestSAPAnnouncer                                                               19885
 #
-# TestHalExceptions runs the whole device, which announces its send stream over
-# SAP on the real port, 9875. It does so on lo0 only, so no other host hears it.
+# TestHalExceptions and TestControlChannel run the whole device, which announces
+# its send stream over SAP on the real port, 9875. They do so on lo0 only, so no
+# other host hears it.
 #
 # Two copies of one binary can run at once, from two ctest runs in two
 # checkouts. Each process claims a lane (Tests/TestPorts.h, #254) by holding
@@ -1092,6 +1118,7 @@ set(AES67_NETWORK_TESTS
     AudioThreadAllocations
     IntegrationAudioPath
     HalExceptions
+    ControlChannel
     SAPAnnouncer
     Aes67ctl
     PtpTimeReceiver

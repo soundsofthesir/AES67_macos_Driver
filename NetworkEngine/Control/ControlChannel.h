@@ -1,0 +1,190 @@
+/// @file ControlChannel.h
+/// @brief The texts of "aesi", "aess" and "aesl", and the thread that makes them (#27).
+
+#pragma once
+
+#include "ControlMessages.h"
+#include "../ThreadGuard.h"
+#include <chrono>
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+#ifdef __APPLE__
+#include <pthread/qos.h>
+#endif
+
+namespace AES67::Control {
+
+struct ControlChannelTimes {
+    std::chrono::milliseconds refresh{1000};  ///< between two texts while someone reads
+    std::chrono::milliseconds keepOn{10000};  ///< how long it goes on after the last read
+};
+
+/// Core Audio calls the property getters, and a slow one holds up every other
+/// call to the device. Making a text needs streamsMutex_, which is held while
+/// streams start and stop. So one thread makes the texts, and a getter only
+/// copies the last one.
+///
+/// The thread sleeps until someone reads the status or the list, or the list
+/// may have changed. After a read it makes both texts again every
+/// Times::refresh until Times::keepOn after the last read.
+///
+/// mutex_ is held only to copy or swap a text or to set a flag, and nothing
+/// else is locked meanwhile. So any thread but an audio thread may call in
+/// here, with any lock held.
+class ControlChannel {
+public:
+    /// All three run on the control thread with no lock held, and the first
+    /// two also in start(). They may wait for locks. They must not take one
+    /// that an audio thread takes: this thread has a low priority.
+    struct Sources {
+        std::function<DriverStatus()> status;
+        std::function<std::vector<ListedStream>()> streams;
+        std::function<void()> listChanged;  ///< streamsText() has another list than before
+    };
+
+    ControlChannel(std::string loadID, Sources sources, ControlChannelTimes times = ControlChannelTimes{})
+        : sources_(std::move(sources)), times_(times), infoText_(makeInfoText(std::move(loadID))) {}
+    ~ControlChannel() { stop(); }
+    ControlChannel(const ControlChannel&) = delete;
+    ControlChannel& operator=(const ControlChannel&) = delete;
+
+    /// Makes the first texts before it returns, then starts the thread.
+    void start() {
+        if (thread_.joinable()) return;
+        if (!refresh(false)) listMayHaveChanged();  // the thread tries again
+        thread_ = std::thread([this] { run(); });
+    }
+
+    /// Waits for a text that is being made. After that the texts stay as they
+    /// are and can still be read. Hold no lock that the sources take.
+    void stop() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            stopping_ = true;
+        }
+        wake_.notify_one();
+        if (thread_.joinable()) thread_.join();
+    }
+
+    /// "aesi". It never changes, so reading it doesn't wake the thread.
+    const std::string& infoText() const { return infoText_; }
+    /// "aess". Before start() it has the time 0 and no streams.
+    std::string statusText() { return read(statusText_); }
+    /// "aesl". Before start() it has the revision 0 and no streams.
+    std::string streamsText() { return read(streamsText_); }
+
+    /// Call after a change to what Sources::streams gives.
+    void listMayHaveChanged() {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            listDue_ = true;
+        }
+        wake_.notify_one();
+    }
+
+    /// The thread waits, without a time limit, for a read or a change. For tests.
+    bool sleeping() const {
+        std::lock_guard<std::mutex> lock(mutex_);
+        return sleeping_ && !listDue_ && !hasReaders();
+    }
+
+private:
+    using Clock = std::chrono::steady_clock;
+
+    static std::string makeInfoText(std::string loadID) {
+        DriverInfo info;
+        info.loadID = std::move(loadID);
+        return toText(info);
+    }
+
+    std::string read(const std::string& text) {
+        std::unique_lock<std::mutex> lock(mutex_);
+        lastRead_ = Clock::now();
+        std::string copy = text;
+        const bool wake = sleeping_;
+        lock.unlock();
+        if (wake) wake_.notify_one();
+        return copy;
+    }
+
+    /// With mutex_ held.
+    bool hasReaders() const { return lastRead_ && Clock::now() - *lastRead_ < times_.keepOn; }
+
+    void run() {
+#ifdef __APPLE__
+        pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+#endif
+        Clock::time_point refreshAt = Clock::now() + times_.refresh;  // start() has just made the texts
+        const auto urgent = [this] { return stopping_ || listDue_; };
+        std::unique_lock<std::mutex> lock(mutex_);
+        while (true) {
+            if (hasReaders()) {
+                wake_.wait_until(lock, refreshAt, urgent);
+            } else {
+                sleeping_ = true;
+                wake_.wait(lock, [&] { return urgent() || hasReaders(); });
+                sleeping_ = false;
+            }
+            if (stopping_) return;
+            if (!listDue_ && !(hasReaders() && Clock::now() >= refreshAt)) continue;
+
+            listDue_ = false;  // before the list is read, so a change meanwhile gets another pass
+            lock.unlock();
+            const bool made = refresh(true);
+            lock.lock();
+            refreshAt = Clock::now() + times_.refresh;
+            if (!made) {
+                wake_.wait_for(lock, kThreadFaultBackoff, [this] { return stopping_; });
+                listDue_ = true;
+            }
+        }
+    }
+
+    /// Makes both texts, and reports another list if `report` is set.
+    /// @return false if that threw. The old texts stay then.
+    bool refresh(bool report) {
+        return runGuarded("Control channel", [&] {
+            std::string status = toText(sources_.status());
+            StreamList list{revision_, sources_.streams()};
+            std::string streams = toText(list);
+            // Only this thread writes the texts, so it may read them without the lock
+            const bool changed = streams != streamsText_;
+            if (changed) {
+                ++list.revision;
+                streams = toText(list);
+            }
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                statusText_.swap(status);
+                if (changed) streamsText_.swap(streams);
+            }
+            if (!changed) return;
+            revision_ = list.revision;
+            if (report) sources_.listChanged();
+        });
+    }
+
+    const Sources sources_;
+    const ControlChannelTimes times_;
+    const std::string infoText_;
+    uint64_t revision_{0};  // of streamsText_. start()'s, then the thread's own
+
+    mutable std::mutex mutex_;
+    std::condition_variable wake_;
+    std::string statusText_{toText(DriverStatus{})};
+    std::string streamsText_{toText(StreamList{})};
+    std::optional<Clock::time_point> lastRead_;
+    bool listDue_{false};
+    bool sleeping_{false};
+    bool stopping_{false};
+    std::thread thread_;
+};
+
+} // namespace AES67::Control

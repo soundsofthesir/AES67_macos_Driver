@@ -289,6 +289,7 @@ void TimeReceiver::publish() {
     s.multicastFallback = route_.fallenBack();
     s.pathDelayReport = pathDelayMonitor_.report();
     s.otherDomain = otherDomains_.hint();
+    s.ignoredGrandmaster = grandmasterWatch_.ignoredNow(nowNanos());
     s.ownTime = timeToKeep_.own();
     s.isGrandmaster = ownMaster_.active();
     if (s.isGrandmaster) {
