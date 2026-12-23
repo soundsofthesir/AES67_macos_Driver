@@ -53,7 +53,7 @@ Needed for several senders to stay sample-aligned. The software work is finished
 1. [#377](https://github.com/soundsofthesir/AES67_macos_Driver/issues/377): Test with a Dante device. Needs hardware.
 2. [#378](https://github.com/soundsofthesir/AES67_macos_Driver/issues/378): A `--dante` option that only writes streams Dante will play, based on what #377 finds.
 3. [#315](https://github.com/soundsofthesir/AES67_macos_Driver/issues/315): Test: under TSan the send to receive loopback test sometimes re-anchors on CI. The receiver now goes back to PTP's mapping afterwards, so the test no longer reads every position back wrong, and a repeat logs what made it re-anchor. What sets it off on CI is still unknown.
-4. [#51](https://github.com/soundsofthesir/AES67_macos_Driver/issues/51): Receive streams never start with jackd as the Core Audio client. Needs a jackd setup.
+4. [#51](https://github.com/soundsofthesir/AES67_macos_Driver/issues/51): jackd works with all 128 channels in a virtual machine when it gets the device's UID. What is left is the reporter's failure at 128 channels on their Mac, which nobody else has seen.
 5. [#143](https://github.com/soundsofthesir/AES67_macos_Driver/issues/143): Measure the `kernelSendTime` setting in `ptp.json` on hardware and decide its default. The steps are in the [hardware test guide](HardwareTesting.md#measuring-kernelsendtime). It takes the time a Delay_Req was sent from the kernel's stamp on the looped-back packet.
 6. [#175](https://github.com/soundsofthesir/AES67_macos_Driver/issues/175): Updates, version display, crash reports and MDM.
 

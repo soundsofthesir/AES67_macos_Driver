@@ -275,7 +275,7 @@ jackd -d coreaudio -d com.aes67.driver.device -r 48000 -p 256
 
 With JACK 1.9.22:
 
-- The first start waits, without a message, until you allow `jackd` to use the microphone.
+- The first start waits, without a message, until you answer the microphone question.
 - After Core Audio restarts, for example after `sudo aes67ctl add`, stop `jackd` and start it again. It either quits or keeps running without sound.
 - If it stops with `Did not get buffer size notification...` or hangs while it starts, Core Audio may be overloaded after [many restarts](#restarts-and-the-background-service). This also happens with other audio devices. If Activity Monitor shows `coreaudiod` using a lot of CPU, restart the Mac.
 
