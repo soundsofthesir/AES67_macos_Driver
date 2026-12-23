@@ -43,6 +43,9 @@ class AES67Device : public aspl::Device {
 public:
     static constexpr size_t kNumChannels = DeviceConfig::kMaxChannels;
 
+    // kAudioDevicePropertyWantsControlsRestored, which the macOS 15 SDK doesn't have
+    static constexpr AudioObjectPropertySelector kWantsControlsRestoredSelector = 'resc';
+
     // Nominal rate at startup (AES67 baseline). Must be passed to libASPL via
     // DeviceParameters::SampleRate, whose own default is 44.1 kHz.
     static constexpr UInt32 kDefaultSampleRate = 48000;

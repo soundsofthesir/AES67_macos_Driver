@@ -2146,7 +2146,8 @@ void testFindSession() {
             sdps.push_back(sdp.replace(sdp.find("239.69.1.1/"), 11, "239.69.2." + std::to_string(i) + "/"));
         }
         const RepeatedAnnouncement flood(sdps);
-        CHECK(!find("Stage", "", rtsp, nmosFinders({})) && error.find("more than 256 streams are announced") == 0,
+        // 3 s, as all 257 have to arrive
+        CHECK(!find("Stage", "", rtsp, nmosFinders({}), 3) && error.find("more than 256 streams are announced") == 0,
               "nothing is taken when some were dropped: " << error);
     }
     differs = true;
