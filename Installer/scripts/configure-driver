@@ -48,6 +48,28 @@ else
     exit 1
 fi
 
+# The driver writes a new key to change its streams here at each load, and only
+# root and the driver may read it (#27). It writes none if the owner, the group
+# or the mode is another one, or if there is an access control list, so set all
+# of them on every install. What was here goes first, a link too: rm removes
+# the link itself. -h, because the driver's user owns the directory above and
+# could put a link here meanwhile.
+CONTROL_DIR="$CONFIG_DIR/control"
+# ls -e prints a line for each entry of the list, below the directory's own
+has_no_acl() {
+    local listing
+    listing=$(ls -lde "$1") && [ "$(printf '%s\n' "$listing" | wc -l)" -eq 1 ]
+}
+if rm -rf "$CONTROL_DIR" && mkdir -m 700 "$CONTROL_DIR" \
+    && chown -h _coreaudiod:wheel "$CONTROL_DIR" && chmod -h 700 "$CONTROL_DIR" && chmod -h -N "$CONTROL_DIR" \
+    && [ ! -L "$CONTROL_DIR" ] && [ "$(stat -f '%Su:%Sg %Lp' "$CONTROL_DIR")" = "_coreaudiod:wheel 700" ] \
+    && has_no_acl "$CONTROL_DIR"; then
+    log "Control directory: $CONTROL_DIR (only for root and the driver)"
+else
+    log "ERROR: Failed to make $CONTROL_DIR; the driver would take no changes while it runs"
+    exit 1
+fi
+
 # X: only folders and files that are already executable get the execute bit
 if ! chown -R root:wheel "$DRIVER_PATH" || ! chmod -R u=rwX,go=rX "$DRIVER_PATH"; then
     log "ERROR: Failed to set the owner and permissions of $DRIVER_PATH"

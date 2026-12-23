@@ -3,7 +3,8 @@
 # Tests Installer/scripts/configure-driver without touching the machine.
 # A copy of the script runs with every system path moved into a temp
 # directory, and with stand-ins for the commands that change the system or
-# need root (id, chown, stat, launchctl, killall, pgrep, sleep). Before it
+# need root (id, chown, stat, launchctl, killall, pgrep, sleep). chmod and ls
+# are stand-ins only for the options Linux doesn't have. Before it
 # runs, the copy is checked for any system path left, so a new path in the
 # script fails here instead of being written to as root.
 #
@@ -14,6 +15,9 @@
 #     _coreaudiod:wheel with mode 755 (#161)
 #   - the install fails when the owner of the driver or the keepalive service
 #     can't be set, or the service can't be written (#127)
+#   - the driver's control directory is new after each install, with its own
+#     owner, group and mode and no access control list, also over a link and
+#     over the directory of another build, or the install fails (#27)
 #   - a normal install succeeds and writes the keepalive service
 #   - an update replaces the service file of alpha 5 and starts the new one,
 #     which runs as nobody and needs no output file (#648)
@@ -34,7 +38,9 @@ fail() {
 }
 
 # Sets up $WORK with stand-ins and a redirected copy of the script.
-# stat reports $STAT_RESULT, the owner and mode after chown and chmod.
+# stat reports $STAT_RESULT, the owner and mode after chown and chmod, and
+# $CONTROL_STAT for the control directory. With $ACL_STAYS, chmod can't remove
+# an access control list.
 setup() {
     WORK=$(mktemp -d)
     mkdir -p "$WORK/bin" "$WORK/driver.driver" "$WORK/LaunchDaemons" "$WORK/log"
@@ -47,7 +53,29 @@ echo "\$*" >> "$WORK/chown.log"
 for path; do :; done
 [ "\$path" != "\${CHOWN_FAILS:-}" ]
 EOF
-    printf '#!/bin/sh\necho "${STAT_RESULT:-_coreaudiod:wheel 755}"\n' > "$WORK/bin/stat"
+    cat > "$WORK/bin/stat" <<'EOF'
+#!/bin/sh
+for path; do :; done
+case "$path" in
+    */control) echo "${CONTROL_STAT:-_coreaudiod:wheel 700}" ;;
+    *) echo "${STAT_RESULT:-_coreaudiod:wheel 755}" ;;
+esac
+EOF
+    cat > "$WORK/bin/chmod" <<EOF
+#!/bin/sh
+echo "\$*" >> "$WORK/chmod.log"
+[ "\$(uname)" != Darwin ] || exec /bin/chmod "\$@"
+[ "\$1 \$2" != "-h -N" ] || exit 0
+[ "\$1" != -h ] || shift
+exec /bin/chmod "\$@"
+EOF
+    cat > "$WORK/bin/ls" <<'EOF'
+#!/bin/sh
+[ "$1" = -lde ] || exec /bin/ls "$@"
+shift
+if [ "$(uname)" = Darwin ]; then /bin/ls -lde "$@"; else /bin/ls -ld "$@"; fi
+[ -z "${ACL_STAYS:-}" ] || echo " 0: group:everyone allow list"
+EOF
     printf '#!/bin/sh\necho "$*" >> "%s/launchctl.log"\nexit 0\n' "$WORK" > "$WORK/bin/launchctl"
     printf '#!/bin/sh\necho "$*" >> "%s/killall.log"\nexit 0\n' "$WORK" > "$WORK/bin/killall"
     # Core Audio is back after $PGREP_FAILS checks
@@ -104,6 +132,79 @@ STAT_RESULT="root:wheel 755" run_script
 [ "$STATUS" -ne 0 ] || fail "exited 0 with the directory owned by root" "$OUT"
 STAT_RESULT="_coreaudiod:wheel 700" run_script
 [ "$STATUS" -ne 0 ] || fail "exited 0 with the directory mode 700" "$OUT"
+rm -rf "$WORK"
+
+# The directory is there, new, only for its owner and without a list
+check_control() {
+    local listing
+    if [ -L "$WORK/cfg/control" ] || [ ! -d "$WORK/cfg/control" ]; then
+        fail "$1: no control directory" "$OUT"
+        return
+    fi
+    # shellcheck disable=SC2012  # stat's options differ between macOS and Linux
+    listing=$(PATH="$WORK/bin:$PATH" ls -lde "$WORK/cfg/control")
+    [ "$(echo "$listing" | wc -l)" -eq 1 ] || fail "$1: an access control list is left" "$listing"
+    [ "$(echo "$listing" | cut -c1-10)" = "drwx------" ] || fail "$1: the wrong mode" "$listing"
+    [ -z "$(/bin/ls -A "$WORK/cfg/control")" ] || fail "$1: an old file is left in it"
+    grep -Fqx -- "-h _coreaudiod:wheel $WORK/cfg/control" "$WORK/chown.log" || fail "$1: owner and group not set"
+    grep -Fqx -- "-h -N $WORK/cfg/control" "$WORK/chmod.log" || fail "$1: chmod -N not run"
+}
+
+echo "Each install makes the control directory new"
+setup
+run_script
+[ "$STATUS" -eq 0 ] || fail "exited $STATUS" "$OUT"
+check_control "a new install"
+rm -rf "$WORK"
+
+setup
+mkdir -p "$WORK/cfg/control"
+touch "$WORK/cfg/streams.json" "$WORK/cfg/control/key"
+chmod 750 "$WORK/cfg/control"  # as the build has it that lets administrators in
+run_script
+[ "$STATUS" -eq 0 ] || fail "exited $STATUS" "$OUT"
+check_control "another build's directory"
+[ -e "$WORK/cfg/streams.json" ] || fail "the streams are gone" "$OUT"
+rm -rf "$WORK"
+
+setup
+mkdir -p "$WORK/cfg" "$WORK/victim"
+touch "$WORK/victim/file"
+ln -s "$WORK/victim" "$WORK/cfg/control"
+run_script
+[ "$STATUS" -eq 0 ] || fail "exited $STATUS" "$OUT"
+check_control "a link"
+[ -e "$WORK/victim/file" ] || fail "what the link pointed to is gone" "$OUT"
+grep -F -q "$WORK/victim" "$WORK/chown.log" "$WORK/chmod.log" && fail "the link's target was changed" "$OUT"
+rm -rf "$WORK"
+
+if [ "$(uname)" = Darwin ]; then
+    setup
+    mkdir -p "$WORK/cfg/control"
+    # On both, as a new directory takes the entries of the one above
+    /bin/chmod +a "everyone allow list,search,file_inherit,directory_inherit" "$WORK/cfg" "$WORK/cfg/control"
+    run_script
+    [ "$STATUS" -eq 0 ] || fail "exited $STATUS" "$OUT"
+    check_control "an access control list"
+    rm -rf "$WORK"
+fi
+
+echo "The install fails when the control directory isn't as it should be"
+for wrong in "root:wheel 700" "_coreaudiod:admin 700" "_coreaudiod:wheel 750"; do
+    setup
+    CONTROL_STAT="$wrong" run_script
+    [ "$STATUS" -ne 0 ] || fail "exited 0 with $wrong" "$OUT"
+    echo "$OUT" | grep -q "^ERROR: .*/control" || fail "no error for $wrong" "$OUT"
+    [ ! -e "$WORK/killall.log" ] || fail "Core Audio restarted with $wrong" "$OUT"
+    rm -rf "$WORK"
+done
+setup
+ACL_STAYS=1 run_script
+[ "$STATUS" -ne 0 ] || fail "exited 0 with an access control list" "$OUT"
+rm -rf "$WORK"
+setup
+CHOWN_FAILS="$WORK/cfg/control" run_script
+[ "$STATUS" -ne 0 ] || fail "exited 0 when chown failed for the control directory" "$OUT"
 rm -rf "$WORK"
 
 echo "The install fails when an owner can't be set or the keepalive service can't be written"

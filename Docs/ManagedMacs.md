@@ -29,7 +29,7 @@ The package keeps settings files that are there, and restarts Core Audio at its 
 | `/Library/Application Support/AES67Driver` | `_coreaudiod:wheel`, 755, a real folder | The driver saves by replacing the file in this folder. The package sets the owner and mode |
 | `streams.json`, `ptp.json` in it | 644, regular files. Root can own them | The driver reads them as `_coreaudiod`, and the background service reads `streams.json` as `nobody`. `aes67ctl` refuses to change a link |
 
-Add your files to the folder, and don't replace the folder. The driver can keep a file of its own there, `ptp-time`.
+Add your files to the folder, and don't replace the folder. The driver can keep a file of its own there, `ptp-time`, and the `control` folder with the driver's key belongs there too.
 
 To change the files on a Mac that has the driver, put the new ones in place and then run this at once, as root:
 
@@ -104,7 +104,7 @@ An MDM shows any code but 0 as a failed script.
 | `aes67ctl restart` | The device is back | The device didn't come back within 15 seconds, or not run as root | Wrong option |
 | `aes67driver-uninstall --yes` | Removed, or nothing was installed | Something couldn't be removed, or not run as root | Wrong option, and nothing was changed |
 
-The package itself fails on macOS before 13, with less than 50 MB free, or if it can't set the owner of the settings folder, the driver or the service's file. If only the service doesn't start or Core Audio doesn't come back, the install succeeds and the log has a `WARNING`.
+The package itself fails on macOS before 13, with less than 50 MB free, or if it can't set the owner of the settings folder, the `control` folder in it, the driver or the service's file. If only the service doesn't start or Core Audio doesn't come back, the install succeeds and the log has a `WARNING`.
 
 ## Removing the driver
 

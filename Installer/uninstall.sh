@@ -57,6 +57,7 @@ DRIVER_NAME="AES67Driver.driver"
 INSTALL_DIR="/Library/Audio/Plug-Ins/HAL"
 DRIVER_PATH="${INSTALL_DIR}/${DRIVER_NAME}"
 CONFIG_DIR="/Library/Application Support/AES67Driver"
+CONTROL_DIR="$CONFIG_DIR/control"  # the driver's key, no setting: it goes too when the settings stay
 MANAGER_APP="/Applications/AES67Manager.app"
 KEEPALIVE_PLIST="/Library/LaunchDaemons/com.aes67driver.keepalive.plist"
 KEEPALIVE_LOG="/var/log/aes67driver-keepalive.log"  # from versions up to 0.1.0 alpha 5
@@ -84,6 +85,7 @@ USER_PREFS="$USER_HOME/Library/Preferences/$MANAGER_ID.plist"
 # enough to run the uninstall, not only the driver (#128).
 HAS_DRIVER=false; [ -d "$DRIVER_PATH" ] && HAS_DRIVER=true
 HAS_CONFIG=false; [ -d "$CONFIG_DIR" ] && HAS_CONFIG=true
+HAS_CONTROL=false; { [ -e "$CONTROL_DIR" ] || [ -L "$CONTROL_DIR" ]; } && HAS_CONTROL=true
 HAS_MANAGER=false; [ -d "$MANAGER_APP" ] && HAS_MANAGER=true
 HAS_KEEPALIVE=false; [ -f "$KEEPALIVE_PLIST" ] && HAS_KEEPALIVE=true
 HAS_CTL=false; [ -f "$CTL_PATH" ] && HAS_CTL=true
@@ -137,6 +139,7 @@ echo "This will remove:"
 [ "$HAS_DOCS" = true ] && echo "  - Documentation: $DOC_DIR"
 [ -f "$KEEPALIVE_LOG" ] && echo "  - Log: $KEEPALIVE_LOG"
 [ -f "$INSTALL_LOG" ] && echo "  - Log: $INSTALL_LOG"
+[ "$HAS_CONTROL" = true ] && echo "  - The driver's key: $CONTROL_DIR"
 [ "$HAS_CONFIG" = true ] && listed "$SETTINGS_ANSWER" && echo "  - Configuration$ASKS: $CONFIG_DIR"
 [ "$HAS_MANAGER" = true ] && listed n && echo "  - Manager App$ASKS: $MANAGER_APP"
 [ "$HAS_SETTINGS" = true ] && listed "$SETTINGS_ANSWER" &&
@@ -195,6 +198,10 @@ fi
 
 if [ "$HAS_LOGS" = true ]; then
     remove "Logs" -f "$KEEPALIVE_LOG" "$INSTALL_LOG"
+fi
+
+if [ "$HAS_CONTROL" = true ]; then
+    remove "The driver's key" -rf "$CONTROL_DIR"
 fi
 
 # Remove configuration (ask first)
