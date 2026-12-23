@@ -38,7 +38,10 @@ struct OwnTime {
 ///   lockedForNs on one timeline. Holdover doesn't count, and losing the lock
 ///   or a new timeline starts the count again. So a master that comes for a
 ///   short time, or a time that has just jumped, doesn't replace a time that
-///   was good before.
+///   was good before. Its rate goes on too, unless it is more than
+///   kMostRateErrorPpm off: no good clock is, so other devices might not
+///   follow it. The time then goes on from the same moment at the rate of
+///   this Mac's own clock.
 ///
 /// Host time stands still in sleep, so each line is kept with the sleep it has
 /// in it, and a servo's line from before a sleep is not taken after it.
@@ -51,6 +54,9 @@ public:
     static constexpr uint64_t kLatelyNs = 90000000000ULL;
     /// Announce intervals to listen for then, in place of the full wait
     static constexpr double kShortWaitIntervals = 3.0;
+    /// The rate of a followed master may be this far from this Mac's: 100 ppm
+    /// for each clock
+    static constexpr double kMostRateErrorPpm = 200.0;
 
     explicit TimeToKeep(uint64_t lockedForNs) : lockedForNs_(lockedForNs) {}
 
@@ -117,7 +123,8 @@ public:
     /// @return false if there is none.
     bool beginWith(OwnMaster& own, uint64_t nowNs, uint64_t asleepNs) const {
         if (!line_) return false;
-        own.begin(nowNs, *line_, lineAsleepNs_);
+        const bool isRateGood = std::fabs(line_->rate - 1.0) <= kMostRateErrorPpm * 1e-6;
+        own.begin(nowNs, isRateGood ? *line_ : Servo::Estimate{nowNs, line_->masterAt(nowNs), 1.0}, lineAsleepNs_);
         own.addSleep(asleepNs);
         return true;
     }

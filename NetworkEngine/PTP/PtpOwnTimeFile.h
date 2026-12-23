@@ -24,9 +24,9 @@ struct SavedTime {
     /// @return nothing if the text is not exactly what toText() writes.
     static std::optional<SavedTime> parse(const std::string& text);
 
-    /// Whether this Mac can go on with it now: from this boot and domain, not
-    /// from the future, and with a rate that a real clock can have.
-    bool usable(const std::string& bootNow, uint8_t domainNow, uint64_t nowNs, uint64_t asleepNs) const;
+    /// Why this Mac can't go on with it now, or "". It must be from this boot
+    /// and domain, not from the future, and have a rate that a real clock can have.
+    std::string problem(const std::string& bootNow, uint8_t domainNow, uint64_t nowNs, uint64_t asleepNs) const;
 };
 
 /// The file is written when this Mac becomes the grandmaster, then every
@@ -47,7 +47,8 @@ public:
     /// @param bootSession thisBoot(). If empty, the file is neither read nor written.
     OwnTimeFile(std::string path, std::string bootSession, uint8_t domain);
 
-    /// The time from before a restart, if there is one to go on with.
+    /// The time from before a restart, if there is one to go on with. If there
+    /// is a file but it can't be used, the log says why.
     std::optional<SavedTime> load(uint64_t nowNs, uint64_t asleepNs);
 
     /// Makes the file match `time`. Call regularly: it does nothing most times.

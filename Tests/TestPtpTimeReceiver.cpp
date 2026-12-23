@@ -2126,6 +2126,39 @@ void testARealGrandmasterWins() {
     ours.stop();
 }
 
+void testGoesOnWithAFollowedTime() {
+    std::cout << "#601: a master that was followed for long goes: ours gives out its time, not the system clock's"
+              << std::endl;
+    TimeReceiver::Config config = grandmasterConfig(0x10);
+    config.grandmasterAfterSeconds = 2.0;  // so that the master is heard first
+    config.servo.windowSeconds = 10.0;     // so long must it have been locked
+    ScriptedMaster real(ScriptedMaster::Settings{});
+    TimeReceiver ours(config);
+    CHECK(ours.start(), "should start");
+    const uint64_t longEnoughNs = static_cast<uint64_t>((config.servo.windowSeconds + 2.0) * 1e9);
+    uint64_t lockedSinceNs = 0;
+    CHECK(TestWait::waitUntil(
+              [&] {
+                  const uint64_t now = hostNanos();
+                  const auto status = ours.status();
+                  if (status.isGrandmaster || status.state != Servo::State::Locked) lockedSinceNs = 0;
+                  else if (lockedSinceNs == 0) lockedSinceNs = now;
+                  return lockedSinceNs != 0 && now - lockedSinceNs >= longEnoughNs;
+              },
+              std::chrono::seconds(60)),
+          "locked to it for longer than the window");
+    real.stop();
+    CHECK(TestWait::waitUntil([&] { return ours.status().isGrandmaster; }, kStateTimeout),
+          "it goes: ours is the grandmaster");
+    const auto status = ours.status();
+    const uint64_t now = hostNanos();
+    const double errorNs = status.estimate
+        ? static_cast<double>(static_cast<int64_t>(status.estimate->masterAt(now) - real.clockAt(now))) : 1e18;
+    // Its rate is known within some ppm, and it has been gone for a few seconds
+    CHECK(std::fabs(errorNs) < 1e6, "with its time, within 1 ms (" << errorNs << " ns)");
+    ours.stop();
+}
+
 void testTheLowerIdentityStaysGrandmaster() {
     std::cout << "#380: while the grandmaster, only a better one's Announces make ours stop" << std::endl;
     using Access = TimeReceiverTestAccess;
@@ -2821,6 +2854,7 @@ int main(int argc, char** argv) {
         {"grandmasterReopen", testReopenAsGrandmaster},
         {"grandmasterBound", testGrandmasterSocketsAreBoundToTheInterface},
         {"grandmasterYields", testARealGrandmasterWins},
+        {"grandmasterKeepsTime", testGoesOnWithAFollowedTime},
         {"grandmasterIdentity", testTheLowerIdentityStaysGrandmaster},
         {"grandmasterSleep", testSleepAsGrandmaster},
         {"grandmasterPair", testOnlyOneOfTwoStaysGrandmaster},

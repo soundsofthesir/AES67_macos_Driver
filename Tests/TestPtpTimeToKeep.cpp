@@ -111,6 +111,32 @@ void testGoesOnFromAFollowedMaster() {
     CHECK(std::fabs(mac.errorNs(kDesk)) < 5 * kCloseNs, "nor 10 minutes on (" << mac.errorNs(kDesk) << " ns)");
 }
 
+void testARateThatNoGoodClockHas() {
+    std::cout << "A followed master more than 200 ppm off goes: its time goes on, but not its rate" << std::endl;
+    for (const double ppm : {150.0, -150.0, 300.0, -300.0}) {
+        const Clock clock{kDesk.startNs, 1.0 + ppm * 1e-6};
+        Follower mac;
+        mac.follow(clock, 200);
+        CHECK(mac.servo.state() == Servo::State::Locked, "locked at " << ppm << " ppm");
+        mac.silence();
+        CHECK(std::fabs(mac.errorNs(clock)) < kCloseNs, "no jump at " << ppm << " ppm (" << mac.errorNs(clock) << " ns)");
+        OwnMaster own(kLogAnnounce);
+        const bool began = mac.keep.beginWith(own, mac.nowNs, 0);
+        const double expected = std::fabs(ppm) < 200.0 ? clock.rate : 1.0;
+        CHECK(began && std::fabs(own.clock().rate - expected) < 1e-7,
+              "then at the rate " << expected << " (" << own.clock().rate << ")");
+    }
+
+    Follower slept;
+    const Clock fast{kDesk.startNs, 1.0003};
+    slept.follow(fast, 200);
+    slept.asleepNs += 30 * kSecond;
+    slept.silence();
+    // The sleep is in our time at rate 1, and the master is 300 ppm faster
+    CHECK(std::fabs(slept.errorNs(fast)) < kCloseNs + 30e9 * 3e-4,
+          "with a sleep in it too (" << slept.errorNs(fast) << " ns)");
+}
+
 void testAMasterMustHaveBeenLockedForLong() {
     std::cout << "Only a line that was locked for long is kept" << std::endl;
     Follower never;
@@ -286,22 +312,28 @@ void testAFollowedRateSurvivesTheFile() {
 void testWhichFilesAreRefused() {
     std::cout << "A file that is damaged, or from elsewhere, is as none" << std::endl;
     const SavedTime good{kBoot, 0, kSelf, OwnTime{{kStart, kWall, 1.0}, 5 * kSecond, kStart + 5 * kSecond}};
-    const auto usable = [](const SavedTime& saved) { return saved.usable(kBoot, 0, kStart, 5 * kSecond); };
-    CHECK(usable(good), "the good one");
-    CHECK(!good.usable("another", 0, kStart, 5 * kSecond), "another boot");
-    CHECK(!good.usable("", 0, kStart, 5 * kSecond), "the boot isn't known");
-    CHECK(!good.usable(kBoot, 1, kStart, 5 * kSecond), "another domain");
-    CHECK(!good.usable(kBoot, 0, kStart - 1, 6 * kSecond), "host time from the future");
-    CHECK(!good.usable(kBoot, 0, kStart, 4 * kSecond), "more sleep than there was");
+    const auto check = [](const SavedTime& saved, const std::string& expected, const std::string& bootNow = kBoot,
+                          uint8_t domain = 0, uint64_t nowNs = kStart, uint64_t asleepNs = 5 * kSecond) {
+        const std::string problem = saved.problem(bootNow, domain, nowNs, asleepNs);
+        CHECK(problem == expected, "expected <" << expected << ">, got <" << problem << ">");
+    };
+    const std::string kOldBoot = "it is from before the Mac last started";
+    const std::string kFuture = "it is from the future";
+    check(good, "");
+    check(good, kOldBoot, "another");
+    check(good, kOldBoot, "");
+    check(good, "it is for domain 0, not 1", kBoot, 1);
+    check(good, kFuture, kBoot, 0, kStart - 1, 6 * kSecond);
+    check(good, kFuture, kBoot, 0, kStart, 4 * kSecond);  // more sleep than there was
     SavedTime bad = good;
     bad.time.line.rate = 1.002;
-    CHECK(!usable(bad), "a rate no clock has");
+    check(bad, "its rate is one that no clock has");
     bad = good;
     bad.time.masterAtNs = kStart + 6 * kSecond;
-    CHECK(!usable(bad), "the grandmaster in the future");
+    check(bad, kFuture);
     bad = good;
     bad.time.line.masterAnchorNs = UINT64_MAX - 1;
-    CHECK(!usable(bad), "a time that would overflow");
+    check(bad, "its time is after the year 2262");
 
     const std::string text = good.toText();
     CHECK(SavedTime::parse(text).has_value(), "the text of the good one");
@@ -397,6 +429,7 @@ void testAFileThatCannotBeWritten() {
 
 int main() {
     testGoesOnFromAFollowedMaster();
+    testARateThatNoGoodClockHas();
     testAMasterMustHaveBeenLockedForLong();
     testAJumpJustBeforeTheMasterGoes();
     testSleepWhileFollowing();

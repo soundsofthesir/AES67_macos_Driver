@@ -25,7 +25,9 @@ namespace {
 constexpr const char* kFormat = "aes67-ptp-time-1";
 constexpr size_t kMaxFileBytes = 1024;  // one line of about 200
 constexpr double kMaxRateError = 1e-3;  // over the highest maxRateErrorPpm that ptp.json may set
-constexpr uint64_t kMaxMasterNs = UINT64_MAX / 2;  // no PTP time that parse() takes comes near it
+// The year 2262. A PTP message can hold a later time. A Mac that took one over from
+// such a master goes on with it, but not after a restart
+constexpr uint64_t kMaxMasterNs = UINT64_MAX / 2;
 
 std::string checksumOf(const std::string& text) {
     uint64_t hash = 14695981039346656037ULL;  // FNV-1a
@@ -93,13 +95,20 @@ std::optional<SavedTime> SavedTime::parse(const std::string& text) {
     return saved;
 }
 
-bool SavedTime::usable(const std::string& bootNow, uint8_t domainNow, uint64_t nowNs, uint64_t asleepNs) const {
-    if (bootNow.empty() || bootSession != bootNow || domain != domainNow) return false;
+std::string SavedTime::problem(const std::string& bootNow, uint8_t domainNow, uint64_t nowNs, uint64_t asleepNs) const {
+    if (bootNow.empty() || bootSession != bootNow) return "it is from before the Mac last started";
+    if (domain != domainNow) {
+        return "it is for domain " + std::to_string(domain) + ", not " + std::to_string(domainNow);
+    }
     // Two readings of the sleep can differ a little
     constexpr uint64_t kSlack = OwnMaster::kShortestSleepNs;
-    return time.line.hostAnchorNs <= nowNs && time.asleepNs <= asleepNs + kSlack &&
-           time.masterAtNs.value_or(0) <= nowNs + asleepNs + kSlack && time.line.masterAnchorNs < kMaxMasterNs &&
-           std::fabs(time.line.rate - 1.0) <= kMaxRateError;
+    if (time.line.hostAnchorNs > nowNs || time.asleepNs > asleepNs + kSlack ||
+        time.masterAtNs.value_or(0) > nowNs + asleepNs + kSlack) {
+        return "it is from the future";
+    }
+    if (time.line.masterAnchorNs >= kMaxMasterNs) return "its time is after the year 2262";
+    if (std::fabs(time.line.rate - 1.0) > kMaxRateError) return "its rate is one that no clock has";
+    return "";
 }
 
 OwnTimeFile::OwnTimeFile(std::string path, std::string bootSession, uint8_t domain)
@@ -120,13 +129,27 @@ std::optional<SavedTime> OwnTimeFile::load(uint64_t nowNs, uint64_t asleepNs) {
                       "time as the grandmaster starts from the system clock (%s)", path_.c_str());
         return std::nullopt;
     }
+    const auto refuse = [this](const std::string& reason) {
+        AES67_NOTICEF("PTP: %s isn't used: %s. This Mac's time as the grandmaster starts from the system clock",
+                      path_.c_str(), reason.c_str());
+        return std::nullopt;
+    };
     // Only a file that this user wrote. The directory is this user's too, so nobody else can swap it meanwhile
     struct stat info {};
-    if (::lstat(path_.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_uid != ::geteuid()) return std::nullopt;
+    if (::lstat(path_.c_str(), &info) != 0) {
+        if (errno == ENOENT) return std::nullopt;
+        return refuse(std::strerror(errno));
+    }
+    if (!S_ISREG(info.st_mode) || info.st_uid != ::geteuid()) return refuse("the driver didn't write it");
     std::string text;
-    if (readFileUpTo(path_, kMaxFileBytes, text, O_NOFOLLOW | O_NONBLOCK) != 0) return std::nullopt;
+    if (const int error = readFileUpTo(path_, kMaxFileBytes, text, O_NOFOLLOW | O_NONBLOCK); error != 0) {
+        return refuse(readErrorText(error, kMaxFileBytes));
+    }
     const auto saved = SavedTime::parse(text);
-    if (!saved || !saved->usable(bootSession_, domain_, nowNs, asleepNs)) return std::nullopt;
+    if (!saved) return refuse("it is damaged");
+    if (const std::string problem = saved->problem(bootSession_, domain_, nowNs, asleepNs); !problem.empty()) {
+        return refuse(problem);
+    }
     onDisk_ = saved;
     return saved;
 }

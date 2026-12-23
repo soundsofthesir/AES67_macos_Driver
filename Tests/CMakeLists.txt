@@ -776,7 +776,7 @@ target_include_directories(TestPtpOwnSends PRIVATE
 
 target_compile_features(TestPtpOwnSends PRIVATE cxx_std_17)
 
-# Test: the PTP servo, in simulation
+# Test: which time this Mac goes on with as the PTP grandmaster (#601)
 add_executable(TestPtpTimeToKeep
     TestPtpTimeToKeep.cpp
     ../NetworkEngine/PTP/PtpOwnTimeFile.cpp
@@ -789,6 +789,7 @@ target_include_directories(TestPtpTimeToKeep PRIVATE
 
 target_compile_features(TestPtpTimeToKeep PRIVATE cxx_std_17)
 
+# Test: the PTP servo, in simulation
 add_executable(TestPtpServo
     TestPtpServo.cpp
     ../NetworkEngine/PTP/PtpServo.cpp
