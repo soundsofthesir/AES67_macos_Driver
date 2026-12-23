@@ -268,7 +268,14 @@ std::vector<RtpPlacement::Reanchor> RTPReceiver::reanchorsAfterStop() const {
         reanchorsKept_.begin(), reanchorsKept_.begin() + static_cast<std::ptrdiff_t>(reanchorsKeptCount_));
 }
 
+bool RTPReceiver::hadPackets() const {
+    const StatisticsSnapshot stats = stats_.snapshot();
+    return hadPacketsBefore_.load() || stats.packetsReceived > 0 || stats.malformedPackets > 0 ||
+           foreignDrops_.load(std::memory_order_relaxed) > 0;
+}
+
 void RTPReceiver::resetStatistics() {
+    if (hadPackets()) hadPacketsBefore_.store(true);
     stats_.reset();
     margins_.clear();
     for (auto* counter : {&lateDrops_, &earlyDrops_, &foreignDrops_, &missedPlayout_, &reanchors_, &timestampResyncs_,

@@ -16,6 +16,7 @@
 // Uses a non-aborting CHECK so every failure is reported, and works under NDEBUG.
 //
 
+#include "NoticeCount.h"
 #include "RxTestSupport.h"
 #include "SocketFaults.h"
 #include "TestSkip.h"
@@ -4057,6 +4058,71 @@ void testFailedRxStartIsRetriedWhileIoRuns() {
     manager.setIOActive(false);
 }
 
+// #577: why a stream is silent is logged as a notice, which macOS keeps on
+// disk, once for each stream and not for each retry or start of IO
+void testSilentStreamsAreLoggedOnce() {
+    std::cout << "#577: the reason for a silent stream is logged once, as a notice" << std::endl;
+    const std::string path = useEmptyConfig("silencenotices");
+    const auto entry = [](const char* group, int lane0Port, uint16_t firstChannel, const std::string& interface,
+                          bool isSender = false) {
+        SDPSession sdp = makeRxSDP(group, testPort(lane0Port), 2);
+        if (isSender) sdp.direction = "sendonly";
+        PersistedStreamConfig config = StreamConfigManager::createConfig(sdp, makeMapping(2, firstChannel));
+        config.networkInterface = interface;
+        return config;
+    };
+    const PersistedStreamConfig silent = entry("239.69.110.240", 26850, 0, "lo0");
+    const PersistedStreamConfig channelsTaken = entry("239.69.110.241", 26852, 0, "lo0");
+    PersistedStreamConfig otherRate = entry("239.69.110.242", 26854, 2, "lo0");
+    otherRate.sdp.sampleRate = 96000;
+    otherRate.sdp.framecount = 96;
+    PersistedStreamConfig sameID = entry("239.69.110.243", 26856, 4, "lo0");
+    sameID.mapping.streamID = silent.mapping.streamID;
+    PersistedStreamConfig disabled = entry("239.69.110.244", 26858, 6, "lo0");
+    disabled.enabled = false;
+    const PersistedStreamConfig sender = entry("239.69.110.245", 26860, 0, "aes67none0", true);
+    const PersistedStreamConfig receiver = entry("239.69.110.246", 26862, 8, "aes67none0");
+    std::vector<std::string> entries;
+    for (const auto& config : {silent, channelsTaken, otherRate, sameID, disabled, sender, receiver}) {
+        entries.push_back(StreamConfigManager::configToJSON(config).dump());
+    }
+    writeStreamsFile(path, entries);
+
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(20);
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
+    const int before = TestSupport::noticesLogged;
+    const auto logged = [&] { return TestSupport::noticesLogged - before; };
+    const auto afterRetries = [&](uint64_t retries) {
+        const uint64_t from = manager.getStartRetryCount();
+        CHECK(TestWait::waitUntil([&] { return manager.getStartRetryCount() >= from + retries; },
+                                  std::chrono::seconds(20)),
+              "streams are tried again");
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));  // a few polls
+    };
+
+    CHECK(manager.loadSavedStreams() && manager.getStreamCount() == 3, "three of the streams load");
+    afterRetries(1);
+    CHECK(logged() == 4, "without IO: taken channels, another rate, a repeated ID and the sender's missing interface ("
+                             << logged() << ")");
+
+    manager.setIOActive(true);
+    CHECK(TestWait::waitUntil([&] { return logged() == 5; }), "with IO: the receiver's (" << logged() << ")");
+    manager.setIOActive(false);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    manager.setIOActive(true);
+    afterRetries(1);
+    CHECK(logged() == 5, "not again when IO starts again, or for a retry (" << logged() << ")");
+
+    CHECK(TestWait::waitUntil([&] { return logged() == 6; }, std::chrono::seconds(30)),
+          "then the stream that gets no packets (" << logged() << ")");
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+    CHECK(logged() == 6, "once (" << logged() << ")");
+    manager.setIOActive(false);
+}
+
 // The stream's entry from StreamManager::listStreams(), by its ID as saved.
 std::optional<Control::ListedStream> listed(const StreamManager& manager, const StreamID& id) {
     for (const auto& stream : manager.listStreams()) {
@@ -6655,6 +6721,7 @@ int main() {
     testFailedTxStartIsRetriedWithBackoff();
     testFailedRxStartIsRetriedWhileIoRuns();
     testStreamThatDoesNotStartSaysWhy();
+    testSilentStreamsAreLoggedOnce();
     testReceiverHasNoReasonWithoutIo();
     testStreamsNotLoadedSayWhy();
     testStreamCallbacksMayUseTheManager();

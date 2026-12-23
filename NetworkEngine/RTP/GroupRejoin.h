@@ -44,7 +44,8 @@ namespace AES67 {
 /// rejoins come when they would have come without it.
 ///
 /// A silence is logged once, and only if a stream of the group had received
-/// packets since the last such line. A sender that is off is not logged. That
+/// packets since the last such line. A sender that is off is not logged here:
+/// StreamManager logs a stream that never got a packet (FirstPacketWatch). That
 /// a stream was already out of the group is logged once for a silence too.
 ///
 /// Not thread-safe. Not for the receive or IO threads: it allocates and logs.
