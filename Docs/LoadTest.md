@@ -2,7 +2,7 @@
 
 `LoadTest` runs N send streams and N receive streams of 8 channels in one process, the way the driver runs them inside coreaudiod. Receive stream i plays send stream i. A real-time thread plays Core Audio's IO cycle through `AES67IOHandler`: every buffer it reads all receive streams and writes all send streams. At 16 streams that is the device's 128 channels each way, 16,000 packets a second each way.
 
-It is built with the tests (`build/Tests/LoadTest`) and is not part of `ctest`. `.github/workflows/load-test.yml` runs it nightly and on demand at 1, 4, 8 and 16 streams, at 16 again with `--stream-priority precedence`, and at 16 with the experiments of #309 (`--computation-us 100`, `--stream-priority send-precedence` and `receive-precedence`), with `BenchmarkIOHandler`, and puts a table in the job summary and the numbers in the `load-test-results` artifact. It fails only when a stream does not start, a receive stream gets no packets, or a group of stream threads does not set its priority within 5 s.
+It is built with the tests (`build/Tests/LoadTest`) and is not part of `ctest`. `.github/workflows/load-test.yml` runs it nightly and on demand at 1, 4, 8 and 16 streams, at 16 again with `--stream-priority precedence`, and at 16 with the experiments of #309 (`--computation-us 100`, `--stream-priority send-precedence` and `receive-precedence`), at 4 with 125 us packets (`--packet-us 125`), with `BenchmarkIOHandler`, and puts a table in the job summary and the numbers in the `load-test-results` artifact. It fails only when a stream does not start, a receive stream gets no packets, or a group of stream threads does not set its priority within 5 s. In the case with 125 us packets those are only a warning.
 
 ## Running it on a Mac
 
@@ -22,7 +22,8 @@ sudo build/Tests/LoadTest --streams 16 --seconds 60 --buffer 256 --json load-16.
 | `--interface` | system default | Interface the streams send and listen on, such as `en0` |
 | `--ttl` | 0 | Multicast TTL |
 | `--stream-priority` | `time-constraint` | `precedence` gives the stream threads the high-precedence fallback instead of the time-constraint policy. `send-precedence` and `receive-precedence` give it to the send threads only or the receive threads only. The IO thread keeps time-constraint |
-| `--computation-us` | half the period | Time-constraint computation of the stream threads, 50 to 999 us, below their 1 ms period. Not with `--stream-priority precedence`, where no stream thread is time-constraint |
+| `--packet-us` | 1000 | Packet time of every stream: 125, 250 or 1000 us. At 125 us each stream has 8,000 packets a second each way |
+| `--computation-us` | half the period | Time-constraint computation of the stream threads, 50 to 999 us, below their period, the packet time. Not with `--stream-priority precedence`, where no stream thread is time-constraint |
 
 Run it as root, or from Terminal, which macOS allows without asking. Another terminal app needs Local Network permission on macOS 15 or later: turn it on in System Settings > Privacy & Security > Local Network if it is listed there, or allow it when macOS asks. Close other apps and check `uptime` first: the numbers are only as good as how idle the Mac is. If the 224.0.0.0/4 route goes through a VPN interface the streams get no packets (`netstat -rn -f inet | grep 224`).
 
@@ -35,7 +36,7 @@ All counts cover the measured time only.
 | Field | Meaning |
 |---|---|
 | CPU | The process's user plus system time over wall time, as a percentage of one core |
-| Sent, TX skipped, TX restarts | Packets the transmitters sent; packets they skipped after falling more than 4 packets behind or passed over when the media clock restarted; and media clock timeline restarts they followed |
+| Sent, TX skipped, TX restarts | Packets the transmitters sent; packets they skipped after falling more than 4 packets behind (12 with 333 us packets, 16 with 250 and 125 us) or passed over when the media clock restarted; and media clock timeline restarts they followed |
 | Received, lost, late, malformed | From the receivers: packets read with a valid header (late ones included), sequence gaps, packets that arrived after their playout time, and packets refused. The JSON also has missed playout (written after the IO thread had read some or all of them) |
 | Early, foreign | Packets dropped for arriving too far ahead of playout, and packets from another sender (SSRC) on the stream's group |
 | Re-anchors, timestamp resyncs | Times a receiver moved its timeline (a restart or drift), and timestamp jumps it followed: marked ones after one correct step, any after 8 in a row |
