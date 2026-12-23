@@ -6,7 +6,6 @@
 //
 
 #include "StreamsFile.h"
-#include "ConfigLock.h"
 #include "../Driver/DebugLog.h"
 #include <exception>
 #include <utility>
@@ -31,15 +30,14 @@ bool StreamsFile::save(const std::function<Contents()>& copyStreams) {
         // From before the file is read until it is replaced (#515). The first
         // save makes the directory; saveConfig() reports it if that fails
         config_.ensureConfigDirectoryExists();
-        const ConfigLock lock(config_.getConfigPath(), ConfigLock::kDriverWait);
-        if (lock.state() == ConfigLock::State::Busy) {
-            AES67_NOTICEF("WARNING: streams are not saved: %s", lock.problem().c_str());
-            return saveFailed(lock.problem());
-        }
-        if (lock.state() == ConfigLock::State::Unavailable) {
-            // Not saving would lose the change for certain
+        const ConfigLock lock(config_.getConfigPath(), lockWait_);
+        // Save without it too: not saving would lose the change for certain,
+        // and any local user can hold the lock
+        const bool locked = lock.state() == ConfigLock::State::Held;
+        if (!locked && !lockProblemLogged_) {
             AES67_NOTICEF("WARNING: streams are saved without a lock: %s", lock.problem().c_str());
         }
+        lockProblemLogged_ = !locked;
 
         if (notLoaded_ && !config_.isFileMissingOrEmpty()) {
             const std::string problem = config_.getConfigPath() + " could not be loaded and may hold others. Fix or "

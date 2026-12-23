@@ -30,8 +30,9 @@ namespace AES67 {
 /// already, both can open it, and it leaves nothing to clean up. The kernel
 /// lets go of the lock when the process that holds it ends, however it ends.
 ///
-/// Any local user who can read the directory can hold the lock too. That
-/// only makes saves fail, with a message, until they let go.
+/// Any local user who can read the directory can hold the lock too. aes67ctl
+/// then gives up with an error, and whoever ran it can try again. The driver
+/// saves without the lock, as nobody would repeat its change.
 ///
 /// The constructor can wait for `wait`. Don't call it on an audio thread or
 /// with a lock that one needs. A second ConfigLock in the same process waits
@@ -40,7 +41,7 @@ class ConfigLock {
 public:
     enum class State {
         Held,
-        Busy,         ///< someone else held it all that time: don't write
+        Busy,         ///< someone else held it all that time
         Unavailable,  ///< it can't be locked at all, so nobody is known to be writing
     };
 

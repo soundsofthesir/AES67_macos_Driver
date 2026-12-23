@@ -9,13 +9,16 @@
 #include <cerrno>
 #include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iostream>
 #include <iterator>
 #include <new>
+#include <optional>
 #include <string>
 #include <sys/wait.h>
 #include <thread>
@@ -272,7 +275,9 @@ void testTwoProcessesKeepEachOthersStreams() {
 void testSaveWaitsForAnotherProcess() {
     std::cout << "A save waits for a process that is changing the file, and keeps its settings" << std::endl;
     const std::string path = newPath();
-    StreamsFile file;
+    // Far longer than the other process needs, also on a busy machine. A save
+    // that didn't wait would be replaced by the other process's file
+    StreamsFile file(std::chrono::minutes(2));
     check(save(file, "Before"), "the first save works");
     OtherProcess other([&path](const std::function<void()>& ready) {
         const ConfigLock lock(path, std::chrono::seconds(30));
@@ -302,31 +307,62 @@ void testLockOfDeadProcessIsFree() {
     check(save(file, "After"), "then a save works: " + file.lastSave().problem);
 }
 
-void testSaveGivesUpOnAStuckProcess() {
-    std::cout << "A save fails, with the reason, if a process never lets go" << std::endl;
+/// How many lines `work` logs that contain `text`. Only the stand-in for
+/// os_log that Linux uses writes to stderr: nullopt on macOS.
+std::optional<int> linesLogged(const std::string& text, const std::function<void()>& work) {
+#ifdef __APPLE__
+    (void)text;
+    work();
+    return std::nullopt;
+#else
+    const std::string path = TestSupport::laneTempPath("aes67_streamsfile_", "log");
+    std::fflush(stderr);
+    const int before = dup(STDERR_FILENO);
+    const int log = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    dup2(log, STDERR_FILENO);
+    close(log);
+    work();
+    std::fflush(stderr);
+    dup2(before, STDERR_FILENO);
+    close(before);
+
+    const std::string logged = readFile(path);
+    std::filesystem::remove(path);
+    std::cerr << logged;
+    int lines = 0;
+    for (size_t at = logged.find(text); at != std::string::npos; at = logged.find(text, at + text.size())) ++lines;
+    return lines;
+#endif
+}
+
+void testSaveGoesOnWithoutLockOfStuckProcess() {
+    std::cout << "A save goes on without the lock if a process never lets go" << std::endl;
+    constexpr std::chrono::milliseconds kWait{200};
     const std::string path = newPath();
-    const std::string before = fileWithEntry("Before");
-    writeFile(path, before);
+    writeFile(path, fileWithEntry("Before"));
     OtherProcess other([&path](const std::function<void()>& ready) { return holdForever(path, ready); });
     check(other.ready(), "the other process has the lock");
 
-    StreamsFile file;
+    StreamsFile file(kWait);
     check(file.load().entries.size() == 1 && file.isOurs(), "the streams still load");
-    bool copied = false;
-    const auto start = std::chrono::steady_clock::now();
-    check(!file.save([&] {
-              copied = true;
-              return contentsWithEntry("Over");
-          }) && !copied,
-          "the save is refused before the streams are copied");
-    check(std::chrono::steady_clock::now() - start >= ConfigLock::kDriverWait, "after the whole wait");
-    check(file.lastSave().status == Status::Failed &&
-              file.lastSave().problem.find("another program is changing " + path) == 0,
-          "with the reason: " + file.lastSave().problem);
-    check(readFile(path) == before, "and the file stays as it is");
+    const std::string warning = "streams are saved without a lock: another program is changing " + path;
+    const auto whileHeld = linesLogged(warning, [&] {
+        const auto start = std::chrono::steady_clock::now();
+        check(save(file, "First"), "the save works: " + file.lastSave().problem);
+        check(std::chrono::steady_clock::now() - start >= kWait, "after the whole wait");
+        check(readFile(path).find("First") != std::string::npos, "and the file has it");
+        check(save(file, "Second") && readFile(path).find("Second") != std::string::npos, "so does the next");
+    });
+    check(whileHeld.value_or(1) == 1, "two saves without the lock are logged once");
 
     other.kill();
-    check(save(file, "Over"), "once it has let go, a save works: " + file.lastSave().problem);
+    const auto onceFree = linesLogged(warning, [&] { check(save(file, "Third"), "a save with the lock works"); });
+    check(onceFree.value_or(0) == 0, "and logs nothing");
+
+    OtherProcess next([&path](const std::function<void()>& ready) { return holdForever(path, ready); });
+    check(next.ready(), "another process has the lock");
+    const auto heldAgain = linesLogged(warning, [&] { check(save(file, "Fourth"), "a save works again"); });
+    check(heldAgain.value_or(1) == 1, "and is logged, as it is a new problem");
 }
 
 void testDirectoryThatCannotBeLocked() {
@@ -356,7 +392,7 @@ int main() {
     testTwoProcessesKeepEachOthersStreams();
     testSaveWaitsForAnotherProcess();
     testLockOfDeadProcessIsFree();
-    testSaveGivesUpOnAStuckProcess();
+    testSaveGoesOnWithoutLockOfStuckProcess();
     testDirectoryThatCannotBeLocked();
 
     std::filesystem::remove_all(TestSupport::laneTempPath("aes67_streamsfile_", "test"));
