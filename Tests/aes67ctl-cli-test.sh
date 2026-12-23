@@ -372,7 +372,10 @@ check "list prints a control character in a name as ?" 'grep -qF "Desk?[2J" "$DI
 sed -i.orig 's/"sourceAddress": ""/"sourceAddress": "192.0.2.5"/' "$AES67_CONFIG_PATH"
 check "list shows a receive stream's source address" '"$CTL" list | grep -q "  from 192.0.2.5$"'
 "$CTL" add receive 239.69.252.1 --interface lo0 --no-restart >/dev/null
-check "adding the stream again clears it" '[ $? -eq 0 ] && "$CTL" list | grep -q 239.69.252.1 && ! "$CTL" list | grep -q "  from "'
+check "adding the stream again keeps it (#629)" '[ $? -eq 0 ] && "$CTL" list | grep -q "239.69.252.1:.*  from 192.0.2.5$"'
+"$CTL" remove 239.69.252.1 --no-restart >/dev/null
+"$CTL" add receive 239.69.252.1 --interface lo0 --no-restart >/dev/null
+check "removing it first clears it" '[ $? -eq 0 ] && "$CTL" list | grep -q 239.69.252.1 && ! "$CTL" list | grep -q "  from "'
 
 # sdp (#581): a reason goes to stderr, so that stdout can be pasted
 check "the help has sdp" '"$CTL" help | grep -q "^  aes67ctl sdp "'
@@ -402,7 +405,27 @@ sed -i.orig 's/"networkInterface": "lo0"/"networkInterface": "gone0"/' "$AES67_C
 "$CTL" add receive 239.69.252.5 --interface lo0 --no-restart >"$DIR/out"
 check "add names the interface of the stream it replaces" '[ $? -eq 0 ] && grep -q "^receive  239.69.252.5 .*  lo0  replaces the stream on gone0  trim -6.5 dB kept" "$DIR/out"'
 setupRun --send 239.69.252.6
-check "and so does setup" '[ $? -eq 0 ] && grep -q "^send     239.69.252.6 .*  lo0  replaces the stream on gone0$" "$DIR/out"'
+check "and so does setup" '[ $? -eq 0 ] && grep -q "^send     239.69.252.6 .*  lo0  replaces the stream on gone0  session ID [0-9]* kept$" "$DIR/out"'
+
+# A stream that is set up again keeps its session ID or its source address (#629)
+rm -f "$AES67_CONFIG_PATH"
+setupRun --receive 239.69.252.5 --send 239.69.252.6
+sessionID="$(grep "\"sessionID\"" "$AES67_CONFIG_PATH" | tail -1 | tr -dc 0-9)"
+sed -i.orig 's/"sourceAddress": ""/"sourceAddress": "192.0.2.5"/' "$AES67_CONFIG_PATH"
+setupRun --receive 239.69.252.5 --send 239.69.252.6
+check "setup keeps and prints the session ID ($sessionID)" '[ $? -eq 0 ] && grep -q "\"sessionID\": $sessionID," "$AES67_CONFIG_PATH" && grep -q "^send .*  session ID $sessionID kept$" "$DIR/out"'
+check "and the source address" '"$CTL" list | grep -q "^receive  239.69.252.5:.*  from 192.0.2.5" && grep -q "^receive .*  source address 192.0.2.5 kept$" "$DIR/out"'
+
+# With two lists the driver reads the last, and a change would lose the first (#629)
+echo '{"version": "1.0", "streams": [{"note": "first"}], "streams": []}' >"$AES67_CONFIG_PATH"
+cp "$AES67_CONFIG_PATH" "$DIR/before.json"
+"$CTL" add receive 239.69.252.5 --interface lo0 --no-restart >"$DIR/out" 2>"$DIR/err"
+check "add leaves a file with two streams lists alone" '[ $? -eq 1 ] && grep -q "more than one \"streams\" list" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+rm -f "$AES67_PTP_CONFIG_PATH"
+"$CTL" setup --interface lo0 --send 239.69.252.6 --no-restart >"$DIR/out" 2>"$DIR/err"
+check "and so does setup, which leaves ptp.json alone too" '[ $? -eq 1 ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json" && [ ! -e "$AES67_PTP_CONFIG_PATH" ]'
+"$CTL" list >"$DIR/out" 2>"$DIR/err"
+check "but list reads it" '[ $? -eq 0 ] && grep -q "no streams in" "$DIR/out"'
 
 # The device's latency is set by hand in the same file (#169)
 echo '{"version": "1.0", "latencyMs": 4.5, "streams": []}' >"$AES67_CONFIG_PATH"
@@ -459,13 +482,18 @@ check "status says that an entry can't be read (#575)" '[ $? -eq 0 ] && grep -qF
 unset AES67_LOG_TOOL_PATH
 
 # keepalive looks at the file every 5 s, and logs a problem once (#515). With
-# a file it can't use, it never starts IO
+# a file it can't use, it never starts IO. It reads through a symlink, as the
+# driver does, so it finds the same fault there (#629)
 echo "not json" >"$AES67_CONFIG_PATH"
 "$CTL" keepalive >/dev/null 2>"$DIR/err" &
 keepalive=$!
+ln -sf "$AES67_CONFIG_PATH" "$DIR/streams-link.json"
+AES67_CONFIG_PATH="$DIR/streams-link.json" "$CTL" keepalive >/dev/null 2>"$DIR/link-err" &
+linked=$!
 sleep 12
-kill "$keepalive"
-wait "$keepalive" 2>/dev/null
+kill "$keepalive" "$linked"
+wait "$keepalive" "$linked" 2>/dev/null
+check "keepalive reads a streams file through a symlink" 'grep -q "valid JSON" "$DIR/link-err" && ! grep -q "is a symlink" "$DIR/link-err"'
 check "keepalive logs a broken streams file once" '[ "$(grep -c "valid JSON" "$DIR/err")" -eq 1 ]'
 
 # shellcheck disable=SC2034  # used through check's eval below

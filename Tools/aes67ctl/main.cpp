@@ -186,8 +186,12 @@ bool checkGroups(const std::vector<std::string>& groups) {
     return true;
 }
 
+/// open() flags to read a config file as the driver does, through a symlink. A
+/// link can also lead to a pipe, and opening one must not wait for a writer.
+constexpr int kAsDriver = O_NONBLOCK;
+
 /// Reads a config file into `text`, which has no value if there is no file.
-/// Files over `maxBytes` are refused, and symlinks too unless `openFlags` is 0.
+/// Files over `maxBytes` are refused, and symlinks too unless `openFlags` is kAsDriver.
 /// @return false, with the reason written to `out`, if the file can't be read.
 bool readConfigFile(const std::string& path, size_t maxBytes, std::optional<std::string>& text,
                     std::ostream& out = std::cerr, int openFlags = O_NOFOLLOW) {
@@ -206,9 +210,11 @@ bool readConfigFile(const std::string& path, size_t maxBytes, std::optional<std:
     return true;
 }
 
-/// False, with a message, for a streams file that must stay as it is (#157).
-bool canReplace(const std::string& path, const std::string& contents, std::ostream& out = std::cerr) {
-    const auto reason = StreamConfigManager::whyNotReplace(contents);
+/// False, with a message, for a streams file that can't be read, or, if
+/// `toChange`, that must stay as it is (#157).
+bool canUse(const std::string& path, const std::string& contents, bool toChange, std::ostream& out = std::cerr) {
+    const auto reason =
+        toChange ? StreamConfigManager::whyNotReplace(contents) : StreamConfigManager::whyNotLoad(contents);
     if (!reason) return true;
     out << path << " " << *reason << "; it was left as it is. Fix or remove it, or update aes67ctl and the driver "
         << "if a newer version wrote it" << std::endl;
@@ -216,21 +222,26 @@ bool canReplace(const std::string& path, const std::string& contents, std::ostre
 }
 
 /// The streams file's entries ({} if there is none, or it is empty). Read here rather than
-/// with StreamConfigManager::loadConfig: that copies a corrupt file to .bak,
-/// and as root in a directory _coreaudiod can write, a planted .bak symlink
-/// would aim that copy anywhere. `openFlags` is as for readConfigFile.
+/// with StreamConfigManager::loadConfig: that follows symlinks, and logs the
+/// reason. `openFlags` is as for readConfigFile, and `toChange` as for canUse.
 /// nullopt, with the reason written to `out`, if the file can't be used.
 /// `clockSource` is set to the file's.
 std::optional<std::vector<SavedStreamEntry>> loadStreams(std::ostream& out = std::cerr,
                                                          ClockSourceSetting* clockSource = nullptr,
-                                                         int openFlags = O_NOFOLLOW) {
+                                                         int openFlags = O_NOFOLLOW, bool toChange = false) {
     const std::string path = streamsPath();
     std::optional<std::string> text;
     if (!readConfigFile(path, StreamConfigManager::kMaxFileBytes, text, out, openFlags)) return std::nullopt;
     if (!text || text->empty()) return std::vector<SavedStreamEntry>{};
-    if (!canReplace(path, *text, out)) return std::nullopt;
+    if (!canUse(path, *text, toChange, out)) return std::nullopt;
     if (clockSource) *clockSource = Setup::clockSourceOf(*text);
     return StreamConfigManager::fromJSON(*text);
+}
+
+/// loadStreams() for a command that saves them again: a file that saveStreams()
+/// would refuse fails before anything else is changed.
+std::optional<std::vector<SavedStreamEntry>> loadStreamsToChange() {
+    return loadStreams(std::cerr, nullptr, O_NOFOLLOW, true);
 }
 
 /// Keeps other commands and the driver from changing streams.json (#515). Take
@@ -258,7 +269,7 @@ bool saveStreams(const std::vector<SavedStreamEntry>& entries, const ConfigLock&
     std::string error;
     std::optional<std::string> existing;
     if (!readConfigFile(streamsPath(), StreamConfigManager::kMaxFileBytes, existing)) return false;
-    if (existing && !canReplace(streamsPath(), *existing)) return false;
+    if (existing && !canUse(streamsPath(), *existing, true)) return false;
     const std::string text = Setup::toFileText(entries, existing.value_or(""));
     if (text.size() > StreamConfigManager::kMaxFileBytes) {
         std::cerr << streamsPath() << " would be " << text.size() << " bytes, and the driver reads at most "
@@ -309,7 +320,7 @@ bool restartAndWait() {
 /// written to `out`, if it can't be used. Reads through a symlink, as the driver does.
 std::optional<Ptp::Settings> loadPtpSettings(std::ostream& out) {
     std::optional<std::string> text;
-    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text, out, 0) || !text) return std::nullopt;
+    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, text, out, kAsDriver) || !text) return std::nullopt;
     std::string error;
     const Ptp::Settings settings = Ptp::Settings::parse(*text, &error);
     if (error.empty()) return settings;
@@ -475,7 +486,7 @@ int doctor(const Args& args) {
     std::ostringstream streamsProblem;
     std::ostringstream ptpProblem;
     ClockSourceSetting clockSource;
-    const auto entries = loadStreams(streamsProblem, &clockSource, 0).value_or(std::vector<SavedStreamEntry>{});
+    const auto entries = loadStreams(streamsProblem, &clockSource, kAsDriver).value_or(std::vector<SavedStreamEntry>{});
     if (groups.empty()) groups = groupsOn(name, entries, interfaceFor);
     auto ptp = loadPtpSettings(ptpProblem);
     if (ptp && !clockSource.usesPtp()) ptp->enabled = false;  // the driver doesn't start it
@@ -719,7 +730,7 @@ int setup(const Args& args) {
     auto lock = lockStreams();
     if (!lock) return kFailed;
     ClockSourceSetting clockSource;
-    const auto saved = loadStreams(std::cerr, &clockSource);
+    const auto saved = loadStreams(std::cerr, &clockSource, O_NOFOLLOW, !ptpOnly);
     if (!saved) return kFailed;
     auto entries = saved;
     // Receive first, so a send part on a later group can't take the receive
@@ -847,7 +858,7 @@ int addAnnounced(const Args& args) {
         return kFailed;
     }
     // Read before listening too, so a file that can't be changed fails at once
-    if (!loadStreams()) return kFailed;
+    if (!loadStreamsToChange()) return kFailed;
 
     std::cout << (group.empty() ? "listening " + std::to_string(seconds) + " s for \""
                                 : "waiting up to " + std::to_string(seconds) + " s for \"")
@@ -870,7 +881,7 @@ int addAnnounced(const Args& args) {
     auto lock = lockStreams();
     if (!lock) return kFailed;
     // Again after the wait: another change may have been saved meanwhile
-    auto entries = loadStreams();
+    auto entries = loadStreamsToChange();
     if (!entries) return kFailed;
     Setup::StreamRequest request = baseRequest(Setup::Direction::Receive, found->sdp.connectionAddress, name);
     request.port = found->sdp.port;
@@ -945,7 +956,7 @@ int add(const Args& args) {
 
     auto lock = lockStreams();
     if (!lock) return kFailed;
-    const auto saved = loadStreams();
+    const auto saved = loadStreamsToChange();
     if (!saved) return kFailed;
     auto entries = saved;
     if (args.value("--first-channel").empty()) {
@@ -981,7 +992,7 @@ int remove(const Args& args) {
     if (needsRoot()) return kFailed;
     auto lock = lockStreams();
     if (!lock) return kFailed;
-    auto entries = loadStreams();
+    auto entries = loadStreamsToChange();
     if (!entries) return kFailed;
     size_t removed = 0;
     const auto left = Setup::removeStreams(*entries, args.positional[0], &removed);
@@ -1064,7 +1075,8 @@ int main(int argc, char** argv) {
     if (command == "keepalive") {
         return keepAlive([log = NewProblems{}]() mutable -> std::optional<bool> {
             std::ostringstream problem;
-            const auto entries = loadStreams(problem);
+            // Through a symlink, or the driver would send without this service (#629)
+            const auto entries = loadStreams(problem, nullptr, kAsDriver);
             if (log.isNews(problem.str())) std::cerr << problem.str() << std::flush;
             if (!entries) return std::nullopt;
             return Setup::hasEnabledSend(*entries);
