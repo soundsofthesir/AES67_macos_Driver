@@ -761,7 +761,8 @@ void testGrandmasterText() {
     const std::string on = grandmasterText(settings, given, {});
     CHECK(on.rfind("\"grandmaster\" is on in ptp.json", 0) == 0 && on.find("if domain 5 has none") != std::string::npos &&
               on.find("No other device has been tried") != std::string::npos &&
-              on.find("restart of Core Audio") != std::string::npos && on.find("while this Mac sleeps") != std::string::npos &&
+              on.find("restart of Core Audio") != std::string::npos && on.find("time doesn't jump") != std::string::npos &&
+              on.find("while this Mac sleeps") != std::string::npos &&
               on.find("sudo aes67ctl setup --interface en9 --no-ptp-grandmaster") != std::string::npos,
           "got: " << on);
     CHECK(grandmasterText(settings, {}, {}).rfind("\"grandmaster\" is still on", 0) == 0,

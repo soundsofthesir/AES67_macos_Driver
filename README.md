@@ -156,7 +156,7 @@ Most AES67 devices play a stream only if they share a PTP clock with its sender,
 sudo aes67ctl setup --interface en0 --ptp-grandmaster
 ```
 
-The Mac takes over when its PTP domain has had no master for 20 seconds, and stops when another one appears. No other device has been tried with it yet. Each restart of Core Audio, which most `aes67ctl` changes cause, interrupts the clock of the whole network. While the Mac sleeps, the network has no clock, so keep it awake. [Docs/StreamConfig.md](Docs/StreamConfig.md#when-there-is-no-grandmaster) has the details.
+The Mac takes over when its PTP domain has had no master for 20 seconds, and stops when another one appears. No other device has been tried with it yet. Each restart of Core Audio, which most `aes67ctl` changes cause, interrupts the clock of the whole network. The Mac takes over again after 6 seconds without a master, and the time doesn't jump. While the Mac sleeps, the network has no clock, so keep it awake. [Docs/StreamConfig.md](Docs/StreamConfig.md#when-there-is-no-grandmaster) has the details.
 
 Without `--send` and `--receive`, `setup` changes only PTP. The streams and the default output stay as they are:
 

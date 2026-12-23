@@ -129,7 +129,7 @@ inline OutputStep outputStep(const Args& args) {
 /// What this Mac as the grandmaster means for the network (#602).
 inline const char* const kGrandmasterLimits =
     "No other device has been tried with it yet. The network's clock is interrupted by each restart of Core Audio, "
-    "which most aes67ctl changes cause, and stops while this Mac sleeps";
+    "which most aes67ctl changes cause, but its time doesn't jump. It stops while this Mac sleeps";
 
 /// What setup says of "grandmaster" in the ptp.json it wrote, or "" if it is off.
 inline std::string grandmasterText(const Ptp::Settings& written, const Args& args,

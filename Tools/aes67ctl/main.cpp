@@ -111,9 +111,10 @@ grandmaster is used. Only --send makes the device the default output.
 --ptp-grandmaster lets this Mac be the PTP grandmaster when its domain has
 none. Use it only if no other device can be the grandmaster: none has been
 tried with it yet. The network's clock is interrupted by each restart of
-Core Audio, and stops while this Mac sleeps. It stays on in later runs of
-setup until --no-ptp-grandmaster. Both turn PTP on, and keep the domain and
-the other PTP settings that ptp.json has, unless you give new ones.
+Core Audio, but its time doesn't jump. It stops while this Mac sleeps. The
+option stays on in later runs of setup until --no-ptp-grandmaster. Both turn
+PTP on, and keep the domain and the other PTP settings that ptp.json has,
+unless you give new ones.
 
 browse lists the streams other devices announce (SAP) on the interface,
 those RAVENNA devices list over mDNS, and those NMOS registries and devices
