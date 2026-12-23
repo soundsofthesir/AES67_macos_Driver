@@ -169,6 +169,9 @@ run TestRTPReceiverPackets Tests/TestRTPReceiverPackets.cpp "${RTP_RECEIVE[@]}"
 run TestRTPReceiver     Tests/TestRTPReceiver.cpp "${RTP_RECEIVE[@]}"
 run TestClockRecovery   Tests/TestClockRecovery.cpp "${RTP_RECEIVE[@]}"
 run TestRTPTransmitter  Tests/TestRTPTransmitter.cpp NetworkEngine/RTP/RTPTransmitter.cpp "${RTP_COMMON[@]}"
+run TestStreamRecovery  Tests/TestStreamRecovery.cpp NetworkEngine/RTP/RTPTransmitter.cpp \
+                        NetworkEngine/RTP/RtcpReporter.cpp NetworkEngine/RTP/RtcpSession.cpp \
+                        NetworkEngine/RTP/RtcpPacket.cpp "${RTP_COMMON[@]}"
 run TestTxMediaClock    Tests/TestTxMediaClock.cpp NetworkEngine/RTP/RTPTransmitter.cpp "${RTP_RECEIVE[@]}"
 
 # These send and receive in real time throughout
