@@ -154,7 +154,7 @@ jobs:
       - name: Build libASPL
         if: steps.aspl-cache.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --branch "$ASPL_VERSION" https://github.com/gavv/libASPL.git aspl-src
+          .github/scripts/clone-libaspl.sh "$ASPL_VERSION" aspl-src
           cmake -S aspl-src -B aspl-build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCMAKE_INSTALL_PREFIX="$PWD/aspl-prefix"
@@ -459,6 +459,9 @@ jobs:
       - name: actionlint
         run: actionlint
 
+      - name: Release, libASPL and fuzz report scripts
+        run: .github/scripts/test-workflow-scripts.sh
+
       - name: Rules for the jobs to run
         run: .github/scripts/test-ci-jobs.sh
 
@@ -513,7 +516,7 @@ jobs:
       - name: Build libASPL
         if: steps.aspl-cache.outputs.cache-hit != 'true'
         run: |
-          git clone --depth 1 --branch "$ASPL_VERSION" https://github.com/gavv/libASPL.git aspl-src
+          .github/scripts/clone-libaspl.sh "$ASPL_VERSION" aspl-src
           cmake -S aspl-src -B aspl-build -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
             -DCMAKE_INSTALL_PREFIX="$PWD/aspl-prefix"

@@ -44,21 +44,25 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      # The tag is the public version; VERSION.txt is what the driver and
-      # aes67ctl report. A mismatch means one of them is lying to testers.
-      - name: Check the tag matches VERSION.txt
+      # Before anything is built: the tag matches VERSION.txt, has a build number
+      # of its own, and has no release yet
+      - name: Check the tag
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: .github/scripts/check-release-tag.sh "$TAG"
+
+      # The same universal libASPL as CI, built for the driver's minimum OS. Not
+      # from the cache, which other workflows fill, and before the certificates
+      # are there for its build to use.
+      - name: Build libASPL
         run: |
-          set -euo pipefail
-          short="$(sed -E 's/-build\..*$//' VERSION.txt | tr -d '[:space:]')"
-          build="$(cat VERSION.txt | tr -d '[:space:]')"
-          # The project tags prereleases like v0.1.0-alpha.1, so a suffix after
-          # the VERSION.txt version is allowed; a different version is not.
-          case "$TAG" in
-            "v$short"|"v$short"-*) echo "releasing $TAG (VERSION.txt: $build)" ;;
-            *) echo "tag $TAG does not match VERSION.txt ($build)" >&2; exit 1 ;;
-          esac
+          .github/scripts/clone-libaspl.sh "$ASPL_VERSION" aspl-src
+          cmake -S aspl-src -B aspl-build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
+            -DCMAKE_INSTALL_PREFIX="$PWD/aspl-prefix"
+          cmake --build aspl-build -j "$(sysctl -n hw.ncpu)"
+          cmake --install aspl-build
 
       - name: Import signing certificates
         env:
@@ -93,24 +97,6 @@ jobs:
         run: >
           xcrun notarytool store-credentials "$NOTARY_PROFILE"
           --apple-id "$APPLE_ID" --team-id "$TEAM_ID" --password "$PASSWORD"
-
-      # Same pinned universal libASPL as CI, built for the driver's minimum OS
-      - name: Cache libASPL
-        id: aspl-cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: aspl-prefix
-          key: libaspl-${{ env.ASPL_VERSION }}-universal-13.0-macos-15
-
-      - name: Build libASPL
-        if: steps.aspl-cache.outputs.cache-hit != 'true'
-        run: |
-          git clone --depth 1 --branch "$ASPL_VERSION" https://github.com/gavv/libASPL.git aspl-src
-          cmake -S aspl-src -B aspl-build -DCMAKE_BUILD_TYPE=Release \
-            -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=13.0 \
-            -DCMAKE_INSTALL_PREFIX="$PWD/aspl-prefix"
-          cmake --build aspl-build -j "$(sysctl -n hw.ncpu)"
-          cmake --install aspl-build
 
       - name: Configure
         run: >

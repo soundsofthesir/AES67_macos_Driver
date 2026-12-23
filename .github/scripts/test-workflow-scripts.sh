@@ -1,0 +1,142 @@
+#!/usr/bin/env bash
+#
+# test-workflow-scripts.sh
+# Tests clone-libaspl.sh, check-release-tag.sh and report-fuzz-failure.sh with
+# temporary repositories and a stand-in for gh. Nothing reaches the network.
+
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+
+scripts="$PWD/.github/scripts"
+work="$(mktemp -d)"
+trap 'rm -rf "$work"' EXIT
+failures=0
+
+# Only the settings below, not those of the person who runs this
+export GIT_CONFIG_GLOBAL="$work/gitconfig" GIT_CONFIG_NOSYSTEM=1
+git config --global user.name Test
+git config --global user.email test@example.com
+git config --global init.defaultBranch main
+
+# expect <what> <exit code> <text in the output> <command>...
+expect() {
+    local what="$1" expected="$2" text="$3" status=0 output
+    shift 3
+    output="$("$@" 2>&1)" || status=$?
+    if [ "$status" -eq "$expected" ] && grep -qF -- "$text" <<< "$output"; then
+        echo "ok: $what"
+    else
+        printf 'FAIL: %s\n  expected exit code %s and "%s"\n  got exit code %s and:\n%s\n' \
+            "$what" "$expected" "$text" "$status" "$output"
+        failures=$((failures + 1))
+    fi
+}
+
+# --- clone-libaspl.sh, with a local repository in place of libASPL's
+
+git init -q "$work/libaspl"
+git -C "$work/libaspl" commit -q --allow-empty -m "The release"
+git -C "$work/libaspl" tag v3.1.2
+git config --global "url.file://$work/libaspl.insteadOf" https://github.com/gavv/libASPL.git
+chosen="$(git -C "$work/libaspl" rev-parse HEAD)"
+sed "s/^COMMIT=[0-9a-f]*/COMMIT=$chosen/" "$scripts/clone-libaspl.sh" > "$work/clone-libaspl.sh"
+
+expect "libASPL at the chosen commit" 0 "" bash "$work/clone-libaspl.sh" v3.1.2 "$work/clone1"
+expect "its files are there" 0 "$chosen" git -C "$work/clone1" rev-parse HEAD
+git -C "$work/libaspl" commit -q --allow-empty -m "Something else"
+git -C "$work/libaspl" tag -f v3.1.2 >/dev/null
+expect "a tag that was moved" 1 "expected $chosen" bash "$work/clone-libaspl.sh" v3.1.2 "$work/clone2"
+expect "its files are gone" 1 "" test -e "$work/clone2"
+
+expect "no workflow clones libASPL without the check" 1 "" grep -rn "gavv/libASPL" .github/workflows
+expect "the release takes no libASPL from a cache" 1 "" grep -n "actions/cache" .github/workflows/release.yml
+# The first line of release.yml with each text
+line_of() { grep -nF -m 1 -- "$1" .github/workflows/release.yml | cut -d: -f1; }
+expect "the release builds libASPL before it has the certificates" 0 "" \
+    test "$(line_of 'cmake --install aspl-build')" -lt "$(line_of 'secrets.DEVELOPER_ID')"
+
+# --- A gh that reads files instead of asking GitHub
+
+mkdir "$work/bin"
+cat > "$work/bin/gh" <<'GH'
+#!/usr/bin/env bash
+set -euo pipefail
+command="$1 $2"
+[ ! -e "$FAKE_GH/broken" ] || { echo "HTTP 502" >&2; exit 1; }
+filter="" title="" body=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --jq) filter="$2"; shift ;;
+        --title) title="$2"; shift ;;
+        --body-file) body="$2"; shift ;;
+        repos/o/r/releases*) command=releases ;;
+    esac
+    shift
+done
+case "$command" in
+    releases) jq -r "$filter" "$FAKE_GH/releases" ;;
+    "issue list") jq -r "$filter" "$FAKE_GH/issues" ;;
+    "issue create") echo "created: $title"; cat "$body" ;;
+    *) echo "unexpected: gh $command" >&2; exit 1 ;;
+esac
+GH
+chmod +x "$work/bin/gh"
+export PATH="$work/bin:$PATH" FAKE_GH="$work" GITHUB_REPOSITORY=o/r
+
+# --- check-release-tag.sh
+
+git init -q "$work/project"
+cd "$work/project"
+git commit -q --allow-empty -m "Before VERSION.txt"
+git tag v0.0.1
+# release <VERSION.txt> <tag>: commits a version and tags it
+release() {
+    echo "$1" > VERSION.txt
+    git add VERSION.txt
+    git commit -q --allow-empty -m "$2"
+    git tag "$2"
+}
+release 0.1.0-build.23 v0.1.0-alpha.5
+release 0.1.0-build.24 v0.1.0-alpha.6
+git tag nightly
+echo '[{"tag_name": "v0.1.0-alpha.5", "html_url": "https://example.com/alpha.5"},
+       {"tag_name": "v0.1.0-alpha.60", "html_url": "https://example.com/alpha.60"}]' > "$work/releases"
+
+check="$scripts/check-release-tag.sh"
+expect "a new tag with its own build number" 0 "releasing v0.1.0-alpha.6" "$check" v0.1.0-alpha.6
+expect "a tag that doesn't exist" 1 "there is no tag" "$check" v0.1.0-alpha.7
+git tag v0.2.0
+expect "a tag for another version" 1 "does not match VERSION.txt" "$check" v0.2.0
+git tag -d v0.2.0 >/dev/null
+touch "$work/broken"
+expect "releases that can't be read" 1 "HTTP 502" "$check" v0.1.0-alpha.6
+rm "$work/broken"
+echo '[{"tag_name": "v0.1.0-alpha.6", "html_url": "https://example.com/alpha.6"}]' > "$work/releases"
+expect "a tag that has a release" 1 "https://example.com/alpha.6" "$check" v0.1.0-alpha.6
+echo '[]' > "$work/releases"
+expect "a repository without releases" 0 "releasing v0.1.0-alpha.6" "$check" v0.1.0-alpha.6
+git commit -q --allow-empty -m "More work"
+git tag v0.1.0-alpha.7
+expect "the build number of another tag" 1 "v0.1.0-alpha.6 also has 0.1.0-build.24" "$check" v0.1.0-alpha.7
+
+# --- report-fuzz-failure.sh
+
+export GITHUB_SHA=abc GITHUB_SERVER_URL=https://example.com GITHUB_RUN_ID=1
+report="$scripts/report-fuzz-failure.sh"
+crash="Nightly fuzzing found a crash"
+no_crash="Nightly fuzzing failed without a crash"
+mkdir "$work/crashes" "$work/no-crashes"
+touch "$work/crashes/FuzzJson-crash-1"
+
+echo '[]' > "$work/issues"
+expect "a crash" 0 "created: $crash" "$report" "$work/crashes"
+expect "the issue names the crash file" 0 "FuzzJson-crash-1" "$report" "$work/crashes"
+expect "a failed build" 0 "created: $no_crash" "$report" "$work/no-crashes"
+expect "a failure before the fuzzers" 0 "created: $no_crash" "$report" "$work/missing"
+echo "[{\"title\": \"$no_crash\"}]" > "$work/issues"
+expect "a crash while a failed build is open" 0 "created: $crash" "$report" "$work/crashes"
+expect "a second failed build" 0 "already open" "$report" "$work/no-crashes"
+echo "[{\"title\": \"$crash\"}]" > "$work/issues"
+expect "a second crash" 0 "already open" "$report" "$work/crashes"
+
+[ "$failures" -eq 0 ] || { echo "$failures failed"; exit 1; }
