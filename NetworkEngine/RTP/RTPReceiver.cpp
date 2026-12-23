@@ -291,9 +291,17 @@ std::string RTPReceiver::lastMalformedText() const {
                           last.payloadType, sdp_.payloadType);
             break;
         case MalformedReason::Size: {
+            // Too big for any stream, even with a frame count this one takes
+            if (last.payloadSize > kMaxReceivePayloadBytes) {
+                std::snprintf(text, sizeof(text), "%u bytes of audio, and the driver receives at most %zu",
+                              last.payloadSize, kMaxReceivePayloadBytes);
+                break;
+            }
             const auto [fewest, most] = packetFrameRange(sdp_);
+            const auto named = namedPacketFrames(sdp_);
+            const std::string orNamed = named && *named > most ? " or " + std::to_string(*named) : "";
             std::snprintf(text, sizeof(text), "%u bytes of audio, expected %zu to %zu%s frames of %u channels",
-                          last.payloadSize, fewest, most, mayHoldCdPackets(sdp_) ? " or 48" : "", sdp_.numChannels);
+                          last.payloadSize, fewest, most, orNamed.c_str(), sdp_.numChannels);
             break;
         }
         case MalformedReason::TimestampStep:

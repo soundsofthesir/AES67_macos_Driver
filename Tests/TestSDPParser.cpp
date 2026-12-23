@@ -465,7 +465,8 @@ void testPacketTimingValidation() {
 }
 
 // AES67's "1 millisecond" packet at 44.1 kHz holds 48 frames, and its a=ptime
-// is 1.09 (#509). Senders that write 1 may mean 44, 45 or 48 frames.
+// is 1.09 (#509). Senders that write 1 may mean 44, 45 or 48 frames. The other
+// packet times have the frame counts of 48 kHz too (#522).
 void testPacketsAt44100() {
     std::cout << "Test: packets at 44.1 kHz... ";
 
@@ -483,7 +484,23 @@ void testPacketsAt44100() {
     assert((accepted(1.0, 44100) == Counts{44, 45, 48}));
     assert((accepted(1.088, 44100) == Counts{48}));
     assert((accepted(1.09, 44100) == Counts{48, 49}));
-    assert((accepted(0.25, 44100) == Counts{11}));
+    assert((accepted(0.125, 44100) == Counts{5, 6}));
+    assert((accepted(0.25, 44100) == Counts{11, 12}));
+    for (const double third : {0.33, 0.333, 0.3333, 1.0 / 3.0}) {
+        assert((accepted(third, 44100) == Counts{14, 15, 16}));
+    }
+    assert((accepted(4.0, 44100) == Counts{176, 177, 192}));
+    // Not the name of a packet time: only the calculated counts
+    assert((accepted(0.75, 44100) == Counts{33, 34}));
+    assert((accepted(2.0, 44100) == Counts{88, 89}));
+    assert((accepted(0.272, 44100) == Counts{12}));
+    assert((accepted(4.35, 44100) == Counts{191, 192}));
+    // Nothing changes at other rates
+    assert((accepted(0.25, 48000) == Counts{12}));
+    assert((accepted(0.333, 48000) == Counts{16}));
+    assert((accepted(4.0, 48000) == Counts{192}));
+    assert((accepted(0.5, 88200) == Counts{44, 45}));
+    assert((accepted(4.0, 88200) == Counts{352, 353}));
     assert((accepted(1.0, 48000) == Counts{48}));
     assert((accepted(1.0, 88200) == Counts{88, 89}));
 

@@ -355,7 +355,7 @@ struct AddStreamView: View {
 
     private var packetError: String? {
         packetSizeProblem(channels: UInt16(numChannels), sampleRate: UInt32(sampleRate), encoding: encoding,
-                          direction: .send)
+                          packetTimeMs: standardPacketTimeMs(sampleRate: UInt32(sampleRate)), direction: .send)
     }
 
     private var validationFailureReason: String? {
@@ -404,6 +404,7 @@ struct AddStreamView: View {
             encoding: encoding,
             sampleRate: UInt32(sampleRate),
             numChannels: UInt16(numChannels),
+            packetTimeMs: standardPacketTimeMs(sampleRate: UInt32(sampleRate)),
             ptpDomain: ptpDomain
         )
 

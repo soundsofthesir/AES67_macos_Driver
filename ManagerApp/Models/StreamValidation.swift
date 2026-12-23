@@ -133,6 +133,13 @@ enum StreamDirection: String {
     case receive
 }
 
+/// The packet time, in ms, of a new send stream, as the driver's own default
+/// (standardPacketTimeMs in Driver/SDPParser.h). AES67's packet at 44.1 kHz is
+/// 48 frames, which is 1.09: 1 would mean 44 (#522).
+func standardPacketTimeMs(sampleRate: UInt32) -> Double {
+    sampleRate == 44100 ? 1.09 : 1.0
+}
+
 /// Frames in one packet: sample rate x packet time, rounded, as the driver
 /// counts them (framesPerPacket in Driver/SDPParser.h).
 func framesPerPacket(sampleRate: UInt32, packetTimeMs: Double) -> Int {
