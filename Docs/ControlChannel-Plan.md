@@ -17,7 +17,7 @@ Restarts are worth avoiding. They stop all audio on the Mac. On macOS 26.0.1, ab
 1. **Use custom Core Audio properties on the AES67 device.** The driver already has one, the version (`aesv`), and `aes67ctl version` reads it. [Step 0](#step-0-probe) showed on macOS 15.8.3 that a client can also write one. This needs no helper process, no entitlement and no signing team.
 2. **Send JSON text in them**, with stream entries in the form `streams.json` has.
 3. **Start with status, which only reads.** Then add a reload of `streams.json` without a restart. Then add changes made directly by an app.
-4. **Let only administrators change streams.** An app proves it by sending a key from a file that only administrators can read. This worked in step 0, but with System Integrity Protection (SIP) off, so a real Mac still has to confirm it. The owner decides this in [question 1](#questions-for-the-owner).
+4. **Let only administrators change streams.** An app proves it by sending a key from a file that only administrators can read. This worked in step 0, but with System Integrity Protection (SIP) off, so a real Mac still has to confirm it. The owner [decided](#decisions) that administrators need no password.
 
 ## What happens today
 
@@ -153,7 +153,7 @@ A send stream can put the Mac's sound on the network. macOS asks the user before
 **The check.** At each load the driver writes a new random key to `/Library/Application Support/AES67Driver/control/key`. The driver compares the key in each request with its own. The installer makes the `control` directory, owned by `_coreaudiod`:
 
 - In step 6 only root can read the key (directory mode 0700, file mode 0600). That is enough for `sudo aes67ctl`.
-- In step 8a, if the owner chooses administrators without a password, the directory gets group `admin` and mode 0750. The key file gets the directory's group ([`open`](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/open.2.html)) and mode 0640. Administrators and root can then read it, and other users can't.
+- In step 8a administrators can read it too, as [decided](#decisions). The directory gets group `admin` and mode 0750. The key file gets the directory's group ([`open`](https://developer.apple.com/library/archive/documentation/System/Conceptual/ManPages_iPhoneOS/man2/open.2.html)) and mode 0640. Guests and standard users still can't read it.
 
 What this does and doesn't give:
 
@@ -163,7 +163,7 @@ What this does and doesn't give:
 - Other driver plug-ins run as `_coreaudiod` too, so they can read the key, with either mode. They can already write `streams.json` today.
 - Listeners are told only [which property changed](https://developer.apple.com/documentation/coreaudio/audioobjectpropertylistenerproc), not its value, and the driver never returns a request. Step 0 showed on macOS 15.8.3 that another client can't see a written value, by reading or through a listener.
 
-**Asking for a password each time** uses the same key, readable by root only. The app runs `aes67ctl` as an administrator. That writes the file, reads the key and sends `reload`. [Authorization Services](https://developer.apple.com/documentation/security/authorization-services) could check a password inside the driver, but that needs a system service that the sandbox may block **[not confirmed]**.
+**Asking for a password each time** was the safer choice, and the owner [decided](#decisions) against it. It would use the same key, readable by root only: the app would run `aes67ctl` as root, which writes the file, reads the key and sends `reload`. [Authorization Services](https://developer.apple.com/documentation/security/authorization-services) could check a password inside the driver, but that needs a system service that the sandbox may block **[not confirmed]**.
 
 **`reload` needs the key too**, though it only makes the driver read a file that root or the driver wrote. Otherwise any program could load a hand edit before the editor is ready.
 
@@ -175,7 +175,10 @@ What this does and doesn't give:
 - The IO thread keeps reading `RxRouting` and `TxRouting` without locks. A removed stream's buffer is freed only after `unpublish()` has seen the last read end. The control thread does that waiting.
 - Counters are atomics that are read, never reset.
 - The control thread stops first in `~AES67Device`, before PTP and the streams.
-- A send stream with a longer packet than any other changes the device's output latency (`UpdateOutputLatency`). The header puts latency among the changes that need [`RequestDeviceConfigurationChange`](https://developer.apple.com/documentation/coreaudio/audioserverpluginhostinterface/requestdeviceconfigurationchange), and Core Audio may stop and restart IO for it. All apps on the device could then have a short gap. The call must be made without `streamsMutex_`, because Core Audio may call `StopIO` meanwhile. See [question 2](#questions-for-the-owner).
+- A send stream with packets longer than the output latency that the device reports raises that latency (`UpdateOutputLatency`). The header puts latency among the changes that need [`RequestDeviceConfigurationChange`](https://developer.apple.com/documentation/coreaudio/audioserverpluginhostinterface/requestdeviceconfigurationchange), and Core Audio may stop and restart IO for it. All apps on the device could then have a short gap. The call must be made without `streamsMutex_`, because Core Audio may call `StopIO` meanwhile.
+- The owner [allows that gap](#decisions) only for a new send stream with longer packets, with a warning first. The app gives the warning before it sends `add`, and `aes67ctl` before a `reload` that adds such a stream. A `reload` that gives an existing send stream longer packets counts as adding one.
+- To know whether to warn, the app and `aes67ctl` compare the new packet length, in samples, with the output latency that the device reports now. They don't compare it with the streams in the list. Core Audio gives that latency as the output stream's latency ([`kAudioStreamPropertyLatency`](https://developer.apple.com/documentation/coreaudio/kaudiostreampropertylatency)). No `aesi`, `aess` or `aesl` message has it.
+- Removing a stream must not cause a gap. So when the send stream with the longest packets goes, the driver keeps reporting the longer latency until Core Audio restarts or the sample rate changes. The cost: until then, apps are told a delay that is too long by the difference in packet length. No removal calls `UpdateOutputLatency` today. It would lower the latency once one does, so step 6 has to change it.
 
 ### `streams.json` stays the saved state
 
@@ -185,7 +188,7 @@ What this does and doesn't give:
 - A hand edit of `streams.json` takes effect only after `aes67ctl reload`, which step 6 adds, or a restart. The driver doesn't watch the file.
 - `reload` compares the file with the running streams. It stops only streams that are gone or different, then starts the new ones. The others play on. A file that can't be read changes nothing.
 - `latencyMs`, `rtcp`, `clockSource`, `deviceName` and `ptp.json` still need a restart at first. The result of `reload` names the changed settings that wait for one.
-- The app's `config.json` is no longer used once the app can change streams. See [question 3](#questions-for-the-owner).
+- Once the app can change streams, it no longer saves to its `config.json`. It reads the file to offer the streams in it once, one by one, and leaves it where it is ([decision 3](#decisions)). A file from an older app doesn't say whether a stream sends or receives, so the app has to ask.
 
 ### Different versions of app and driver
 
@@ -215,18 +218,18 @@ Each step is one PR unless it says otherwise. CI doesn't install the driver, but
 | 3 | `aes67ctl status` shows driver status, and uses the log with an older driver | 2 | Printed text for the sample files, for no `aesi` and for another major number |
 | 4 | The Manager app shows driver status and its stream list, read only | 2 | `ManagerApp/Tests` decodes the same sample files as step 1 |
 | 5 | #141 part 1 (saved file), then #141 part 3 (start, stop, retry): two PRs | [#464](https://github.com/soundsofthesir/AES67_macos_Driver/pull/464) | Existing tests pass unchanged, and each part gets its own |
-| 6 | The key, readable by root only, and the `control` directory from the installer. `aesq` with `reload`, and `aes67ctl reload`. `aes67ctl` uses it in place of a restart where it can | 0, 2, 5 | Requests with a wrong key or none leave the queue and the results as they were. Installer tests check owner and mode. Change the file under a running device: untouched streams lose no packet, a damaged file changes nothing, a repeated ID runs once, a full queue refuses |
+| 6 | The key, readable by root only, and the `control` directory from the installer. `aesq` with `reload`, and `aes67ctl reload`. `aes67ctl` uses it in place of a restart where it can, and warns before a `reload` that adds a send stream with longer packets | 0, 2, 5 | Requests with a wrong key or none leave the queue and the results as they were. Installer tests check owner and mode. Change the file under a running device: untouched streams lose no packet, a damaged file changes nothing, a repeated ID runs once, a full queue refuses. The reported latency stays when the send stream with the longest packets goes. `aes67ctl` warns when a new or changed send stream has longer packets than the reported latency, and not when they are equal or shorter |
 | 7 | #141 part 2 (channels) | 5 | As step 5 |
-| 8a | `add` and `remove`. The key readable by administrators, if the owner chooses that | 6, 7, question 1 | Old revision, file edited meanwhile, failed save, no free channels, wrong rate. ThreadSanitizer with changes during IO. Installer tests for the new mode |
+| 8a | `add` and `remove`. The key readable by administrators | 6, 7 | Old revision, file edited meanwhile, failed save, no free channels, wrong rate. ThreadSanitizer with changes during IO. Installer tests for the new mode |
 | 8b | `remap` | 8a | Move a stream during IO, to free channels and to taken ones. A failed move leaves it on its old channels |
-| 9 | The Manager app changes streams, and `config.json` goes away | 4, 8b, question 3 | Request text and each kind of result, against sample files |
+| 9 | The Manager app changes streams, warns before a send stream with longer packets, and offers the streams in `config.json` once | 4, 8b | Request text and each kind of result, against sample files. When the warning comes. The offer comes once, adds only what the user picks and leaves the file as it was |
 | 10 | PTP and clock source changes without a restart ([#170](https://github.com/soundsofthesir/AES67_macos_Driver/issues/170)) | 6, [#438](https://github.com/soundsofthesir/AES67_macos_Driver/pull/438) | A PTP master on loopback: turn PTP on, change its domain and turn it off during IO |
 
 Where the steps stand on 23 December 2026:
 
 - **Built:** steps 1, 5 and 7.
 - **Can start now:** step 2. Items 1, 5 and 8 passed, and so did the part of item 7 about calls. The sound part of item 7 is open, but step 2 doesn't depend on it, because its getters return a ready text at once. Steps 3 and 4 need only step 2.
-- **Wait for the key file (item 6) on a real Mac with SIP on:** step 6 for the key that only root can read, and step 8a for the one that administrators can read. Steps 8b, 9 and 10 come after those. Steps 8a and 9 also need answers from the [owner](#questions-for-the-owner).
+- **Wait for the key file (item 6) on a real Mac with SIP on:** step 6 for the key that only root can read, and step 8a for the one that administrators can read. Steps 8b, 9 and 10 come after those. No step waits for a [decision](#decisions) any more. The probe may run on a real Mac, but has not run there yet.
 
 macOS 26 can still change step 2, if reads give old values there (item 8). It can change step 6 too, if writes fail there (items 1, 2 and 4) or other clients see them (item 9).
 
@@ -247,7 +250,7 @@ Per-app routing ([#142](https://github.com/soundsofthesir/AES67_macos_Driver/iss
 
 ### Step 0: probe
 
-A small driver and client next to the other spikes in `Tools/`, to run once on a real Mac. The code is in `Tools/ControlProbe`, and [S5](Spikes/S5-Control-Channel.md) says how to run it and has the [results](Spikes/S5-Control-Channel.md#results). So far it has run only on a GitHub runner with macOS 15.8.3, where all ten items passed. It needs one Core Audio restart to load it and one to remove it. Items 1 (reading), 5, 7 (calls) and 8 must be known before step 2, and the rest before step 6.
+A small driver and client next to the other spikes in `Tools/`, to run once on a real Mac, at a time the owner chooses. The code is in `Tools/ControlProbe`, and [S5](Spikes/S5-Control-Channel.md) says how to run it and has the [results](Spikes/S5-Control-Channel.md#results). So far it has run only on a GitHub runner with macOS 15.8.3, where all ten items passed. It needs one Core Audio restart to load it and one to remove it. Items 1 (reading), 5, 7 (calls) and 8 must be known before step 2, and the rest before step 6.
 
 1. Text of 1 KB, 64 KB and 1 MB, read and written by a client, arrives whole.
 2. A normal user and an administrator can both read and write.
@@ -264,14 +267,11 @@ If item 8 shows old values, the driver has to notify on `aess` once a second too
 
 `.github/workflows/control-probe.yml` runs the probe on a CI runner, and starts only by hand. The run showed that a driver can be installed, loaded and removed on a `macos-15` runner. So the AES67 driver could perhaps be tested there through Core Audio every night. Nobody has tried that yet. [S5](Spikes/S5-Control-Channel.md#on-a-github-runner) says which answers count for a real Mac.
 
-## Questions for the owner
+## Decisions
 
-These are about behaviour and permissions. Steps 2, 3 and 4 need no answers. Step 6 waits for question 4.
+The owner decided these four on 23 December 2026.
 
-1. **Who may add, change and remove streams?**
-   - *Any administrator of the Mac, without a password.* Recommended. It makes the app pleasant to use, and guests and standard users can't send the Mac's sound anywhere. The cost: any program an administrator runs could do it too.
-   - *An administrator who types the password for each change.* Safest, and the same as today. Steps 7, 8a and 8b are then not needed, the key stays readable by root only, and step 9 uses `aes67ctl` and `reload`.
-   - *Anyone who uses the Mac.* Simplest for shared studio Macs, but any program could send the sound out without anyone noticing.
-2. **May adding a stream interrupt the sound for a moment?** This can happen when a new send stream uses longer packets than the ones before. Recommended: yes, and the app says so before it adds that stream. The other choice is to report a slightly wrong delay to apps until the next restart.
-3. **What happens to streams saved in the Manager app today?** They have never reached the driver. Recommended: the app offers once to add them, one by one, and then leaves the old file where it is. It never adds them on its own, because they could start sending.
-4. **May the probe run on your Mac?** It has passed on a GitHub runner with macOS 15. A real Mac is now needed only for the key file (item 6), sound during a slow call (item 7) and the Mach service (item 10), and to test macOS 26. It needs two restarts of Core Audio, a few minutes apart, and stops all sound for a moment each time. Recommended: yes, at a time you choose. A borrowed Mac does as well.
+1. **Any administrator of the Mac may add, change and remove streams, without a password.** Guests and standard users can't. The cost: any program that an administrator runs can do it too. [Who may change streams](#who-may-change-streams) has the check.
+2. **Adding a stream may interrupt the sound for a moment, with a warning first.** This is allowed only when a new send stream has longer packets than the output latency that the device reports now. Without a send stream since Core Audio started, that latency is 0, so the first one always gives the warning. [No work on audio threads](#no-work-on-audio-threads) says why it happens.
+3. **The app offers once to add the streams saved in it, one by one.** They have never reached the driver. The old file stays where it is. The app never adds them on its own, because they could start sending.
+4. **The probe may run on a real Mac, at a time the owner chooses.** It has not run there yet. It is needed for the key file (item 6), sound during a slow call (item 7) and the Mach service (item 10), and to test macOS 26. It restarts Core Audio twice, a few minutes apart, and all sound stops for a moment each time.

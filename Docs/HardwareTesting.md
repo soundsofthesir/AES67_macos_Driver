@@ -12,7 +12,7 @@ Use a test network or a quiet day, not a live show. The tests restart Core Audio
    aes67ctl help | grep "aes67ctl browse"
    ```
 
-   If that prints a line, you have them. If it prints nothing, as with 0.1.0-alpha.5, you can still do every test. The parts marked **Newer version:** say what to do instead. The version number doesn't tell you, because it can be the same for both.
+   If that prints a line, you have them, as with 0.1.0-alpha.6. If it prints nothing, you have an older version, such as 0.1.0-alpha.5. You can still do most of the tests with it. The parts marked **Newer version:** say what to do instead. The version number doesn't tell you, because it can be the same for both.
 2. Download the report script. It is short, so you can read it before you run it. The repository has it in `Tools`.
 
    ```bash

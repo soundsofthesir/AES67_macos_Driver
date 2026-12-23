@@ -76,8 +76,6 @@ The work is in phases that match the issue labels. Multichannel transmit (phase 
 
 Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It's signed and notarized, runs on Apple Silicon and Intel Macs, and needs macOS 13 or later. It installs the driver, `aes67ctl` and the keepalive service, and restarts Core Audio. Then see [Setting up a stream](#setting-up-a-stream). To remove it all, run `sudo aes67driver-uninstall`.
 
-This page describes the current code. 0.1.0-alpha.5 doesn't have `aes67driver-uninstall`, `aes67ctl browse`, `aes67ctl sdp`, `setup` without a stream, its grandmaster options, or `add receive` with `--session` or a stream format yet. Its [release notes](https://github.com/soundsofthesir/AES67_macos_Driver/releases/tag/v0.1.0-alpha.5) say what it has and how to remove it.
-
 ### Updating
 
 A new package replaces the installed driver and keeps your streams and PTP settings. Before you update from 0.1.0-alpha.5 or earlier, read these points:
@@ -399,7 +397,7 @@ ManagerApp/      SwiftUI app (not yet connected); Docs/Translation.md says how t
 
 ## Contributing
 
-Hardware test reports are the most useful thing right now, especially with Dante, RAVENNA or other AES67 gear. [Docs/HardwareTesting.md](Docs/HardwareTesting.md) says what to test and how to report it. Bug reports with steps to reproduce are welcome too. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and send a change.
+Hardware test reports are the most useful thing right now, especially with Dante, RAVENNA or other AES67 gear. [Docs/HardwareTesting.md](Docs/HardwareTesting.md) says what to test and how to report it. Bug reports with steps to reproduce are welcome too. Report a security problem in private, as [SECURITY.md](SECURITY.md) says. [CONTRIBUTING.md](CONTRIBUTING.md) says how to build, test and send a change.
 
 ## License
 

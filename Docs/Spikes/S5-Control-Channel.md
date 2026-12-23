@@ -1,6 +1,6 @@
 # Spike S5: what Core Audio carries between an app and the driver (#27)
 
-**The probe ran once, on a GitHub runner with macOS 15.8.3, and all ten items passed.** It hasn't run on a real Mac or on macOS 26 yet. [Results](#results) says what is still open.
+**The probe ran once, on a GitHub runner with macOS 15.8.3, and all ten items passed.** It hasn't run on a real Mac or on macOS 26 yet. The owner [allowed a run on a real Mac](../ControlChannel-Plan.md#decisions) on 23 December 2026, at a time they choose. [Results](#results) says what is still open.
 
 CI builds the probe, and tests its scripts with stand-ins for the commands that change the system.
 
