@@ -447,6 +447,18 @@ target_compile_features(TestClockRecovery PRIVATE cxx_std_17)
 # When the receive thread took up each packet (#364)
 target_compile_definitions(TestClockRecovery PRIVATE AES67_LOAD_TEST_HOOK)
 
+# Test: the device clock passes between PTP and a received stream (#514)
+add_executable(TestClockHandover
+    TestClockHandover.cpp
+    ../NetworkEngine/Clock/RecoveredClockSource.cpp
+)
+
+target_include_directories(TestClockHandover PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestClockHandover PRIVATE cxx_std_17)
+
 # Test: SAP announcement parsing (RFC 2974)
 add_executable(TestSAPListener
     TestSAPListener.cpp
@@ -790,6 +802,7 @@ target_compile_definitions(TestSAPAnnouncer PRIVATE AES67_SAP_TEST_PORT=19885)
 # Add tests to CTest
 enable_testing()
 add_test(NAME ClockRecovery COMMAND TestClockRecovery)
+add_test(NAME ClockHandover COMMAND TestClockHandover)
 add_test(NAME RxTimestamp COMMAND TestRxTimestamp)
 add_test(NAME ClockFoundations COMMAND TestClockFoundations)
 add_test(NAME CriticalPathRegressions COMMAND TestCriticalPathRegressions)

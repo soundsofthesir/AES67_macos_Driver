@@ -191,6 +191,9 @@ void testTransientsStayInsideTheWindow() {
 // ---------------------------------------------------------------------------
 // RecoveredClockSource: reference selection and publishing
 // ---------------------------------------------------------------------------
+// A clock that takes every rate
+RateWrite takeRate(uint64_t, double, double ratio) { return {true, ratio}; }
+
 struct WriterLog {
     std::vector<double> ratios;
     std::vector<uint64_t> hosts;
@@ -202,9 +205,10 @@ void testReferenceSelection() {
     const HostTimebase timebase{1, 1};  // 1 tick = 1 ns
     WriterLog log;
     ClockServo::Config config;
-    RecoveredClockSource source(config, [&](uint64_t host, double ratio) {
+    RecoveredClockSource source(config, [&](uint64_t host, double from, double ratio) {
         log.hosts.push_back(host);
         log.ratios.push_back(ratio);
+        return takeRate(host, from, ratio);
     }, timebase);
 
     int streamA = 0;
@@ -239,8 +243,10 @@ void testReferenceSelection() {
 // device restarted at `sampleRate`
 std::vector<double> ratiosAtSampleRate(double sampleRate) {
     std::vector<double> ratios;
-    RecoveredClockSource source(ClockServo::Config{}, [&](uint64_t, double ratio) { ratios.push_back(ratio); },
-                                HostTimebase{1, 1});
+    RecoveredClockSource source(ClockServo::Config{}, [&](uint64_t host, double from, double ratio) {
+        ratios.push_back(ratio);
+        return takeRate(host, from, ratio);
+    }, HostTimebase{1, 1});
     source.reset(sampleRate);
     int stream = 0;
     // 8 ms of margin shrinking by 100 us per second: the local clock is 100 ppm fast
@@ -273,9 +279,8 @@ void testReanchorReacquires() {
     std::cout << "A re-anchored reference keeps its rate and re-learns its margin" << std::endl;
 
     const HostTimebase timebase{1, 1};
-    double lastRatio = 1.0;
     ClockServo::Config config;
-    RecoveredClockSource source(config, [&](uint64_t, double ratio) { lastRatio = ratio; }, timebase);
+    RecoveredClockSource source(config, takeRate, timebase);
     int stream = 0;
     // Settle at a slowly shrinking margin (Mac clock 100 ppm fast)
     for (int i = 0; i < 20000; ++i) source.observe(&stream, static_cast<uint64_t>(i) * 1000000, 384.0 - i * 0.0048);
@@ -296,7 +301,7 @@ void testStableOnlyOnceSettled() {
     std::cout << "#153: the recovered clock is stable only once its servo has settled" << std::endl;
 
     int notifications = 0;
-    RecoveredClockSource source(ClockServo::Config{}, [](uint64_t, double) {}, HostTimebase{1, 1},
+    RecoveredClockSource source(ClockServo::Config{}, takeRate, HostTimebase{1, 1},
                                 [&] { ++notifications; });
     CHECK(source.stable() && notifications == 0, "with no reference stream nothing pulls the rate: stable");
 
@@ -345,7 +350,7 @@ void testSenderClockDomain() {
     CHECK(first != domainFor("239.69.1.2:5004", 0x0100000A, 7), "another stream: another domain");
 
     int notifications = 0;
-    RecoveredClockSource source(ClockServo::Config{}, [](uint64_t, double) {}, HostTimebase{1, 1}, {},
+    RecoveredClockSource source(ClockServo::Config{}, takeRate, HostTimebase{1, 1}, {},
                                 [&] { ++notifications; });
     int stream = 0;
     uint64_t ms = 0;
@@ -390,7 +395,7 @@ void testSenderClockDomain() {
 // reports the jump while nothing is the reference
 void testReturnAtAnotherMarginKeepsTheRate() {
     std::cout << "#170: a stream back from a silence at another margin doesn't step the rate" << std::endl;
-    RecoveredClockSource source(ClockServo::Config{}, [](uint64_t, double) {}, HostTimebase{1, 1});
+    RecoveredClockSource source(ClockServo::Config{}, takeRate, HostTimebase{1, 1});
     int stream = 0;
     uint64_t ms = 0;
     double worst = 0.0;
@@ -446,7 +451,10 @@ void testConcurrentObservers() {
 
     std::atomic<uint64_t> writes{0};
     ClockServo::Config config;
-    RecoveredClockSource source(config, [&](uint64_t, double) { writes.fetch_add(1); }, HostTimebase{1, 1});
+    RecoveredClockSource source(config, [&](uint64_t host, double from, double ratio) {
+        writes.fetch_add(1);
+        return takeRate(host, from, ratio);
+    }, HostTimebase{1, 1});
     std::vector<int> streams(4);
     std::vector<std::thread> threads;
     for (int t = 0; t < 4; ++t) {
@@ -554,8 +562,8 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
     RxHarness harness;
     ClockServo::Config fast;
     fast.naturalFrequency = 1.0;
-    RecoveredClockSource recovery(fast, [&](uint64_t, double ratio) {
-        harness.clock.setRate(hostTimeNow(), MediaClock::samplesPerTick(kSampleRate, ratio, HostTimebase::current()));
+    RecoveredClockSource recovery(fast, [&](uint64_t, double from, double to) {
+        return changeRate(harness.clock, hostTimeNow(), kSampleRate, from, to, true);
     });
     RxContext context = harness.context();
     if (recover) context.clockRecovery = &recovery;
@@ -667,8 +675,8 @@ void testChosenStream() {
     // Settle at once, whatever the machine's load does to the margins
     config.settleErrorSeconds = 1.0;
     config.settleSeconds = 0.3;
-    RecoveredClockSource recovery(config, [&](uint64_t, double ratio) {
-        harness.clock.setRate(hostTimeNow(), MediaClock::samplesPerTick(kSampleRate, ratio, HostTimebase::current()));
+    RecoveredClockSource recovery(config, [&](uint64_t, double from, double to) {
+        return changeRate(harness.clock, hostTimeNow(), kSampleRate, from, to, true);
     });
     const char* const chosenGroup = "239.69.96.32";
     const char* const otherGroup = "239.69.96.33";
