@@ -1728,7 +1728,10 @@ void StreamManager::loadEntry(SavedStreamEntry entry, LoadCounts& counts) {
     // Whatever isn't loaded is written back on the next save, so the file
     // keeps it: only a second copy of a stream already running is dropped
     if (!entry.config) {
-        AES67_LOG("StreamManager: Keeping an unreadable stream entry as it is");
+        // The line before this one names the field
+        const std::string name = forLog(rawText(entry.raw, "sdp", "sessionName"), kMaxLoggedName);
+        AES67_LOGF("StreamManager: Keeping the unreadable stream entry %s as it is",
+                   name.empty() ? "without a name" : ("'" + name + "'").c_str());
         keptEntries_.push_back({std::move(entry)});
         counts.failed++;
         return;

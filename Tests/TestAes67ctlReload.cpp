@@ -206,12 +206,12 @@ void testTextAndExitCode() {
     check(driver, false,
           "reload   0 streams started, 1 stopped, 3 unchanged\n"
           "reload   1 entry in streams.json can't be read, so its stream doesn't run. A field is missing, has the "
-          "wrong type or doesn't fit. The driver's log names the stream\n", "");
+          "wrong type or doesn't fit. The driver's log names the field, and the stream if its entry has a name\n", "");
     driver.result = applied(0, 0, 0, 5, 2);
     check(driver, false,
           "reload   0 streams started, 0 stopped, 0 unchanged\n"
           "reload   2 entries in streams.json can't be read, so their streams don't run. A field is missing, has the "
-          "wrong type or doesn't fit. The driver's log names the streams\n"
+          "wrong type or doesn't fit. The driver's log names the field, and the stream if its entry has a name\n"
           "reload   3 streams not loaded. aes67ctl status shows which\n", "");
     driver.result = Control::CommandResult::refused("streams.json isn't valid JSON");
     check(driver, false, "", "not reloaded: streams.json isn't valid JSON\n");
