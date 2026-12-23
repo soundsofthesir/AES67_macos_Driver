@@ -1,0 +1,164 @@
+/// @file SetupPlan.h
+/// @brief What `aes67ctl setup` does with its options and says of PTP, and what
+/// `remove` says of the default output, as pure functions (#590, #591).
+
+#pragma once
+
+#include "Args.h"
+#include "Checks.h"
+#include "../../NetworkEngine/StreamSetup.h"
+#include <string>
+#include <vector>
+
+namespace AES67 {
+namespace Ctl {
+
+/// Which of setup's options --no-ptp makes useless, or "".
+inline std::string ignoredPtpOptions(const Args& args) {
+    if (!args.has("--no-ptp")) return "";
+    const bool domain = !args.all("--ptp-domain").empty();
+    const bool hybrid = args.has("--ptp-hybrid");
+    if (domain && hybrid) return "--ptp-domain and --ptp-hybrid are ignored with --no-ptp";
+    if (domain) return "--ptp-domain is ignored with --no-ptp";
+    return hybrid ? "--ptp-hybrid is ignored with --no-ptp" : "";
+}
+
+/// What is wrong with setup's options, or "". Without --send and --receive it
+/// sets up only PTP, so options for a stream would do nothing. A group that is
+/// given but empty, as from a script's unset variable, is still an error.
+inline std::string setupProblem(const Args& args) {
+    for (const char* option : {"--ptp-grandmaster", "--no-ptp-grandmaster"}) {
+        if (args.has(option) && args.has("--no-ptp")) return std::string(option) + " can't be used with --no-ptp";
+    }
+    if (args.has("--ptp-grandmaster") && args.has("--no-ptp-grandmaster")) {
+        return "give --ptp-grandmaster or --no-ptp-grandmaster, not both";
+    }
+    // Other wrong values get the usual message for a number
+    const std::string channels = args.value("--receive-channels");
+    if (!channels.empty() && channels.size() <= 6 && channels.find_first_not_of("0123456789") == std::string::npos &&
+        std::stoul(channels) > Setup::kMaxStreamChannels) {
+        const std::string most = std::to_string(Setup::kMaxStreamChannels);
+        return "--receive-channels must be 1 to " + most + ", the most in one AES67 stream. For more channels, add " +
+               "each of the sender's streams with: sudo aes67ctl add receive GROUP --interface IF --channels " + most;
+    }
+    if (!args.value("--send").empty() || !args.value("--receive").empty()) return "";
+    if (!args.all("--send").empty() || !args.all("--receive").empty()) return "give --send, --receive or both";
+    for (const char* option : {"--send-channels", "--receive-channels", "--port", "--ttl"}) {
+        if (!args.all(option).empty()) return std::string(option) + " needs --send or --receive";
+    }
+    return ignoredPtpOptions(args);
+}
+
+/// The setup command `args` gave, without its receive stream: what to run to
+/// keep the saved one. "" if nothing is left for it to do.
+inline std::string commandWithoutReceive(const Args& args) {
+    const bool sends = !args.value("--send").empty();
+    const bool ptpOn = !args.has("--no-ptp");
+    if (!sends && !ptpOn) return "";
+    std::string command = "sudo aes67ctl setup";
+    const auto addValue = [&](const char* option) {
+        if (const std::string value = args.value(option); !value.empty()) command += std::string(" ") + option + " " + value;
+    };
+    const auto addFlag = [&](const char* option) {
+        if (args.has(option)) command += std::string(" ") + option;
+    };
+    addValue("--interface");
+    if (sends) {
+        for (const char* option : {"--send", "--send-channels", "--port", "--ttl"}) addValue(option);
+        addFlag("--no-default-output");
+    }
+    if (ptpOn) {
+        addValue("--ptp-domain");
+        addFlag("--ptp-hybrid");
+        addFlag("--ptp-grandmaster");
+        addFlag("--no-ptp-grandmaster");
+    }
+    addFlag("--no-ptp");
+    addFlag("--no-restart");
+    return command;
+}
+
+/// What setup does with the Mac's default output.
+enum class OutputStep {
+    Leave,
+    Set,
+    ChooseAfterRestart,  ///< --no-restart: the user has to choose it later
+};
+
+/// Only a send stream carries the Mac's sound. Without one, the default
+/// output stays as it is, or the Mac would go silent.
+inline OutputStep outputStep(const Args& args) {
+    if (args.value("--send").empty() || args.has("--no-default-output")) return OutputStep::Leave;
+    return args.has("--no-restart") ? OutputStep::ChooseAfterRestart : OutputStep::Set;
+}
+
+/// What setup says of "grandmaster" in the ptp.json it wrote, or "" if it is off.
+inline std::string grandmasterText(const Ptp::Settings& written, const Args& args,
+                                   const ClockSourceSetting& clockSource) {
+    if (!written.grandmaster) return "";
+    const std::string isOn =
+        std::string("\"grandmaster\" is ") + (args.has("--ptp-grandmaster") ? "on" : "still on") + " in ptp.json";
+    if (const std::string off = ptpOffText(clockSource); !off.empty()) return isOn + ", but PTP is " + off;
+    return isOn + ": this Mac becomes the PTP grandmaster if domain " + std::to_string(written.domain) +
+           " has none. This isn't tested on a real network. To turn it off: sudo aes67ctl setup --interface " +
+           written.networkInterface + " --no-ptp-grandmaster";
+}
+
+/// What to do when setup's wait ended without a PTP lock, a line each. None if
+/// the rows of status say all that is known. `settings` is what setup wrote to
+/// `ptpFile`. It doesn't repeat those rows, and says only what the log shows.
+inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Settings& settings,
+                                             const std::string& ptpFile) {
+    const auto startsWith = [&log](const char* text) { return log.lock.rfind(text, 0) == 0; };
+    if (!log.readable || startsWith("locked") || startsWith("not locked (interface not usable)")) return {};
+    // Then the driver may never have listened, so the log says nothing about a master
+    if (!log.cannotStart.empty()) return {"the start of PTP " + log.cannotStart};
+    // The driver measures the path delay only to a master it hears
+    if (!log.pathDelay.empty() || startsWith("not locked (acquiring)")) {
+        return {"the driver has heard a PTP master but isn't locked to it. Run aes67ctl status again in a minute"};
+    }
+    const std::string setup = "sudo aes67ctl setup --interface " + settings.networkInterface;
+    std::vector<std::string> advice;
+    if (!log.ignored.empty()) {
+        advice.push_back("to follow the ignored grandmaster, add its clock identity to \"expectedGrandmasters\" in " +
+                         ptpFile + ", then run: sudo aes67ctl restart");
+    }
+    static const std::string kOther = "Announces on domain ";
+    if (const size_t at = log.otherDomain.find(kOther); at != std::string::npos) {
+        const size_t from = at + kOther.size();
+        const std::string domain =
+            log.otherDomain.substr(from, log.otherDomain.find_first_not_of("0123456789", from) - from);
+        if (domain.empty() || domain.size() > 3 || std::stoul(domain) > 127) {
+            advice.push_back("the driver can only use the domains 0 to 127. Set the master to one of them");
+        } else {
+            advice.push_back("to use the master on domain " + domain + ": " + setup + " --ptp-domain " + domain +
+                             (settings.unicastDelayRequests ? " --ptp-hybrid" : ""));
+        }
+    }
+    if (!advice.empty()) return advice;
+    // It then sends no Delay_Req, so the log has no path delay lines
+    if (settings.peerDelay) {
+        return {"with \"peerDelay\" on, the driver's log doesn't show whether it hears a PTP master before it locks. "
+                "Run aes67ctl status again in a minute"};
+    }
+    // A master whose Syncs don't arrive leaves no line either
+    const std::string none = "the driver's log names no PTP master. There may be none on domain " +
+                             std::to_string(settings.domain) + ", or its packets may not all reach this Mac. ";
+    if (settings.grandmaster) {
+        return {none + "This Mac becomes the grandmaster after at least 20 s without one. Run aes67ctl status again in a "
+                       "minute. If there is still no lock, check the network for a master"};
+    }
+    return {none + "Streams run without PTP, but most AES67 devices need it to play them. If none of your devices can be "
+                   "the master, this Mac can, which isn't tested on a real network: " + setup + " --ptp-grandmaster"};
+}
+
+/// What `remove` says if the Mac still plays to the device and none of the
+/// streams `left` sends it, or "". Until Core Audio restarts, the driver still sends.
+inline std::string silentOutputText(const std::vector<SavedStreamEntry>& left, bool isDefaultOutput, bool isRestarted) {
+    if (!isDefaultOutput || Setup::hasEnabledSend(left)) return "";
+    return std::string("AES67 Device is still the default output, and ") + (isRestarted ? "" : "after the restart ") +
+           "no send stream carries it. To hear the Mac again, choose another output in System Settings > Sound";
+}
+
+}  // namespace Ctl
+}  // namespace AES67

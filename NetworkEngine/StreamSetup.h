@@ -71,6 +71,11 @@ std::optional<std::vector<SavedStreamEntry>> addStream(const std::vector<SavedSt
                                                        const PersistedStreamConfig& stream,
                                                        std::string* error);
 
+/// The receive stream in `existing` that addStream() would replace with
+/// `stream` although its format or channel count differs, with both formats
+/// (#590). Empty if there is none.
+std::string replacedReceiveFormat(const std::vector<SavedStreamEntry>& existing, const PersistedStreamConfig& stream);
+
 /// The send streams `request` is written as (#171): `request` itself when it
 /// has at most kMaxStreamChannels channels, otherwise parts of that many (the
 /// last may have fewer). For a stream named "Desk" the parts are "Desk 1-8",
@@ -152,6 +157,19 @@ std::string toFileText(const std::vector<SavedStreamEntry>& entries, const std::
 /// and leave PTP off.
 std::optional<std::string> ptpFileText(const std::optional<std::string>& existing, const std::string& networkInterface,
                                        uint8_t domain, bool hybrid, std::string* error);
+
+/// ptp.json text that turns PTP on for `networkInterface`, with "grandmaster"
+/// as `isOn` and every other field as `existing` has it, also those this
+/// version doesn't know (#591). "domain" and "hybrid" change only if `domain`
+/// has a value and `hybrid` is true. nullopt with `error` set as for ptpFileText().
+std::optional<std::string> ptpFileTextGrandmaster(const std::optional<std::string>& existing,
+                                                  const std::string& networkInterface, std::optional<uint8_t> domain,
+                                                  bool hybrid, bool isOn, std::string* error);
+
+/// `existing`, the text of a ptp.json, with "enabled" false and every other
+/// field as it is, also those this version doesn't know (#590). nullopt with
+/// `error` set if it isn't a JSON object.
+std::optional<std::string> ptpFileTextOff(const std::string& existing, std::string* error);
 
 /// A dotted-quad IPv4 multicast address (224.0.0.0/4), nothing looser.
 bool isMulticastIPv4(const std::string& text);

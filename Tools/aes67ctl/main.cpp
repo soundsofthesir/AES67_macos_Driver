@@ -23,6 +23,7 @@
 #include "KeepAlive.h"
 #include "PacketProbe.h"
 #include "PlayCheck.h"
+#include "SetupPlan.h"
 #include "System.h"
 #include "Version.h"
 #include "../../NetworkEngine/ConfigLock.h"
@@ -62,6 +63,7 @@ const char* kUsageText = R"(usage:
   aes67ctl setup   --interface IF [--send G] [--receive G]
                    [--send-channels N] [--receive-channels N] [--port P] [--ttl T]
                    [--ptp-domain D] [--ptp-hybrid] [--no-ptp]
+                   [--ptp-grandmaster | --no-ptp-grandmaster]
                    [--no-default-output] [--no-restart]
   aes67ctl add     send|receive G --interface IF [--channels N] [--first-channel N]
                    [--port P] [--ttl T] [--name NAME] [--no-restart]
@@ -97,6 +99,16 @@ send G with the same --name. add with another --name, or aimed at a later
 part's group, changes only the entry on that group. setup refuses, and
 writes nothing, if a later group is already in use on the port, including
 by an entry it can't read. remove on any part's group removes every part.
+
+setup without --send and --receive turns PTP on, or off with --no-ptp, and
+leaves the streams alone. Turning PTP on sets domain 0 and no hybrid mode,
+unless --ptp-domain and --ptp-hybrid are given again or an option for the
+grandmaster is used. Only --send makes the device the default output.
+
+--ptp-grandmaster lets this Mac be the PTP grandmaster when its domain has
+none. This isn't tested on a real network. It stays on in later runs of
+setup until --no-ptp-grandmaster. Both turn PTP on, and keep the domain and
+the other PTP settings that ptp.json has, unless you give new ones.
 
 browse lists the streams other devices announce (SAP) on the interface,
 those RAVENNA devices list over mDNS, and those NMOS registries and devices
@@ -378,17 +390,30 @@ int status() {
     return failing || !driver.loaded.value_or(true) ? kFailed : kOk;
 }
 
-/// After a restart: wait for PTP to lock (if the driver runs it), then report.
-int statusAfterRestart(bool ptpOn) {
-    if (ptpOn) {
+/// After a restart: wait for PTP to lock, then report. `ptp` is the ptp.json
+/// setup wrote, or empty if the driver doesn't run PTP with it.
+int statusAfterRestart(const std::optional<Ptp::Settings>& ptp) {
+    bool isLocked = false;
+    if (ptp) {
         std::cout << "waiting for PTP lock" << std::endl;
         const auto deadline = std::chrono::steady_clock::now() + kLockTimeout;
         const std::string started = coreAudioStartTime();
-        while (std::chrono::steady_clock::now() < deadline && lastPtpLog(started).lock.rfind("locked", 0) != 0) {
+        while (std::chrono::steady_clock::now() < deadline) {
+            isLocked = lastPtpLog(started).lock.rfind("locked", 0) == 0;
+            if (isLocked) break;
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }
     }
-    return status();
+    const int code = status();
+    if (ptp && !isLocked) {
+        // Without coreaudiod there is no log to judge by
+        const std::string started = coreAudioStartTime();
+        if (started.empty()) return code;
+        for (const auto& line : noLockAdvice(lastPtpLog(started), *ptp, ptpPath())) {
+            std::cout << "next     " << line << std::endl;
+        }
+    }
+    return code;
 }
 
 // ---------------------------------------------------------------------------
@@ -569,15 +594,81 @@ bool addSendTo(std::vector<SavedStreamEntry>& entries, const Setup::StreamReques
     return true;
 }
 
+/// Whether `after`, made by adding a stream to `before`, is there and stops no saved stream
+bool canAdd(const std::vector<SavedStreamEntry>& before, const std::optional<std::vector<SavedStreamEntry>>& after) {
+    return after && Setup::silencedByRate(before, *after).empty();
+}
+
+/// False, with a message, if setup would replace a saved receive stream that
+/// has another format or channel count (#590). The message names only
+/// commands that would work, each at the end of a line, to be copied.
+bool keepsReceiveFormat(const std::vector<SavedStreamEntry>& saved, const Setup::StreamRequest& receive,
+                        const Setup::StreamRequest& send, const Args& args) {
+    const auto stream = Setup::buildStream(receive, "", nullptr);
+    const std::string replaced = stream ? Setup::replacedReceiveFormat(saved, *stream) : "";
+    if (replaced.empty()) return true;
+    std::cerr << replaced << ". Nothing was changed";
+    const std::string keep = commandWithoutReceive(args);
+    if (keep.empty()) {
+        std::cerr << "\nTo keep the saved stream, nothing has to be run";
+    } else if (send.group.empty() ||
+               canAdd(saved, Setup::addSendStream(saved, send, interfaceInfo(send.networkInterface).ipv4, nullptr))) {
+        std::cerr << "\nTo keep the saved stream, run instead: " << keep;
+    }
+    size_t removed = 0;
+    const auto left = Setup::removeStreams(saved, receive.group, &removed);
+    if (canAdd(left, Setup::addStream(left, *stream, nullptr))) {
+        std::cerr << "\nTo replace it, first run: sudo aes67ctl remove " << receive.group << " --no-restart";
+        if (removed > 1) {
+            std::cerr << "\nThat also removes " << removed - 1 << (removed == 2 ? " other stream" : " other streams")
+                      << ": it takes all on the group, sent or received and on any port, and every part of a split "
+                      << "send stream";
+        }
+    }
+    std::cerr << std::endl;
+    return false;
+}
+
+/// setup --no-ptp without a stream. It needs neither the interface, which may
+/// be gone, nor streams.json. Without a change it doesn't restart Core Audio.
+int turnPtpOff(bool restarts) {
+    auto lock = lockStreams();
+    if (!lock) return kFailed;
+    std::optional<std::string> existing;
+    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, existing)) return kFailed;
+    std::string error;
+    // With a file the driver refuses PTP is off too, but it would start once
+    // the file is put right, so that one is changed
+    if (!existing || (!Ptp::Settings::parse(*existing, &error).enabled && error.empty())) {
+        std::cout << "ptp      already off in the settings, so nothing was changed or restarted. If Core Audio wasn't "
+                  << "restarted since they changed, run: sudo aes67ctl restart" << std::endl;
+        return kOk;
+    }
+    const auto text = Setup::ptpFileTextOff(*existing, &error);
+    if (!text) {
+        std::cerr << ptpPath() << ": " << forLog(error, kMaxErrorText) << "; fix or remove it" << std::endl;
+        return kFailed;
+    }
+    if (!writeFile(ptpPath(), *text, &error)) {
+        std::cerr << error << std::endl;
+        return kFailed;
+    }
+    lock.reset();
+    std::cout << "ptp      off" << std::endl;
+    return !restarts || restartAndWait() ? kOk : kFailed;
+}
+
 int setup(const Args& args) {
     const std::string name = args.value("--interface");
     const std::string sendGroup = args.value("--send");
     const std::string receiveGroup = args.value("--receive");
     if (!checkInterface(name)) return kUsage;
-    if (sendGroup.empty() && receiveGroup.empty()) {
-        std::cerr << "give --send, --receive or both" << std::endl;
+    if (const std::string problem = setupProblem(args); !problem.empty()) {
+        std::cerr << problem << std::endl;
         return kUsage;
     }
+    const bool ptpOnly = sendGroup.empty() && receiveGroup.empty();
+    const bool ptpOn = !args.has("--no-ptp");
     std::vector<std::string> groups;
     for (const auto& group : {sendGroup, receiveGroup}) {
         if (!group.empty()) groups.push_back(group);
@@ -587,6 +678,7 @@ int setup(const Args& args) {
     Setup::StreamRequest send = baseRequest(Setup::Direction::Send, sendGroup, name);
     Setup::StreamRequest receive = baseRequest(Setup::Direction::Receive, receiveGroup, name);
     uint8_t ptpDomain = 0;
+    const bool isGrandmasterGiven = args.has("--ptp-grandmaster") || args.has("--no-ptp-grandmaster");
     if (!readNumber(args, "--send-channels", 1, StreamChannelMapper::kMaxDeviceChannels, send.channels) ||
         !readNumber(args, "--receive-channels", 1, Setup::kMaxStreamChannels, receive.channels) ||
         !readCommonOptions(args, send) || !readCommonOptions(args, receive) ||
@@ -604,6 +696,7 @@ int setup(const Args& args) {
         for (size_t i = 1; i < parts->size(); ++i) groups.push_back((*parts)[i].group);
     }
     if (needsRoot()) return kFailed;
+    if (ptpOnly && !ptpOn) return turnPtpOff(!args.has("--no-restart"));
 
     // Fix the directory's owner first, so doctor doesn't warn about what setup fixes
     std::string error;
@@ -630,13 +723,20 @@ int setup(const Args& args) {
         return kFailed;
     }
     if (!keepsStreamsPlaying(*saved, *entries)) return kFailed;
+    // After the channels: replacing the stream is no way on if they are in use
+    if (!receiveGroup.empty() && !keepsReceiveFormat(*saved, receive, send, args)) return kFailed;
     // ptp.json first: if streams.json then fails, nothing that changes what
     // the driver sends has been written
-    const bool ptpOn = !args.has("--no-ptp");
+    std::optional<Ptp::Settings> ptp;  // as written, if it turns PTP on
     if (ptpOn) {
         std::optional<std::string> existing;
         if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, existing)) return kFailed;
-        const auto text = Setup::ptpFileText(existing, name, ptpDomain, args.has("--ptp-hybrid"), &error);
+        const bool hybrid = args.has("--ptp-hybrid");
+        const auto domain = args.value("--ptp-domain").empty() ? std::nullopt : std::optional<uint8_t>(ptpDomain);
+        const auto text = isGrandmasterGiven
+                              ? Setup::ptpFileTextGrandmaster(existing, name, domain, hybrid,
+                                                              args.has("--ptp-grandmaster"), &error)
+                              : Setup::ptpFileText(existing, name, ptpDomain, hybrid, &error);
         if (!text) {
             std::cerr << ptpPath() << ": " << forLog(error, kMaxErrorText) << "; fix or remove it" << std::endl;
             return kFailed;
@@ -645,24 +745,44 @@ int setup(const Args& args) {
             std::cerr << error << std::endl;
             return kFailed;
         }
+        ptp = Ptp::Settings::parse(*text);
     }
-    if (!saveStreams(*entries, *lock)) {
+    if (!ptpOnly && !saveStreams(*entries, *lock)) {
         if (ptpOn) std::cerr << "ptp.json was updated; streams.json was not" << std::endl;
         return kFailed;
     }
     lock.reset();
     for (const auto& request : added) printAdded(request, *entries);
-    if (ptpOn) std::cout << "ptp      " << name << ", domain " << static_cast<int>(ptpDomain) << std::endl;
+    if (ptp) {
+        std::cout << "ptp      " << name << ", domain " << static_cast<int>(ptp->domain)
+                  << (ptp->unicastDelayRequests ? ", hybrid" : "") << std::endl;
+        const std::string grandmaster = grandmasterText(*ptp, args, clockSource);
+        if (!grandmaster.empty()) std::cout << "ptp      " << grandmaster << std::endl;
+    } else {
+        if (const std::string useless = ignoredPtpOptions(args); !useless.empty()) {
+            std::cout << "ptp      " << useless << std::endl;
+        }
+        std::ostringstream ignored;  // the driver leaves PTP off with a file it can't use
+        if (const auto ptp = loadPtpSettings(ignored); ptp && ptp->enabled) {
+            std::cout << "ptp      still on in " << ptpPath() << ". To turn it off: sudo aes67ctl setup --interface "
+                      << name << " --no-ptp" << std::endl;
+        }
+    }
 
+    const OutputStep output = outputStep(args);
+    if (output == OutputStep::ChooseAfterRestart) {
+        std::cout << "output   not changed. After the restart, choose AES67 Device in System Settings > Sound"
+                  << std::endl;
+    }
     if (args.has("--no-restart")) return kOk;
     if (!restartAndWait()) return kFailed;
-    if (!args.has("--no-default-output")) {
+    if (output == OutputStep::Set) {
         if (!setDefaultOutput(&error)) {
             std::cerr << error << std::endl;
             return kFailed;
         }
     }
-    return statusAfterRestart(ptpOn && clockSource.usesPtp());
+    return statusAfterRestart(clockSource.usesPtp() ? ptp : std::nullopt);
 }
 
 /// This Mac's side of the check browse and add receive --session make (#383)
@@ -864,7 +984,11 @@ int remove(const Args& args) {
     if (!saveStreams(left, *lock)) return kFailed;
     lock.reset();
     std::cout << "removed  " << removed << (removed == 1 ? " stream" : " streams") << std::endl;
-    return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
+    const bool restarts = !args.has("--no-restart");
+    if (restarts && !restartAndWait()) return kFailed;
+    const std::string silent = silentOutputText(left, isDefaultOutput(), restarts);
+    if (!silent.empty()) std::cout << "output   " << silent << std::endl;
+    return kOk;
 }
 
 int list() {

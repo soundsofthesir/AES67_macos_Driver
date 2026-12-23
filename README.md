@@ -138,8 +138,8 @@ sudo aes67ctl setup --interface en0 --send 239.69.1.2
 1. Checks the driver and the interface you give it, as `doctor` does, and stops on a failure. It doesn't check the other interfaces that `ptp.json` and `streams.json` use.
 2. Writes a 2-channel send stream carrying the Mac's stereo output, and turns PTP on for that interface.
 3. Restarts Core Audio once.
-4. Makes "AES67 Device" the default output.
-5. Waits up to 30 seconds for PTP to lock, then reports packets and level for each stream. A first lock can take longer, so run `aes67ctl status` again if it doesn't show one.
+4. Makes "AES67 Device" the default output. It does this only with `--send`, because without a send stream the Mac's sound would go nowhere. `--no-default-output` leaves the output as it is.
+5. Waits up to 30 seconds for PTP to lock, then reports packets and level for each stream. Without a lock, it says what to do next, if the driver's log shows enough. The stream runs either way.
 
 Options:
 
@@ -147,11 +147,29 @@ Options:
 - `--send-channels` sets the send channel count, from 1 to 128. `--receive-channels` sets the receive channel count, from 1 to 8.
 - `--ptp-domain` sets the PTP domain, from 0 to 127. The default is 0.
 - `--ptp-hybrid` sends Delay_Req unicast, as some grandmasters need. If four or more in a row go unanswered or can't be sent over at least 4 seconds, the driver sends them multicast until the master, grandmaster or interface changes.
-- `--no-ptp` leaves PTP off.
+- `--ptp-grandmaster` lets this Mac be the PTP master, see below. It stays on in later runs, and `setup` says so, until you give `--no-ptp-grandmaster`. Both turn PTP on, and keep the domain and the other settings in `ptp.json`.
+- `--no-ptp` with a stream leaves `ptp.json` alone. If PTP is on in that file, `setup` says so and names the command that turns it off.
+
+Most AES67 devices play a stream only if they share a PTP clock with its sender, so one device on the network has to be the PTP master. Turn that on in a mixing desk or another audio device if you can. If none can do it, let the Mac be the master:
+
+```bash
+sudo aes67ctl setup --interface en0 --ptp-grandmaster
+```
+
+The Mac takes over when its PTP domain has had no master for 20 seconds, and stops when another one appears. This isn't tested on a real network, and which devices lock to the Mac isn't known. [Docs/StreamConfig.md](Docs/StreamConfig.md#when-there-is-no-grandmaster) has the details.
+
+Without `--send` and `--receive`, `setup` changes only PTP. The streams and the default output stay as they are:
+
+```bash
+sudo aes67ctl setup --interface en0            # turns PTP on
+sudo aes67ctl setup --interface en0 --no-ptp   # turns PTP off
+```
+
+If PTP is already off, the second one changes and restarts nothing. Turning PTP on again sets domain 0 and no hybrid mode, unless you pass `--ptp-domain` and `--ptp-hybrid` again. With one of the grandmaster options, both stay as they are in `ptp.json`. Use the first one after `add receive --session`, which doesn't turn PTP on.
 
 When there was no `streams.json`, drivers up to 0.1.0-alpha.5 saved a test receive stream on 239.1.1.1 that takes inputs 1 to 8. It stays there when you update the driver. While it is there, `setup --receive` refuses. Remove it first with `sudo aes67ctl remove 239.1.1.1 --no-restart`, then run `setup`, which restarts Core Audio.
 
-Running `setup` again with the same group replaces that stream; other streams stay. To change a stream's group, remove the old one first, for example with `sudo aes67ctl remove 239.69.1.2 --no-restart`. Otherwise `setup` refuses, because the old stream still uses the device channels. Unless you pass `--no-ptp`, it also sets the domain and hybrid mode in `ptp.json` again, so pass `--ptp-domain` and `--ptp-hybrid` every time if you need them.
+Running `setup` again with the same group replaces that stream; other streams stay. It refuses to replace a receive stream that has another format or channel count, such as one from `add receive --session`: run the command that `setup` prints to keep that stream, or remove it first. To change a stream's group, remove the old one first, for example with `sudo aes67ctl remove 239.69.1.2 --no-restart`. Otherwise `setup` refuses, because the old stream still uses the device channels. Unless you pass `--no-ptp` or one of the grandmaster options, it also sets the domain and hybrid mode in `ptp.json` again, so pass `--ptp-domain` and `--ptp-hybrid` every time if you need them.
 
 An AES67 send stream carries at most 8 channels. With `--send-channels` over 8, `setup` writes one stream per 8 channels, on the next device channels and the next groups after `--send`. It refuses, and writes nothing, if one of those groups already has another entry on the same port: a send stream, a receive stream, or an entry `aes67ctl` can't read. Running `setup` or `add send` again with the same `--send` group and name replaces every part. `add` with another `--name`, or aimed at a later part's group, changes only the entry on that group. `remove` on any part's group removes every part. [Docs/StreamConfig.md](Docs/StreamConfig.md) has the details.
 
@@ -209,7 +227,7 @@ Stereo both ways:
 sudo aes67ctl setup --interface en0 --send 239.69.1.2 --receive 239.69.1.1
 ```
 
-Device outputs 1 and 2 go out on 239.69.1.2, and the stream on 239.69.1.1 arrives on device inputs 1 and 2. `setup` makes "AES67 Device" the default output but not the default input. Choose it as the input in System Settings > Sound or in the recording app.
+Device outputs 1 and 2 go out on 239.69.1.2, and the stream on 239.69.1.1 arrives on device inputs 1 and 2. `setup` makes "AES67 Device" the default output but not the default input. Choose it as the input in System Settings > Sound or in the recording app. The app also needs System Settings > Privacy & Security > Microphone turned on. Without it the app records silence, while `aes67ctl status` shows packets and a level.
 
 4 channels both ways:
 
@@ -218,6 +236,18 @@ sudo aes67ctl setup --interface en0 \
   --send 239.69.1.2 --send-channels 4 \
   --receive 239.69.1.1 --receive-channels 4
 ```
+
+32 channels both ways, with no streams saved yet and one restart of Core Audio at the end:
+
+```bash
+sudo aes67ctl add receive 239.69.2.1 --interface en0 --channels 8 --name "Desk 1-8" --no-restart
+sudo aes67ctl add receive 239.69.2.2 --interface en0 --channels 8 --name "Desk 9-16" --no-restart
+sudo aes67ctl add receive 239.69.2.3 --interface en0 --channels 8 --name "Desk 17-24" --no-restart
+sudo aes67ctl add receive 239.69.2.4 --interface en0 --channels 8 --name "Desk 25-32" --no-restart
+sudo aes67ctl setup --interface en0 --send 239.69.1.2 --send-channels 32
+```
+
+One AES67 stream has at most 8 channels, so the sender uses four. Each `add` takes the next free inputs. `setup` writes the four send streams, on 239.69.1.2 to 239.69.1.5. To only receive, leave out its `--send` options.
 
 To add a receive stream to an existing setup without changing the send stream:
 
@@ -233,7 +263,7 @@ To use the 4 channels in REAPER:
 2. Set the input range and output range to channels 1 to 4, so track menus don't list all 128.
 3. Set a track's input to Input 1 (mono) or Inputs 1/2 (stereo) to record from the network. Route a track or the master to hardware outputs 1 to 4 to send.
 
-Because `setup` makes "AES67 Device" the default output, macOS system sound also plays on outputs 1 and 2. To keep it off the stream, set the Mac's output back to your speakers in System Settings > Sound.
+Because `setup` makes "AES67 Device" the default output, macOS system sound also plays on outputs 1 and 2. To keep it off the stream, set the Mac's output back to your speakers in System Settings > Sound. Do the same after you remove the last send stream. `remove` reminds you if "AES67 Device" is still the output.
 
 ### Seeing which channels and addresses are in use
 
@@ -276,7 +306,7 @@ For scripts, `status` and `doctor` exit with 0 when they find nothing wrong, and
 - `doctor`: a line starts with `FAIL`, as for a `streams.json` or `ptp.json` that it can't use. A line that starts with `warn` doesn't change the exit code. A file that it can't read without `sudo` gets a `warn` line.
 - Both: the driver isn't loaded.
 
-`add`, `remove` and `setup` restart Core Audio when they finish. Pass `--no-restart` to make several changes, then run `restart` once. Restart as rarely as you can: on macOS 26.0.1, about 20 restarts in one session left system audio daemons using all CPU until logout.
+`add`, `remove` and `setup` restart Core Audio when they finish. Pass `--no-restart` to make several changes, then run `restart` once. `restart` doesn't change the default output, so after `setup --send` with `--no-restart`, choose "AES67 Device" in System Settings > Sound yourself. Restart as rarely as you can: on macOS 26.0.1, about 20 restarts in one session left system audio daemons using all CPU until logout.
 
 While a send stream is configured, a background service (`com.aes67driver.keepalive`, which runs `aes67ctl keepalive`) keeps the device running and plays silence to it. Without a running client, macOS throttles the driver and send streams skip packets ([#201](https://github.com/soundsofthesir/AES67_macos_Driver/issues/201)). While it runs, the Mac doesn't go to sleep on its own, and receive streams stay joined. Its log is `/var/log/aes67driver-keepalive.log`.
 

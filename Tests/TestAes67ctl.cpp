@@ -11,6 +11,7 @@
 #include "../Tools/aes67ctl/PacketProbe.h"
 #include "../Tools/aes67ctl/PlayCheck.h"
 #include "../Tools/aes67ctl/Ravenna.h"
+#include "../Tools/aes67ctl/SetupPlan.h"
 #include "RtspTestServer.h"
 #include <algorithm>
 #include <atomic>
@@ -133,6 +134,99 @@ void testNewProblems() {
     CHECK(log.isNews("not JSON") && !log.isNews("not JSON") && !log.isNews("not JSON"), "the same one is logged once");
     CHECK(log.isNews("a symlink"), "another one is logged");
     CHECK(!log.isNews("") && log.isNews("a symlink"), "and so is one that comes back");
+}
+
+void testSetupPlan() {
+    std::cout << "#590: setup changes the default output only for a send stream" << std::endl;
+    const auto setup = [](const std::vector<std::string>& words) {
+        return parseArgs(*optionsOf("setup"), words, nullptr).value_or(Args{});
+    };
+    const std::string send = "239.69.1.2";
+    const std::string receive = "239.69.1.1";
+    CHECK(outputStep(setup({"--send", send})) == OutputStep::Set, "a send stream carries the Mac's sound");
+    CHECK(outputStep(setup({"--send", send, "--receive", receive})) == OutputStep::Set, "also next to a receive stream");
+    CHECK(outputStep(setup({"--receive", receive})) == OutputStep::Leave, "a receive stream doesn't");
+    CHECK(outputStep(setup({})) == OutputStep::Leave, "PTP alone doesn't");
+    CHECK(outputStep(setup({"--send", send, "--no-default-output"})) == OutputStep::Leave, "--no-default-output");
+    CHECK(outputStep(setup({"--send", send, "--no-restart"})) == OutputStep::ChooseAfterRestart,
+          "with --no-restart the user has to choose it");
+    CHECK(outputStep(setup({"--receive", receive, "--no-restart"})) == OutputStep::Leave, "but not for a receive stream");
+    CHECK(outputStep(setup({"--send", send, "--no-restart", "--no-default-output"})) == OutputStep::Leave,
+          "nor with --no-default-output");
+
+    std::cout << "#590: setup without a group is only for PTP" << std::endl;
+    CHECK(setupProblem(setup({})).empty() && setupProblem(setup({"--no-ptp"})).empty() &&
+              setupProblem(setup({"--ptp-domain", "5", "--ptp-hybrid", "--no-restart"})).empty(),
+          "PTP on, off, and with its options");
+    CHECK(setupProblem(setup({"--send", ""})) == "give --send, --receive or both", "an empty group is still an error");
+    CHECK(setupProblem(setup({"--send", "", "--receive", receive})).empty(), "unless the other one is there");
+    for (const char* option : {"--send-channels", "--receive-channels", "--port", "--ttl"}) {
+        CHECK(setupProblem(setup({option, "4"})) == std::string(option) + " needs --send or --receive",
+              option << " does nothing without a stream");
+        CHECK(setupProblem(setup({"--send", send, option, "4"})).empty(), option << " is accepted with one");
+    }
+
+    std::cout << "#591: the options for the grandmaster, and more than 8 channels in" << std::endl;
+    for (const std::string option : {"--ptp-grandmaster", "--no-ptp-grandmaster"}) {
+        CHECK(setupProblem(setup({option})).empty() && setupProblem(setup({"--send", send, option})).empty(),
+              option << " works with and without a stream");
+        CHECK(setupProblem(setup({option, "--no-ptp"})) == option + " can't be used with --no-ptp" &&
+                  !setupProblem(setup({"--send", send, option, "--no-ptp"})).empty(),
+              option << " needs PTP");
+    }
+    CHECK(!setupProblem(setup({"--ptp-grandmaster", "--no-ptp-grandmaster"})).empty(), "on and off at once");
+    const std::string wide = setupProblem(setup({"--receive", receive, "--receive-channels", "32"}));
+    CHECK(wide.rfind("--receive-channels must be 1 to 8", 0) == 0 &&
+              wide.find("sudo aes67ctl add receive GROUP --interface IF --channels 8") != std::string::npos,
+          "32 channels in: how to go on (" << wide << ")");
+    CHECK(setupProblem(setup({"--receive", receive, "--receive-channels", "8"})).empty(), "8 channels are fine");
+    CHECK(setupProblem(setup({"--receive", receive, "--receive-channels", "x"})).empty(),
+          "what isn't a number is refused where numbers are read");
+
+    const std::string both = "--ptp-domain and --ptp-hybrid are ignored with --no-ptp";
+    CHECK(setupProblem(setup({"--no-ptp", "--ptp-domain", "5"})) == "--ptp-domain is ignored with --no-ptp" &&
+              setupProblem(setup({"--no-ptp", "--ptp-hybrid"})) == "--ptp-hybrid is ignored with --no-ptp" &&
+              setupProblem(setup({"--no-ptp", "--ptp-domain", "5", "--ptp-hybrid"})) == both,
+          "PTP's options are an error when it is only turned off");
+    const Args withStream = setup({"--send", send, "--no-ptp", "--ptp-domain", "5", "--ptp-hybrid"});
+    CHECK(setupProblem(withStream).empty() && ignoredPtpOptions(withStream) == both, "with a stream setup only says it");
+    CHECK(ignoredPtpOptions(setup({"--ptp-domain", "5", "--ptp-hybrid"})).empty(), "without --no-ptp they count");
+
+    std::cout << "#590: the command that keeps a saved receive stream" << std::endl;
+    const auto keep = [&setup](const std::vector<std::string>& words) { return commandWithoutReceive(setup(words)); };
+    CHECK(keep({"--interface", "en0", "--receive", receive, "--receive-channels", "2", "--port", "5006", "--ttl", "8",
+                "--no-default-output"}) == "sudo aes67ctl setup --interface en0",
+          "only PTP is left, and it takes no option of a stream");
+    CHECK(keep({"--interface", "en0", "--receive", receive, "--ptp-domain", "5", "--ptp-hybrid", "--no-restart"}) ==
+              "sudo aes67ctl setup --interface en0 --ptp-domain 5 --ptp-hybrid --no-restart",
+          "PTP's options stay");
+    for (const std::string option : {"--ptp-grandmaster", "--no-ptp-grandmaster"}) {
+        CHECK(keep({"--interface", "en0", "--receive", receive, "--ptp-domain", "5", option}) ==
+                  "sudo aes67ctl setup --interface en0 --ptp-domain 5 " + option,
+              option << " stays (#591)");
+    }
+    CHECK(keep({"--interface", "en0", "--receive", receive, "--no-ptp", "--no-restart"}).empty(),
+          "with --no-ptp nothing is left, and PTP isn't turned off");
+    CHECK(keep({"--interface", "en0", "--send", send, "--receive", receive, "--receive-channels", "2", "--port", "5006",
+                "--no-ptp"}) == "sudo aes67ctl setup --interface en0 --send 239.69.1.2 --port 5006 --no-ptp",
+          "the send stream stays, with its options");
+
+    std::cout << "#590: remove says when the Mac plays to a device that sends nothing" << std::endl;
+    const auto entry = [](const std::string& direction, bool isEnabled) {
+        PersistedStreamConfig config;
+        config.sdp.direction = direction;
+        config.enabled = isEnabled;
+        return SavedStreamEntry{config, {}};
+    };
+    const std::string now = silentOutputText({}, true, true);
+    CHECK(now.find("System Settings > Sound") != std::string::npos && now.find("after the restart") == std::string::npos,
+          "no stream left: " << now);
+    CHECK(silentOutputText({}, true, false).find("after the restart no send stream") != std::string::npos,
+          "with --no-restart the driver still sends");
+    CHECK(!silentOutputText({entry("recvonly", true), entry("sendonly", false)}, true, true).empty(),
+          "a receive stream and a disabled send stream don't carry the output");
+    CHECK(silentOutputText({entry("sendonly", true)}, true, true).empty(), "an enabled send stream does");
+    CHECK(silentOutputText({}, false, true).empty(), "another output is in use");
 }
 
 void testParsers() {
@@ -490,6 +584,105 @@ void testLockText() {
           "a failed start is kept: " << log.cannotStart);
     CHECK(parsePtpLog(failed + "2026-12-15 12:01:00.123 Df x PTP: locked to grandmaster G via M\n").cannotStart.empty(),
           "until a later line shows that it started");
+}
+
+void testGrandmasterText() {
+    std::cout << "#591: setup says when this Mac may become the grandmaster, and how to stop that" << std::endl;
+    Ptp::Settings settings;
+    settings.enabled = true;
+    settings.networkInterface = "en9";
+    settings.domain = 5;
+    Args given;
+    given.flags.insert("--ptp-grandmaster");
+    CHECK(grandmasterText(settings, {}, {}).empty(), "nothing while it is off");
+    settings.grandmaster = true;
+    const std::string on = grandmasterText(settings, given, {});
+    CHECK(on.rfind("\"grandmaster\" is on in ptp.json", 0) == 0 && on.find("if domain 5 has none") != std::string::npos &&
+              on.find("isn't tested on a real network") != std::string::npos &&
+              on.find("sudo aes67ctl setup --interface en9 --no-ptp-grandmaster") != std::string::npos,
+          "got: " << on);
+    CHECK(grandmasterText(settings, {}, {}).rfind("\"grandmaster\" is still on", 0) == 0,
+          "a later setup without the option says that it stays on");
+    const std::string off = grandmasterText(settings, given, {ClockSourceSetting::Kind::Mac, {}});
+    CHECK(off.find("but PTP is off: \"clockSource\"") != std::string::npos && off.find("becomes") == std::string::npos,
+          "no promise when clockSource keeps PTP off: " << off);
+}
+
+void testNoLockAdvice() {
+    std::cout << "#591: what setup says when the wait ends without a PTP lock" << std::endl;
+    Ptp::Settings settings;
+    settings.enabled = true;
+    settings.networkInterface = "en9";
+    const std::string prefix = "2026-12-15 10:00:05.123 Df coreaudiod[123:4567] [com.aes67driver:driver] PTP: ";
+    const std::string kFile = "/tmp/dir/ptp.json";
+    const auto advice = [&](const std::string& lines) {
+        std::string joined;
+        for (const auto& line : noLockAdvice(parsePtpLog(lines), settings, kFile)) joined += (joined.empty() ? "" : "\n") + line;
+        return joined;
+    };
+    const auto has = [](const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; };
+    const std::string noMaster = "the driver's log names no PTP master. There may be none on domain 0, or its packets "
+                                 "may not all reach this Mac. ";
+    const std::string takeOver = "sudo aes67ctl setup --interface en9 --ptp-grandmaster";
+
+    std::string text = advice("");
+    CHECK(has(text, noMaster) && has(text, takeOver) && has(text, "Streams run without PTP") &&
+              has(text, "isn't tested on a real network"),
+          "no master, or one whose Syncs don't arrive, as that leaves no line either: " << text);
+    CHECK(advice(prefix + "not locked (no master); PTP lets go of the clock\n") == text, "the same for one that went");
+
+    const std::string delay = prefix + "path delay: M has not answered any of 4 Delay_Req\n";
+    text = advice(delay);
+    CHECK(has(text, "has heard a PTP master") && !has(text, noMaster) && !has(text, takeOver), "not locked yet: " << text);
+    CHECK(advice(prefix + "not locked (acquiring); PTP lets go of the clock\n") == text, "also after a lost lock");
+
+    const std::string other = prefix + "no master on domain 0; Announces on domain 12 from grandmaster G, and on 2 more domains\n";
+    text = advice(other);
+    CHECK(text == "to use the master on domain 12: sudo aes67ctl setup --interface en9 --ptp-domain 12",
+          "another domain: " << text);
+    settings.unicastDelayRequests = true;
+    CHECK(advice(other) == text + " --ptp-hybrid", "setup would turn hybrid off without it");
+    settings.unicastDelayRequests = false;
+
+    const std::string ignoring = prefix + "ignoring grandmaster B announced from 192.0.2.66 (priority1 128, clockClass 6): "
+                                          "not in expectedGrandmasters\n";
+    text = advice(ignoring);
+    CHECK(has(text, "\"expectedGrandmasters\" in " + kFile) && has(text, "sudo aes67ctl restart") && !has(text, takeOver) &&
+              !has(text, "192.0.2.66"),
+          "an ignored one, without what the ignored row shows: " << text);
+    CHECK(has(advice(ignoring + other), "\"expectedGrandmasters\"") && has(advice(ignoring + other), "--ptp-domain 12"),
+          "both");
+
+    text = advice(prefix + "no master on domain 0; Announces on domain 200 from grandmaster G\n");
+    CHECK(has(text, "0 to 127") && !has(text, "aes67ctl setup"), "no command for a domain that setup refuses: " << text);
+
+    const std::string failed = prefix + "cannot start on 'en9', retrying: port 319: Address already in use\n";
+    for (const bool isGrandmaster : {false, true}) {
+        settings.grandmaster = isGrandmaster;
+        text = advice(failed);
+        CHECK(has(text, "last failed on 'en9': port 319: Address already in use") && !has(text, "master"),
+              "PTP can't start: the reason, and nothing about a master: " << text);
+        CHECK(has(advice(failed + delay), "has heard a PTP master"), "until a later line shows that it runs");
+
+        settings.peerDelay = true;
+        text = advice("");
+        CHECK(has(text, "\"peerDelay\"") && !has(text, "names no PTP master") && !has(text, takeOver),
+              "peerDelay: the log can't tell: " << text);
+        CHECK(has(advice(other), "--ptp-domain 12"), "but another domain is still named");
+        settings.peerDelay = false;
+    }
+
+    settings.grandmaster = true;
+    text = advice("");
+    CHECK(has(text, noMaster) && has(text, "after at least 20 s without one") && !has(text, takeOver),
+          "the option is on already, and a master may still be there: " << text);
+    CHECK(advice(prefix + "locked to grandmaster G via this Mac, which is the grandmaster: domain 0 had none\n").empty(),
+          "nothing once this Mac is the grandmaster: status shows it");
+    settings.grandmaster = false;
+    CHECK(advice(prefix + "locked to grandmaster G via M, path delay 62.0 us\n").empty(), "nor once locked");
+    CHECK(advice(prefix + "not locked (interface not usable); PTP lets go of the clock\n").empty(),
+          "nor without the interface, where no master can be heard");
+    CHECK(noLockAdvice(ptpLogFrom(77, ""), settings, kFile).empty(), "nor if the log can't be read");
 }
 
 DiscoveredSession discovered(const std::string& name, const std::string& group, uint32_t rate, double ptime) {
@@ -1777,6 +1970,7 @@ int main() {
     std::signal(SIGPIPE, SIG_IGN);  // RtspTestServer writes to connections the client has closed
     testArgs();
     testNewProblems();
+    testSetupPlan();
     testParsers();
     testHealthyMac();
     testProblems();
@@ -1786,6 +1980,8 @@ int main() {
     testPacketParsing();
     testPtpLog();
     testLockText();
+    testGrandmasterText();
+    testNoLockAdvice();
     testBrowseLines();
     testPlayCheckPtp();
     testPlayCheckFormat();

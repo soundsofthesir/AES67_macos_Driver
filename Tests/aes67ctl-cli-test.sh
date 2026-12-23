@@ -221,6 +221,82 @@ for bad in 'not json' '{"dscp": 64}' '{"servo": {"windowSeconds": 1}}'; do
 done
 rm "$AES67_PTP_CONFIG_PATH"
 
+# setup without a group changes only PTP (#590)
+rm -f "$AES67_CONFIG_PATH"
+ptpOnlyRun() { "$CTL" setup --interface lo0 --no-restart "$@" >"$DIR/out" 2>"$DIR/err"; }
+ptpOnlyRun --no-ptp
+check "turning PTP off without a ptp.json writes none" '[ $? -eq 0 ] && grep -q "^ptp      already off .*run: sudo aes67ctl restart$" "$DIR/out" && [ ! -e "$AES67_PTP_CONFIG_PATH" ]'
+"$CTL" setup --interface lo0 --no-ptp >"$DIR/out" 2>"$DIR/err"
+check "and restarts nothing" '[ $? -eq 0 ] && ! grep -q "restarting" "$DIR/out"'
+ptpOnlyRun --ptp-hybrid
+check "setup prints hybrid mode" '[ $? -eq 0 ] && grep -q "^ptp      lo0, domain 0, hybrid$" "$DIR/out"'
+ptpOnlyRun --ptp-domain 5
+check "setup without a group turns PTP on, and writes no streams" '[ $? -eq 0 ] && grep -q "\"enabled\": true" "$AES67_PTP_CONFIG_PATH" && grep -q "\"domain\": 5" "$AES67_PTP_CONFIG_PATH" && [ ! -e "$AES67_CONFIG_PATH" ]'
+check "and says nothing of the default output" '! grep -q "^output" "$DIR/out"'
+cp "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-on.json"
+setupRun --send 239.69.251.70
+check "--no-ptp with a stream leaves ptp.json alone, and names the command that turns PTP off" '[ $? -eq 0 ] && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-on.json" && grep -q "^ptp      still on .*sudo aes67ctl setup --interface lo0 --no-ptp$" "$DIR/out"'
+check "with --no-restart, setup says that the output has to be chosen" 'grep -q "^output   not changed. After the restart, choose AES67 Device" "$DIR/out"'
+setupRun --send 239.69.251.70 --ptp-domain 7
+check "setup says that --no-ptp makes --ptp-domain useless" '[ $? -eq 0 ] && grep -q "^ptp      --ptp-domain is ignored with --no-ptp$" "$DIR/out" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-on.json"'
+ptpOnlyRun --no-ptp --ptp-domain 7
+check "and refuses the two without a stream" '[ $? -eq 2 ] && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-on.json"'
+setupRun --send 239.69.251.70 --no-default-output
+check "with --no-default-output, setup says nothing of the output" '[ $? -eq 0 ] && ! grep -q "^output" "$DIR/out"'
+cp "$AES67_CONFIG_PATH" "$DIR/before.json"
+echo "not json" >"$AES67_CONFIG_PATH"
+"$CTL" setup --interface gone0 --no-ptp --no-restart >"$DIR/out" 2>"$DIR/err"
+check "PTP is turned off without its interface or a good streams.json, and its other settings stay" '[ $? -eq 0 ] && grep -q "^ptp      off$" "$DIR/out" && grep -q "\"enabled\": false" "$AES67_PTP_CONFIG_PATH" && grep -q "\"domain\": 5" "$AES67_PTP_CONFIG_PATH" && grep -q "\"lo0\"" "$AES67_PTP_CONFIG_PATH" && [ "$(cat "$AES67_CONFIG_PATH")" = "not json" ]'
+cp "$DIR/before.json" "$AES67_CONFIG_PATH"
+setupRun --send 239.69.251.70
+check "with PTP off, setup --no-ptp says nothing of it" '[ $? -eq 0 ] && ! grep -q "^ptp" "$DIR/out"'
+cp "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"
+ptpOnlyRun --port 5006
+check "a stream's option without a stream is a usage error" '[ $? -eq 2 ] && grep -q -e "--port needs --send or --receive" "$DIR/err" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"'
+ptpOnlyRun --send ""
+check "so is an empty group" '[ $? -eq 2 ] && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"'
+
+# The grandmaster setting (#591)
+ptpOnlyRun --ptp-grandmaster --no-ptp
+check "--ptp-grandmaster with --no-ptp is a usage error" '[ $? -eq 2 ] && grep -q "with --no-ptp" "$DIR/err" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"'
+ptpOnlyRun --ptp-grandmaster
+check "--ptp-grandmaster turns PTP and the grandmaster on, and keeps the domain" '[ $? -eq 0 ] && grep -q "\"enabled\": true" "$AES67_PTP_CONFIG_PATH" && grep -q "\"grandmaster\": true" "$AES67_PTP_CONFIG_PATH" && grep -q "\"domain\": 5" "$AES67_PTP_CONFIG_PATH" && grep -q "^ptp      lo0, domain 5$" "$DIR/out"'
+ptpOnlyRun --ptp-domain 5
+check "a later setup keeps it, and names the command that turns it off" '[ $? -eq 0 ] && grep -q "\"grandmaster\": true" "$AES67_PTP_CONFIG_PATH" && grep -q "still on .*sudo aes67ctl setup --interface lo0 --no-ptp-grandmaster$" "$DIR/out"'
+ptpOnlyRun --no-ptp-grandmaster
+check "which it does" '[ $? -eq 0 ] && grep -q "\"grandmaster\": false" "$AES67_PTP_CONFIG_PATH" && ! grep -q "grandmaster" "$DIR/out"'
+cp "$DIR/ptp-off.json" "$AES67_PTP_CONFIG_PATH"
+
+# 32 channels both ways, as in the README (#591)
+mv "$AES67_CONFIG_PATH" "$DIR/kept.json"
+setupRun --receive 239.69.248.1 --receive-channels 32
+check "setup refuses 32 channels in one receive stream, and says how to go on" '[ $? -eq 2 ] && grep -q "sudo aes67ctl add receive" "$DIR/err" && [ ! -e "$AES67_CONFIG_PATH" ]'
+for part in "1 1-8" "2 9-16" "3 17-24" "4 25-32"; do
+    "$CTL" add receive "239.69.248.${part% *}" --interface lo0 --channels 8 --name "Desk ${part#* }" --no-restart >/dev/null
+done
+setupRun --send 239.69.247.1 --send-channels 32
+"$CTL" list >"$DIR/out"
+check "the README's commands give 32 channels each way" '[ "$(grep -c "^send .* 8 ch" "$DIR/out")" -eq 4 ] && [ "$(grep -c "^receive .* 8 ch" "$DIR/out")" -eq 4 ] && grep -q "^receive  239.69.248.4:5004  8 ch  inputs 25-32  lo0  Desk 25-32" "$DIR/out" && grep -q "^send     239.69.247.4:5004  8 ch  outputs 25-32" "$DIR/out"'
+mv "$DIR/kept.json" "$AES67_CONFIG_PATH"
+
+# setup doesn't replace a receive stream of another format (#590)
+"$CTL" add receive 239.69.251.71 --interface lo0 --channels 8 --name "Desk" --no-restart >/dev/null
+cp "$AES67_CONFIG_PATH" "$DIR/before.json"
+ptpOnlyRun --receive 239.69.251.71
+check "setup refuses to replace an 8-channel receive stream with 2 channels" '[ $? -eq 1 ] && grep -q "has the receive stream Desk (8 ch" "$DIR/err" && grep -q "run instead: sudo aes67ctl setup --interface lo0 --no-restart$" "$DIR/err" && grep -q "first run: sudo aes67ctl remove 239.69.251.71 --no-restart$" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"'
+setupRun --receive 239.69.251.71
+check "with --no-ptp nothing has to be run to keep the stream" '[ $? -eq 1 ] && grep -q "nothing has to be run" "$DIR/err" && ! grep -q "aes67ctl setup" "$DIR/err"'
+"$CTL" add send 239.69.251.71 --interface lo0 --no-restart >/dev/null
+setupRun --receive 239.69.251.71
+check "the refusal says that remove takes another stream too" '[ $? -eq 1 ] && grep -q "also removes 1 other stream:" "$DIR/err"'
+cp "$DIR/before.json" "$AES67_CONFIG_PATH"
+setupRun --receive 239.69.251.71 --receive-channels 8
+check "but replaces it with the same format" '[ $? -eq 0 ] && ! grep -q "^output" "$DIR/out" && [ "$("$CTL" list | grep -c 239.69.251.71)" -eq 1 ]'
+"$CTL" add receive 239.69.251.72 --interface lo0 --channels 4 --no-restart >/dev/null
+setupRun --receive 239.69.251.72
+check "setup names the channels in use before it advises to remove a stream" '[ $? -eq 1 ] && grep -q "device channels 1-2 are used by" "$DIR/err" && ! grep -q "aes67ctl remove" "$DIR/err"'
+rm -f "$AES67_PTP_CONFIG_PATH"
+
 echo "not json" >"$AES67_CONFIG_PATH"
 "$CTL" add send 239.69.250.5 --interface lo0 --no-restart 2>/dev/null >/dev/null
 check "a corrupt file is left alone" '[ $? -eq 1 ] && [ "$(cat "$AES67_CONFIG_PATH")" = "not json" ]'

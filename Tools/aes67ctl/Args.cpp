@@ -13,7 +13,7 @@ std::optional<CommandOptions> optionsOf(const std::string& command) {
          {0,
           {"--interface", "--send", "--receive", "--send-channels", "--receive-channels", "--port", "--ttl",
            "--ptp-domain"},
-          {"--ptp-hybrid", "--no-ptp", "--no-default-output", "--no-restart"}}},
+          {"--ptp-hybrid", "--ptp-grandmaster", "--no-ptp-grandmaster", "--no-ptp", "--no-default-output", "--no-restart"}}},
         {"add",
          {2,
           {"--interface", "--channels", "--first-channel", "--port", "--ttl", "--name", "--session", "--seconds",

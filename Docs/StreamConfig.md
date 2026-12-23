@@ -284,6 +284,8 @@ With `"grandmaster": true`, the Mac gives out PTP time itself when nothing else 
 { "enabled": true, "interface": "en0", "domain": 0, "hybrid": false, "grandmaster": true }
 ```
 
+`sudo aes67ctl setup --interface en0 --ptp-grandmaster` turns it on, and `--no-ptp-grandmaster` in its place turns it off.
+
 - It starts when no Announce has come on `domain` for 20 seconds. If the driver was locked to a master that went away, it also waits until the holdover limit has passed, in case that master returns.
 - It then sends an Announce every 2 seconds and 8 Syncs a second to the PTP group, and answers Delay_Req: up to 2000 a second, and up to 160 from one address. That is enough for 2000 devices that ask once a second, or 250 that ask 8 times. When it leaves some unanswered, the log says how many and which limit they were over, at most once a minute. The Mac's own streams use its time and name it as their grandmaster.
 - Its priority1 and priority2 are 255 and its clockClass is 248, so other grandmasters win. After two Announces from one, the Mac stops sending and follows it.
@@ -463,13 +465,19 @@ Time the Mac spends asleep doesn't count. If another program on the Mac is in th
 
 ### What `aes67ctl setup` does with the file
 
-`aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime`, `grandmaster`, `peerDelay`, `expectedGrandmasters` and `servo`, and drops any other field. With `--no-ptp` it leaves the file alone. It stops, says why and writes nothing if the existing `ptp.json`:
+`aes67ctl setup` writes `ptp.json` again with the interface, domain and mode you give it. It keeps the values of `dscp`, `kernelSendTime`, `grandmaster`, `peerDelay`, `expectedGrandmasters` and `servo`, and drops any other field. Without `--send` and `--receive` it changes only this file, not the streams.
+
+With `--ptp-grandmaster` or `--no-ptp-grandmaster` it sets `enabled` to `true`, `interface` and `grandmaster`, and keeps every other field. `domain` and `hybrid` change only if you give `--ptp-domain` or `--ptp-hybrid`.
+
+With `--no-ptp` and a stream to set up, it leaves the file alone, and says so if PTP is on in it. With `--no-ptp` alone, as in `sudo aes67ctl setup --interface en0 --no-ptp`, it sets `enabled` to `false` and keeps every other field. It then doesn't check the interface or read `streams.json`. If PTP is already off there, or there is no file, it writes nothing and doesn't restart Core Audio. `--ptp-domain` and `--ptp-hybrid` do nothing with `--no-ptp`: `setup` says so, and without a stream it refuses them.
+
+When it writes the file, it stops, says why and writes nothing if the existing `ptp.json`:
 
 - isn't valid JSON, or is empty
 - is larger than 64 KiB. The driver leaves PTP off with such a file
 - is a symlink
 - can't be read
-- has a `dscp`, `kernelSendTime`, `grandmaster`, `peerDelay`, `expectedGrandmasters` or `servo` value the driver wouldn't accept
+- has, when PTP is turned on, a `dscp`, `kernelSendTime`, `grandmaster`, `peerDelay`, `expectedGrandmasters` or `servo` value the driver wouldn't accept
 - has `peerDelay` set to `true` and you pass `--ptp-hybrid`
 
 Fix the file or remove it, then run `setup` again. Without a `ptp.json`, `setup` writes a new one.
