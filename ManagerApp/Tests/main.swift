@@ -974,6 +974,9 @@ expectCheck(multicastRouteCheck(routeOutput.replacingOccurrences(of: "en0", with
 expectCheck(multicastRouteCheck("", interfaces: ["en0"]), .warning, "No route", "no route")
 expectCheck(multicastRouteCheck(nil, interfaces: ["en0"]), .warning, "Unknown", "route command failed")
 
+// #620: the firewall isn't in Privacy & Security
+expectEqual(URL(string: firewallSettingsAddress)?.absoluteString ?? "nil",
+            "x-apple.systempreferences:com.apple.Network-Settings.extension?Firewall", "firewall settings")
 expectCheck(firewallCheck("Firewall is disabled. (State = 0)\n"), .ok, "Off", "firewall off")
 expectCheck(firewallCheck("Firewall is enabled. (State = 1)\n"), .warning, "On", "firewall on")
 expectCheck(firewallCheck("Firewall is blocking all non-essential incoming connections. (State = 2)\n"),

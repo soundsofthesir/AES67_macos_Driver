@@ -483,6 +483,8 @@ int doctor(const Args& args) {
     Facts facts = gatherFacts(name, groups, configured);
     facts.driver = driverState();
     facts.autoRoutes = autoRoutes(entries, interfaceFor);
+    facts.hasEnabledSend = Setup::hasEnabledSend(entries);
+    if (facts.hasEnabledSend) facts.keepAlive = keepAliveState();
     auto findings = diagnose(facts);
     addFileFindings(findings, ptpPath(), Ptp::Settings::kMaxFileBytes, ptpProblem.str());
     addFileFindings(findings, streamsPath(), StreamConfigManager::kMaxFileBytes, streamsProblem.str());
