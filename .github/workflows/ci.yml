@@ -128,7 +128,7 @@ jobs:
           NAME: ${{ matrix.name }}
         run: |
           case "$NAME" in
-            # The configuration CONTRIBUTING.md says to build: universal,
+            # The configuration the README tells people to build: universal,
             # Release. Also the spikes in Tools/. Without that option, CI
             # compiles only one of their files, ClockProbeClient.cpp, through
             # AES67ClockProbeClientCompile.

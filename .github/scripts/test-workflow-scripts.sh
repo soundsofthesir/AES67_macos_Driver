@@ -50,7 +50,7 @@ git -C "$work/libaspl" tag -f v3.1.2 >/dev/null
 expect "a tag that was moved" 1 "expected $chosen" bash "$work/clone-libaspl.sh" v3.1.2 "$work/clone2"
 expect "its files are gone" 1 "" test -e "$work/clone2"
 
-expect "nothing clones libASPL without the check" 1 "" grep -rnF "gavv/libASPL.git" .github/workflows README.md CONTRIBUTING.md
+expect "nothing clones libASPL without the check" 1 "" grep -rnF "gavv/libASPL.git" .github/workflows README.md
 keys="$(grep -rn "key: libaspl-" .github/workflows)"
 expect "a cached libASPL passed the check" 1 "" grep -vF "hashFiles('.github/scripts/clone-libaspl.sh')" <<< "$keys"
 expect "the release takes no libASPL from a cache" 1 "" grep -n "actions/cache" .github/workflows/release.yml
