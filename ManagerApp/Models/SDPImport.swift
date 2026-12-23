@@ -87,9 +87,10 @@ private struct SDPLines {
 }
 
 /// `a=ptime 0.125`, as Merging's guide writes it (#579), with the colon that
-/// belongs there. Any other line, also one without a number, stays as it is.
+/// belongs there. As in the driver, a colon may follow the number. Any other
+/// line, also one without a number, stays as it is.
 private func packetTimeWithColon(_ line: String) -> String {
-    let fields = sdpFields(line)
+    let fields = sdpFields(line.hasSuffix(":") ? String(line.dropLast()) : line)
     guard fields.count == 2, fields[0] == "a=ptime",
           let packetTime = Double(fields[1]), packetTime.isFinite, packetTime > 0 else { return line }
     return "a=ptime:" + fields[1]

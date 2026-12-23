@@ -829,6 +829,8 @@ func testPacketTimeForms() throws {
     let cases: [(String, String, Double?)] = [
         ("48000", "a=ptime 0.125", 0.125),
         ("48000", "a=ptime\t0.125\na=framecount:1-12", 0.125),
+        ("48000", "a=ptime 0.25:", 0.25),
+        ("48000", "a=ptime 0.25::", 1),
         ("48000", "a=ptime fast", 1),
         ("48000", "a=framecount:1-48", 1),
         ("48000", "a=framecount: 48 - 192", 1),

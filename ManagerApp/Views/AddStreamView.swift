@@ -313,6 +313,10 @@ struct AddStreamView: View {
             }
         }
         .animation(.easeInOut(duration: 0.2), value: mismatchedDeviceRate != nil)
+        .onChange(of: mismatchedDeviceRate != nil) { isShown in
+            // Otherwise it would come back with the driver, without a click
+            if !isShown { showMismatchAlert = false }
+        }
     }
 
     /// Nil when no driver is loaded
