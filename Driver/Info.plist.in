@@ -30,7 +30,7 @@
     <string>????</string>
 
     <key>NSHumanReadableCopyright</key>
-    <string>Copyright © 2025 AES67 Driver. Build #${MACOSX_BUNDLE_BUNDLE_VERSION}.</string>
+    <string>Copyright © 2025-2026 Max Barlow and contributors. Build #${MACOSX_BUNDLE_BUNDLE_VERSION}.</string>
 
     <key>AudioServerPlugIn_FactoryUUID</key>
     <string>E31B6C42-6B3D-4F3A-9A85-6D8F7E9B4C1D</string>
