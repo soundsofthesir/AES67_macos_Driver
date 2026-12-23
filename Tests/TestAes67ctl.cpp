@@ -389,6 +389,10 @@ void testPtpLog() {
     CHECK(log.lock == "not locked (interface not usable); PTP lets go of the clock" && log.pathDelay.empty(),
           "gone with the interface (" << log.lock << ", " << log.pathDelay << ")");
     CHECK(parsePtpLog(gone + locked).lock.rfind("locked", 0) == 0, "until it locks again");
+    // The interface is back, and no master is heard on it
+    const std::string back = "2026-12-15 12:05:00.123" + prefix + "not locked since interface 'en7' came back\n";
+    CHECK(parsePtpLog(locked + gone + back).lock == "not locked since interface 'en7' came back",
+          "or the interface is back (" << parsePtpLog(locked + gone + back).lock << ")");
     const std::string lockedToOther = "2026-12-15 13:00:00.123" + prefix + "locked to grandmaster G via N, path delay 9.0 us\n";
     CHECK(parsePtpLog(waiting + lockedToOther).pathDelay.empty(), "gone once locked to another master");
     // #380: the Mac became the grandmaster

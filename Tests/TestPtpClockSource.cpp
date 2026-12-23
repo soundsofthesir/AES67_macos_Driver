@@ -337,6 +337,8 @@ void testRejoinsWhenItsInterfaceChanges() {
         state = saved;
     }
     CHECK(waitFor([&] { return source.receiving(); }, 2), "back: receiving again");
+    CHECK(TestSupport::noticesLogged > noticesBefore + notices,
+          "and that is logged, so aes67ctl status doesn't go on saying that the interface isn't usable");
     CHECK(waitFor([&] { return source.locked() && source.active(); }, 20), "and PTP takes the clock again");
     source.stop();
 }

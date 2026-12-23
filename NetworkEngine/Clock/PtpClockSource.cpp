@@ -126,8 +126,9 @@ PtpClockSource::Status PtpClockSource::status() const {
 }
 
 void PtpClockSource::run() {
-    // When the interface last changed under the receiver. The loss of a lock
-    // has a line of its own, so a missing interface isn't logged after one
+    // When the interface last changed under the receiver, until it starts again.
+    // The loss of a lock has a line of its own, so a missing interface isn't
+    // logged after one
     bool wasLocked = false;
     // Logged on the first failure and whenever the reason changes, not on every retry
     const auto logStartFailure = [this](const std::string& reason) {
@@ -153,6 +154,12 @@ void PtpClockSource::run() {
                     }
                 } else if (receiver_.start()) {
                     loggedStartFailure_.clear();
+                    // Without a master no other line follows, and aes67ctl status
+                    // would go on showing "interface not usable"
+                    if (wasLocked) {
+                        AES67_NOTICEF("PTP: not locked since interface '%s' came back", interfaceName().c_str());
+                        wasLocked = false;
+                    }
                     receiving_.store(true, std::memory_order_release);
                     AES67_LOGF("PTP: receiving on '%s', domain %u, as %s", interfaceName().c_str(),
                                static_cast<unsigned>(config_.receiver.domain),
