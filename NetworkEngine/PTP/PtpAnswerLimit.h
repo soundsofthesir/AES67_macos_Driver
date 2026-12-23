@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <iterator>
 #include <map>
+#include <optional>
 
 namespace AES67 {
 namespace Ptp {
@@ -39,6 +40,11 @@ private:
 /// share, and all together have a limit. A request over its address's share
 /// uses up nothing of the common limit.
 ///
+/// It goes by when the requests came, so that those that waited while our
+/// thread was held up are not taken for a flood. That time is never ahead of
+/// now, more than kMaxWaitNs behind it, or before an earlier request's. A wrong
+/// receive time can so neither block the limit nor let more through.
+///
 /// 2000 a second is 2000 devices that ask once a second, which our multicast
 /// answers tell them to, or 250 that ask 8 times. The share is over the
 /// fastest rate PTP profiles use, 128 a second.
@@ -49,19 +55,50 @@ public:
     // A share is unused again 100 ms after its last answer. In 100 ms at most
     // 700 answers go out, so clearing the unused ones always makes room
     static constexpr std::size_t kMaxShares = 1024;
+    static constexpr uint64_t kMaxWaitNs = 1000000000ULL;
+    static constexpr uint64_t kLogEveryNs = 60000000000ULL;
+
+    /// Requests left unanswered, by the limit they were over
+    struct Dropped {
+        uint64_t overShare{0};
+        uint64_t overTotal{0};
+    };
 
     /// @param address The IPv4 address the request came from.
-    bool allow(uint32_t address, uint64_t nowNs) {
+    /// @param receivedNs When it came, and @param nowNs the time now.
+    bool allow(uint32_t address, uint64_t receivedNs, uint64_t nowNs) {
+        const uint64_t earliestNs = nowNs > kMaxWaitNs ? nowNs - kMaxWaitNs : 0;
+        latestNs_ = std::max(latestNs_, std::clamp(receivedNs, earliestNs, nowNs));
+        const uint64_t cameNs = latestNs_;
         const auto found = shares_.find(address);
         Share share = found != shares_.end() ? found->second : Share{};
-        if (!share.allow(nowNs) || !total_.allow(nowNs)) return false;
+        if (!share.allow(cameNs)) {
+            ++dropped_.overShare;
+            return false;
+        }
+        if (!total_.allow(cameNs)) {
+            ++dropped_.overTotal;
+            return false;
+        }
         if (found == shares_.end() && shares_.size() >= kMaxShares) {
             for (auto it = shares_.begin(); it != shares_.end();) {
-                it = it->second.unused(nowNs) ? shares_.erase(it) : std::next(it);
+                it = it->second.unused(cameNs) ? shares_.erase(it) : std::next(it);
             }
         }
         shares_[address] = share;
         return true;
+    }
+
+    /// The requests dropped since this last gave any, if a log line about them
+    /// is due: the first at once, then one every kLogEveryNs. Call regularly.
+    std::optional<Dropped> droppedToLog(uint64_t nowNs) {
+        if (dropped_.overShare + dropped_.overTotal == 0 || (loggedNs_ && nowNs < *loggedNs_ + kLogEveryNs)) {
+            return std::nullopt;
+        }
+        const Dropped dropped = dropped_;
+        dropped_ = Dropped{};
+        loggedNs_ = nowNs;
+        return dropped;
     }
 
     /// How many addresses have a share now (at most kMaxShares).
@@ -70,6 +107,9 @@ public:
 private:
     std::map<uint32_t, Share> shares_;  // of the addresses answered lately
     Total total_;
+    uint64_t latestNs_{0};  // the time the last request counted at
+    Dropped dropped_;       // since the last log line
+    std::optional<uint64_t> loggedNs_;
 };
 
 } // namespace Ptp

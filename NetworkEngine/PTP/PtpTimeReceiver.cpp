@@ -325,6 +325,14 @@ void TimeReceiver::run() {
             rejoinAfterSilence(now);
             lookAtOtherDomains(now);
             if (const auto line = grandmasterWatch_.changeToLog(now)) AES67_NOTICEF("PTP: %s", line->c_str());
+            if (const auto dropped = delayAnswers_.droppedToLog(now)) {
+                AES67_NOTICEF("PTP: Delay_Req left unanswered since the last such line: %llu over the limit of %llu a "
+                              "second for one address, %llu over the limit of %llu a second in all",
+                              static_cast<unsigned long long>(dropped->overShare),
+                              static_cast<unsigned long long>(DelayAnswerLimit::Share::kPerSecond),
+                              static_cast<unsigned long long>(dropped->overTotal),
+                              static_cast<unsigned long long>(DelayAnswerLimit::Total::kPerSecond));
+            }
             publish();
         });
         if (!passed) {
@@ -1030,7 +1038,7 @@ bool TimeReceiver::sendToGroup(Socket& socket, uint16_t port, const std::vector<
 }
 
 void TimeReceiver::answerDelayReq(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {
-    if (!ownMaster_.active() || !delayAnswers_.allow(sourceAddress, nowNanos())) return;
+    if (!ownMaster_.active() || !delayAnswers_.allow(sourceAddress, hostReceiveNs, nowNanos())) return;
     // The way it came: unicast to a slave in hybrid mode, else to the group.
     // The answer carries the request's correction field (IEEE 1588-2008 11.3).
     // Only one to the group gives an interval (13.3.2.11, table 24)
