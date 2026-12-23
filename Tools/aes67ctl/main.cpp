@@ -287,8 +287,10 @@ int status() {
     if (!entries) return kFailed;
     std::vector<const PersistedStreamConfig*> streams;
     for (const auto& entry : *entries) {
-        if (entry.config && entry.config->enabled) streams.push_back(&*entry.config);
+        if (entry.config) streams.push_back(&*entry.config);
     }
+    const size_t unreadable = entries->size() - streams.size();
+    const std::vector<std::string> macAddresses = localIPv4Addresses();
     std::vector<ProbeResult> results(streams.size());
     std::vector<std::thread> probes;
     for (size_t i = 0; i < streams.size(); ++i) {
@@ -299,28 +301,30 @@ int status() {
             const std::string address =
                 NetworkInterfaceDetection::resolveIPv4Address(s.networkInterface, s.sdp.connectionAddress);
             if (!address.empty()) {
-                const bool send = Setup::directionOf({s, {}}) == Setup::Direction::Send;
-                results[i] = probe(s.sdp.connectionAddress, s.sdp.port, address, kProbeTime,
-                                   send ? std::string{} : onlySender(s.sdp));
+                results[i] = probe(s.sdp.connectionAddress, s.sdp.port, address, kProbeTime, filterFor(s, macAddresses));
             }
         });
     }
     for (auto& t : probes) t.join();
 
-    bool allSending = true;
+    bool failing = false;
     for (size_t i = 0; i < streams.size(); ++i) {
         const PersistedStreamConfig& s = *streams[i];
         const bool send = Setup::directionOf({s, {}}) == Setup::Direction::Send;
-        allSending = allSending && !isSilentSend(s, results[i]);
+        failing = failing || isFailing(s, results[i]);
         std::cout << (send ? "send     " : "receive  ") << forLog(s.sdp.connectionAddress, 128) << "  " << s.sdp.numChannels
                   << " ch  " << (send ? "outputs " : "inputs ")
                   << channelRange(s.mapping.deviceChannelStart, s.sdp.numChannels) << "  "
                   << statusText(s, results[i], kProbeTime) << std::endl;
     }
-    if (streams.empty()) std::cout << "no streams in " << streamsPath() << std::endl;
+    if (unreadable > 0) {
+        std::cout << unreadable << (unreadable == 1 ? " entry" : " entries") << " in " << streamsPath()
+                  << " can't be read, and the driver skips " << (unreadable == 1 ? "it" : "them") << std::endl;
+    }
+    if (entries->empty()) std::cout << "no streams in " << streamsPath() << std::endl;
     std::cout << "output   " << (isDefaultOutput() ? "AES67 Device is the default output" : "AES67 Device is not the default output")
               << std::endl;
-    return allSending ? kOk : kFailed;
+    return failing ? kFailed : kOk;
 }
 
 /// After a restart: wait for PTP to lock (if the driver runs it), then report.

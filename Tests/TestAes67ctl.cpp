@@ -294,6 +294,8 @@ void testPacketParsing() {
     CHECK(rtpPayload(withCsrc).first == 16, "CSRCs are skipped");
     CHECK(rtpPayload(rtp({}, 0x40)).second == 0, "not version 2: not RTP");
     CHECK(rtpPayload(std::vector<uint8_t>(5, 0x80)).second == 0, "too short: not RTP");
+    CHECK(rtpPayload(rtp({1, 2, 3, 0, 0, 3}, 0xA0)) == std::make_pair(size_t{12}, size_t{15}), "padding is left out");
+    CHECK(rtpPayload(rtp({1, 2, 3, 0, 0, 0}, 0xA0)).second == 0, "a padding count of 0 is refused, as in the driver");
 }
 
 }  // namespace
@@ -581,12 +583,13 @@ void testPlayCheckInputsAndPackets() {
 void testOtherSender() {
     std::cout << "#107: packets from another device than the stream's source" << std::endl;
     ProbeResult result{true, 0, std::nullopt, ""};
-    CHECK(!countPacket(result, "10.0.0.9", "10.0.0.5") && result.packets == 0 && result.otherSender == "10.0.0.9",
+    const PacketFilter fromDesk{{"10.0.0.5"}, std::nullopt};
+    CHECK(!countPacket(result, "10.0.0.9", 97, 288, fromDesk) && result.packets == 0 && result.otherSender == "10.0.0.9",
           "another sender's packet is not the stream's");
     const ProbeResult onlyOther = result;
-    CHECK(countPacket(result, "10.0.0.5", "10.0.0.5") && result.packets == 1, "its source's is");
+    CHECK(countPacket(result, "10.0.0.5", 97, 288, fromDesk) && result.packets == 1, "its source's is");
     ProbeResult any{true, 0, std::nullopt, ""};
-    CHECK(countPacket(any, "10.0.0.9", "") && any.packets == 1 && any.otherSender.empty(), "without a source, any is");
+    CHECK(countPacket(any, "10.0.0.9", 97, 288, {}) && any.packets == 1 && any.otherSender.empty(), "without a source, any is");
 
     const std::string expected = "no packets from 10.0.0.5, but 10.0.0.9 is sending";
     SDPSession sdp = onOurClock();
@@ -602,7 +605,8 @@ void testOtherSender() {
     got = describeProbe(stream, onlyOther, duration);
     CHECK(got == expected, "status says so: " << got);
     CHECK(describeProbe(stream, result, duration) == "1 packets/s, silent", "and counts only the source's packets");
-    CHECK(describeProbe(stream, {true, 0, std::nullopt, ""}, duration).rfind("no packets (", 0) == 0, "nobody sending");
+    CHECK(describeProbe(stream, {true, 0, std::nullopt, ""}, duration).rfind("no packets in 1 s: ", 0) == 0,
+          "nobody sending");
     CHECK(fromText(stream) == "  from 10.0.0.5", "list and status show the source: " << fromText(stream));
 
     stream.sdp.sourceAddress = "0.0.0.0";
@@ -623,7 +627,7 @@ void testStatusText() {
     send.sdp.direction = "sendonly";
     for (const char* setting : {"en9", "192.0.2.10", "auto"}) {
         send.networkInterface = setting;
-        CHECK(canProbe(send) && isSilentSend(send, {}) && !isSilentSend(send, heard), setting << " is probed");
+        CHECK(canProbe(send) && isFailing(send, {}) && !isFailing(send, heard), setting << " is probed");
         CHECK(statusText(send, heard, duration) == std::string(setting) + "  1000 packets/s, silent",
               "got: " << statusText(send, heard, duration));
     }
@@ -631,15 +635,112 @@ void testStatusText() {
 
     PersistedStreamConfig other = send;
     other.sdp.connectionAddress = "10.0.0.9";
-    CHECK(!canProbe(other) && !isSilentSend(other, {}), "a unicast stream is not probed, and doesn't fail status");
+    CHECK(!canProbe(other) && !isFailing(other, {}), "a unicast stream is not probed, and doesn't fail status");
     CHECK(statusText(other, {}, duration) == "auto  unicast, not probed", "got: " << statusText(other, {}, duration));
     other = send;
     other.networkInterface.clear();
-    CHECK(!isSilentSend(other, {}) && statusText(other, {}, duration) == "default interface, not probed",
+    CHECK(!isFailing(other, {}) && statusText(other, {}, duration) == "default interface, not probed",
           "nor is one without an interface: " << statusText(other, {}, duration));
     other = *savedReceive("239.69.12.1", 2, 0).config;
     other.networkInterface = "en9";
-    CHECK(!isSilentSend(other, {true, 0, std::nullopt, ""}), "a silent receive stream doesn't fail status");
+    CHECK(!isFailing(other, {true, 0, std::nullopt, ""}), "a silent receive stream doesn't fail status");
+
+    send.enabled = false;
+    CHECK(!canProbe(send) && !isFailing(send, {}) && statusText(send, {}, duration) == "disabled",
+          "a disabled stream is called that, and isn't probed: " << statusText(send, {}, duration));
+}
+
+// #575: the driver drops these packets, so status must not call the stream healthy
+void testUnplayablePackets() {
+    std::cout << "#575: packets that the driver can't play" << std::endl;
+    const auto duration = std::chrono::milliseconds(1000);
+    PersistedStreamConfig stream = *savedReceive("239.69.12.1", 2, 0).config;  // L24, 48 kHz, 1 ms, payload type 97
+    const auto hear = [&stream](uint8_t payloadType, size_t bytes) {
+        ProbeResult result{true, 0, std::nullopt, ""};
+        countPacket(result, "10.0.0.5", payloadType, bytes, filterFor(stream, {"10.0.0.2"}));
+        return result;
+    };
+    const auto check = [&](const ProbeResult& result, const std::string& expected) {
+        const std::string got = describeProbe(stream, result, duration);
+        CHECK(got == expected + ": the driver can't play it", "expected <" << expected << ">, got <" << got << ">");
+        CHECK(isFailing(stream, result), "and status fails: " << expected);
+    };
+
+    CHECK(hear(97, 288).packets == 1 && !isFailing(stream, hear(97, 288)), "48 frames of 2 channels fit");
+    check(hear(98, 288), "payload type 98, the stream expects 97");
+    check(hear(97, 1152), "1152 bytes of audio in a packet, the stream expects 288 (48 frames of 2 ch)");
+    check(hear(97, 192), "192 bytes of audio in a packet, the stream expects 288 (48 frames of 2 ch)");
+    check(hear(97, 0), "0 bytes of audio in a packet, the stream expects 288 (48 frames of 2 ch)");
+    check(hear(97, 1501), "more than 1500 bytes of audio in a packet");
+
+    for (const uint8_t rtcp : {72, 73, 74, 75, 76}) {  // sender report to APP, with the marker bit taken off
+        const ProbeResult reports = hear(rtcp, 20);
+        CHECK(reports.packets == 0 && reports.refused.empty() && !isFailing(stream, reports) &&
+                  describeProbe(stream, reports, duration).rfind("no packets in 1 s", 0) == 0,
+              "RTCP alone is no packets: " << describeProbe(stream, reports, duration));
+    }
+    check(hear(71, 288), "payload type 71, the stream expects 97");
+    check(hear(77, 288), "payload type 77, the stream expects 97");
+
+    ProbeResult both = hear(98, 288);
+    countPacket(both, "10.0.0.5", 97, 288, filterFor(stream, {}));
+    CHECK(both.packets == 1 && !isFailing(stream, both) && describeProbe(stream, both, duration) == "1 packets/s, silent",
+          "with packets it can play as well, only those count: " << describeProbe(stream, both, duration));
+
+    stream.sdp.encoding = "L16";
+    CHECK(hear(97, 192).packets == 1 && hear(97, 288).packets == 0, "L16 has 2 bytes a sample");
+    stream.sdp.encoding = "L24";
+    stream.sdp.sampleRate = 44100;
+    CHECK(hear(97, 44 * 6).packets == 1 && hear(97, 45 * 6).packets == 1 && hear(97, 48 * 6).packets == 1,
+          "44.1 kHz packets have 44, 45 or 48 frames, as in the driver");
+    check(hear(97, 46 * 6), "276 bytes of audio in a packet, the stream expects 264-270 or 288 (44-45 or 48 frames of 2 ch)");
+
+    stream.sdp.sourceAddress = "10.0.0.7";
+    CHECK(hear(98, 288).refused.empty() && hear(98, 288).otherSender == "10.0.0.5",
+          "another sender's packets are not judged");
+
+    ProbeResult announced{true, 0, std::nullopt, ""};
+    countPacket(announced, "10.0.0.5", 99, 288, filterFor(onOurClock()));
+    const std::string got = problemsOf(onOurClock(), lockedMac(), [&](const SDPSession&) { return announced; });
+    CHECK(got.rfind("payload type 99, the stream expects ", 0) == 0, "browse says so too: " << got);
+}
+
+// #575: another device's packets don't show that this Mac sends
+void testSendFromThisMac() {
+    std::cout << "#575: a send stream counts only this Mac's packets" << std::endl;
+    const auto duration = std::chrono::milliseconds(1000);
+    PersistedStreamConfig send = *savedReceive("239.69.12.1", 2, 0).config;
+    send.sdp.direction = "sendonly";
+    send.sdp.sourceAddress = "10.0.0.9";  // the driver doesn't use a send stream's saved one
+    const PacketFilter filter = filterFor(send, {"127.0.0.1", "10.0.0.2", "10.0.0.3"});
+
+    ProbeResult result{true, 0, std::nullopt, ""};
+    countPacket(result, "10.0.0.9", 97, 288, filter);
+    std::string got = describeProbe(send, result, duration);
+    CHECK(got == "no packets from this Mac, but 10.0.0.9 is sending" && isFailing(send, result), "got: " << got);
+
+    CHECK(countPacket(result, "10.0.0.3", 97, 288, filter), "any address of this Mac is its own");
+    got = describeProbe(send, result, duration);
+    CHECK(got == "1 packets/s, silent, but 10.0.0.9 sends to this group too" && !isFailing(send, result), "got: " << got);
+
+    ProbeResult reports{true, 0, std::nullopt, ""};
+    CHECK(!countPacket(reports, "10.0.0.3", 72, 20, filter) && !countPacket(reports, "10.0.0.9", 73, 20, filter) &&
+              reports.packets == 0 && reports.otherSender.empty(), "RTCP doesn't show that anyone sends audio");
+
+    ProbeResult unknown{true, 0, std::nullopt, ""};
+    countPacket(unknown, "10.0.0.9", 97, 288, filterFor(send, {}));
+    CHECK(unknown.packets == 1 && unknown.otherSender.empty(), "without this Mac's addresses, no sender is called another");
+}
+
+void testNoPacketsText() {
+    std::cout << "#575: status and browse give the same reasons for no packets" << std::endl;
+    const ProbeResult nothing{true, 0, std::nullopt, ""};
+    const std::string status =
+        describeProbe(*savedReceive("239.69.12.1", 2, 0).config, nothing, std::chrono::milliseconds(1000));
+    CHECK(status == "no packets in 1 s: check the sender and the address, then the switch's IGMP querier, the firewall "
+                    "and this terminal's Local Network permission", "got: " << status);
+    const std::string browse = problemsOf(onOurClock(), lockedMac(), [&](const SDPSession&) { return nothing; });
+    CHECK(browse == status, "got: " << browse);
 }
 
 void testSilentDante() {
@@ -1186,6 +1287,9 @@ int main() {
     testPlayCheckInputsAndPackets();
     testOtherSender();
     testStatusText();
+    testUnplayablePackets();
+    testSendFromThisMac();
+    testNoPacketsText();
     testSilentDante();
     testRavennaUrl();
     testRavennaStreams();

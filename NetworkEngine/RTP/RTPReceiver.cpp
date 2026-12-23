@@ -429,10 +429,7 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     arrivalHostTime_ = arrivalHostTime;
     // Exactly the stream's channels for one packet time (#59): the payload
     // alone can't tell 24 frames of 16 channels from 48 of 8
-    const size_t bytesPerFrame = bytesPerSample_ * sdp_.numChannels;
-    const size_t frames = bytesPerFrame > 0 ? packet.payloadSize / bytesPerFrame : 0;
-    const bool sizeMatches = bytesPerFrame > 0 && packet.payloadSize % bytesPerFrame == 0 &&
-                             acceptsPacketFrames(sdp_, frames) && frames <= kMaxFramesPerPacket;
+    const size_t frames = acceptedPayloadFrames(sdp_, packet.payloadSize);
 
     // Reject a structurally unusable packet before it becomes the timestamp
     // reference. Otherwise a single bad packet (the wrong payload type or a
@@ -440,7 +437,7 @@ void RTPReceiver::processPacket(const RTP::RTPPacket& packet, uint64_t arrivalHo
     // count in continuity_, and the next valid packet is then dropped for a
     // timestamp step that never happened (#144). A forged zero-length packet
     // could do this forever, one real packet at a time.
-    if (!validatePacket(packet) || !packet.payload || !sizeMatches) {
+    if (!validatePacket(packet) || !packet.payload || frames == 0) {
         const bool headerFits = packet.header.version == 2 && packet.header.payloadType == sdp_.payloadType;
         rejectMalformed(packet, headerFits ? MalformedReason::Size : MalformedReason::Header);
         return;
