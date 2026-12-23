@@ -645,7 +645,7 @@ struct FinishStep: View {
                             .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Show in Menu Bar")
-                            Text("Quick access to stream status")
+                            Text("Your streams and whether the driver is loaded")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -693,7 +693,6 @@ struct FinishStep: View {
                 VStack(alignment: .leading, spacing: 4) {
                     TipRow(text: localized("Use Command+N to quickly add streams"))
                     TipRow(text: localized("Import SDP files with Command+O"))
-                    TipRow(text: localized("Click the menu bar icon for quick status"))
                 }
             }
             .padding(.horizontal, 60)

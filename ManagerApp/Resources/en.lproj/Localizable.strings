@@ -274,13 +274,12 @@
 "Saved in the App" = "Saved in the App";
 "Set up streams in the driver with aes67ctl." = "Set up streams in the driver with aes67ctl.";
 "Show in Menu Bar" = "Show in Menu Bar";
-"Quick access to stream status" = "Quick access to stream status";
+"Your streams and whether the driver is loaded" = "Your streams and whether the driver is loaded";
 "Launch at Login" = "Launch at Login";
 "Start automatically when you log in" = "Start automatically when you log in";
 "Quick Tips:" = "Quick Tips:";
 "Use Command+N to quickly add streams" = "Use Command+N to quickly add streams";
 "Import SDP files with Command+O" = "Import SDP files with Command+O";
-"Click the menu bar icon for quick status" = "Click the menu bar icon for quick status";
 "Finish Setup" = "Finish Setup";
 "Launch at Login not changed: %@" = "Launch at Login not changed: %@";
 
