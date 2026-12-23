@@ -52,7 +52,8 @@ struct DiscoveredSession {
 ///
 /// Announcements aren't authenticated (RFC 2974 leaves that optional and no
 /// AES67 device uses it), so any host can add entries. It can change or
-/// delete only those that came from its own address.
+/// delete only those that came from its own address, unless it forges the
+/// sender address of its UDP packets, which nothing here can detect.
 class SAPSessionTable {
 public:
     using Clock = std::chrono::steady_clock;
@@ -84,6 +85,9 @@ public:
     /// The sessions, oldest heard first.
     std::vector<DiscoveredSession> sessions() const;
 
+    /// Whether a session was ever dropped because the table was full
+    bool overflowed() const { return overflowed_; }
+
 private:
     struct Entry {
         DiscoveredSession session;
@@ -94,6 +98,7 @@ private:
 
     Clock::duration timeout_;
     size_t capacity_;
+    bool overflowed_{false};
     std::map<std::string, Entry> entries_;
 };
 
@@ -144,6 +149,10 @@ public:
 
     /// The sessions heard and not yet deleted or timed out.
     std::vector<DiscoveredSession> discoveredSessions() const;
+
+    /// Whether a session was dropped because more than
+    /// SAPSessionTable::kMaxSessions were announced.
+    bool overflowed() const;
 
     /// Parse one SAP packet (RFC 2974). The result has an empty
     /// sessionDescription if the packet isn't SAP version 1 carrying SDP.

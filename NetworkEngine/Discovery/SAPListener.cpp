@@ -185,6 +185,7 @@ SAPSessionTable::Result SAPSessionTable::apply(const SAPAnnouncement& packet, Cl
             return a.second.session.lastHeard < b.second.session.lastHeard;
         });
         entries_.erase(oldest);
+        overflowed_ = true;
     }
     Entry entry;
     entry.session.sdp = *sdp;
@@ -263,6 +264,11 @@ public:
         std::lock_guard<std::mutex> lock(tableMutex_);
         table_.expire(SAPSessionTable::Clock::now());
         return table_.sessions();
+    }
+
+    bool overflowed() {
+        std::lock_guard<std::mutex> lock(tableMutex_);
+        return table_.overflowed();
     }
 
 private:
@@ -367,5 +373,7 @@ void SAPListener::registerUnreadableCallback(const SAPUnreadableCallback& callba
 }
 
 std::vector<DiscoveredSession> SAPListener::discoveredSessions() const { return pimpl_->discoveredSessions(); }
+
+bool SAPListener::overflowed() const { return pimpl_->overflowed(); }
 
 } // namespace AES67

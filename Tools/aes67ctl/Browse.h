@@ -149,8 +149,9 @@ const char* overText(ListedStreams::Over over);
 /// names the same source address. The same stream found in more than one way
 /// counts once if the driver would play it alike from each description, and
 /// the first of those that isn't too long is returned. nullopt with `error` set
-/// if there is no offer, more than one stream or description is left, or the
-/// one that is left is too long.
+/// if there is no offer, more than one stream or description is left, the one
+/// that is left is too long, or more than SAPSessionTable::kMaxSessions came
+/// over RTSP and NMOS, as findSession() keeps no more than one above that.
 std::optional<Offer> pickOffer(const std::vector<Offer>& offers, const std::string& name, std::string* error);
 
 /// The stream named `name` on `interfaceAddress`, announced over SAP or among
@@ -158,8 +159,11 @@ std::optional<Offer> pickOffer(const std::vector<Offer>& offers, const std::stri
 /// found on it, within `timeout` but not before kOtherWaysWait. Without, all
 /// found in the whole of `timeout` are compared, since another device may
 /// announce the same name later. Those found and not read yet by then are
-/// still read, as in browse(). nullopt with `error` set if none is found, or pickOffer() can't tell which.
-/// If only one that can't be read is found, `error` says why. `notRead` gets
+/// still read, as in browse(). nullopt with `error` set if none is found, or
+/// pickOffer() can't tell which.
+/// If only one that can't be read is found, `error` says why. If SAPListener
+/// had to drop a stream, `error` says so and nothing is returned: a flood may
+/// have pushed out the real description and left another. `notRead` gets
 /// the lines for the devices that gave no description, whatever is returned.
 std::optional<Offer> findSession(const std::string& name, const std::string& group,
                                  const std::string& interfaceAddress, std::chrono::seconds timeout,

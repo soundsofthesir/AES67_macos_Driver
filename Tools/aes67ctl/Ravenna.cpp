@@ -76,7 +76,7 @@ RavennaStreams::Found RavennaStreams::take(Clock::time_point now) {
     return found;
 }
 
-RavennaStreams::Found RavennaStreams::finish(std::chrono::milliseconds asking) {
+RavennaStreams::Found RavennaStreams::finish(std::chrono::milliseconds asking, bool stoppedEarly) {
     const auto services = finder_();
     const auto end = Clock::now() + asking;
     Found found;
@@ -95,7 +95,7 @@ RavennaStreams::Found RavennaStreams::finish(std::chrono::milliseconds asking) {
             continue;
         }
         found.failures += notRead(service.addresses.front(), service.name,
-                                  "not read over RTSP in time: try a longer --seconds");
+                                  "not read over RTSP " + outOfTime(stoppedEarly));
     }
     return found;
 }

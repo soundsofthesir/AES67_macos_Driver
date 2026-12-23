@@ -262,6 +262,7 @@ void testCapacity() {
     SAPSessionTable table(SAPSessionTable::kDefaultTimeout, 3);
     const auto t0 = Clock::now();
     for (int i = 0; i < 4; ++i) {
+        CHECK(!table.overflowed(), "a full table has dropped none yet");
         table.apply(announcement(sdpFor("S" + std::to_string(i), 1, "239.69.1." + std::to_string(i),
                                          "o=- " + std::to_string(100 + i) + " "),
                                   static_cast<uint16_t>(i + 1)),
@@ -269,6 +270,7 @@ void testCapacity() {
     }
     const auto sessions = table.sessions();
     CHECK(sessions.size() == 3 && sessions.front().sdp.sessionName == "S1", "S0 is dropped for S3");
+    CHECK(table.overflowed(), "and the table says so (#580)");
 }
 
 void testUnreadableAndZeroOrigin() {

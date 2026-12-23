@@ -877,21 +877,26 @@ void testUnreadableSenders() {
           "a flood pushes out the sender not heard for longest: " << senders.size());
 }
 
-// Announces `sdp` from 127.0.0.1 ten times a second, to the listener on this
-// machine, while it exists
+// Announces each SDP from 127.0.0.1 up to ten times a second, to the listener
+// on this machine, while it exists
 class RepeatedAnnouncement {
 public:
-    explicit RepeatedAnnouncement(const std::string& sdp) {
-        // SAP version 1, no authentication, a hash, and the origin 127.0.0.1
-        const std::string packet = std::string("\x20\x00\x00\x01\x7f\x00\x00\x01", 8) + sdp;
-        thread_ = std::thread([this, packet] {
+    explicit RepeatedAnnouncement(const std::string& sdp) : RepeatedAnnouncement(std::vector<std::string>{sdp}) {}
+    explicit RepeatedAnnouncement(const std::vector<std::string>& sdps) {
+        thread_ = std::thread([this, sdps] {
             const int fd = ::socket(AF_INET, SOCK_DGRAM, 0);
             sockaddr_in to{};
             to.sin_family = AF_INET;
             to.sin_port = htons(SAPListener::Config{}.port);
             to.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
             while (running_) {
-                ::sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+                for (size_t i = 0; i < sdps.size(); ++i) {
+                    // SAP version 1, no authentication, a hash, and the origin 127.0.0.1
+                    const std::string packet = std::string("\x20\x00\x00\x01\x7f\x00\x00\x01", 8) + sdps[i];
+                    ::sendto(fd, packet.data(), packet.size(), 0, reinterpret_cast<const sockaddr*>(&to), sizeof(to));
+                    // So that many don't overrun the listener's socket
+                    if (i % 32 == 31) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                }
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             }
             ::close(fd);
@@ -1041,6 +1046,9 @@ void testRavennaStreams() {
         CHECK(failures == "RAVENNA stream  127.0.0.2  Stage\n"
                           "    not read over RTSP in time: try a longer --seconds\n",
               "without time for it, the device isn't said to have failed: " << failures);
+        const std::string stopped = brief.finish(std::chrono::seconds(0), true).failures;
+        CHECK(stopped == "RAVENNA stream  127.0.0.2  Stage\n    not read over RTSP before the search stopped\n",
+              "nor is a longer time advised when it wasn't used up: " << stopped);
     }
     {
         const std::vector<MdnsService> services{{"Evil\x1b[2J", here, missing.port()}, {"Junk", here, junk.port()}};
@@ -1552,6 +1560,11 @@ void testPickOffer() {
     Offer longOne = offer(Over::Rtsp);
     longOne.session.sdpText.append(kMaxOfferBytes, 'a');
     refused({longOne}, "is over 4096 bytes");
+    std::vector<Offer> many(SAPSessionTable::kMaxSessions, offer(Over::Rtsp));
+    many.push_back(sap);
+    CHECK(pickOffer(many, "Stage", &error), "as many as are kept: " << error);
+    many.push_back(offer(Over::Nmos));
+    refused(many, "more than 256 descriptions of \"Stage\" were found over RTSP and NMOS");
     for (const auto& offers : {std::vector<Offer>{longOne, sap}, std::vector<Offer>{sap, longOne}}) {
         const auto shortOne = pickOffer(offers, "Stage", &error);
         CHECK(shortOne && shortOne->over == Over::Sap, "of two that are alike, the one that isn't too long: " << error);
@@ -1631,6 +1644,17 @@ void testFindSession() {
                   error.find("with another payload type") != std::string::npos &&
                   error.find("over SAP") != std::string::npos && error.find("over RTSP") != std::string::npos,
               "both are listed: " << error);
+    }
+    {
+        // One more stream than the listener keeps
+        std::vector<std::string> sdps{RtspTest::sdpNamed("Stage")};
+        for (size_t i = 0; i < SAPSessionTable::kMaxSessions; ++i) {
+            std::string sdp = RtspTest::sdpNamed("Other");
+            sdps.push_back(sdp.replace(sdp.find("239.69.1.1/"), 11, "239.69.2." + std::to_string(i) + "/"));
+        }
+        const RepeatedAnnouncement flood(sdps);
+        CHECK(!find("Stage", "", rtsp, nmosFinders({})) && error.find("more than 256 streams are announced") == 0,
+              "nothing is taken when some were dropped: " << error);
     }
     differs = true;
     CHECK(!find("Stage", "", rtsp, nmos) && error.find("with another payload type") != std::string::npos,

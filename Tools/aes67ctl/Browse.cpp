@@ -148,6 +148,12 @@ bool isNewerVersion(const DiscoveredSession& a, const DiscoveredSession& b) {
     return !identity.empty() && identity == sapSessionIdentity(b.sdpText);
 }
 
+/// The error when a limit was passed, so the real description may be missing
+std::string tooMany(const std::string& what) {
+    return "more than " + std::to_string(SAPSessionTable::kMaxSessions) + " " + what +
+           ", too many to be sure of the right one; add it by its group, with its port and format";
+}
+
 /// What the driver would do differently for the two descriptions, or empty
 std::string playDifference(const SDPSession& a, const SDPSession& b) {
     if (a.payloadType != b.payloadType) return "payload type";
@@ -377,6 +383,13 @@ const char* overText(ListedStreams::Over over) {
 std::optional<Offer> pickOffer(const std::vector<Offer>& offers, const std::string& name, std::string* error) {
     const std::string quoted = "\"" + forLog(name, kMaxNameLength) + "\"";
     const auto fits = [](const Offer& offer) { return offer.session.sdpText.size() <= kMaxOfferBytes; };
+    const auto wereRead = std::count_if(offers.begin(), offers.end(), [](const Offer& offer) {
+        return offer.over != ListedStreams::Over::Sap;
+    });
+    if (static_cast<size_t>(wereRead) > SAPSessionTable::kMaxSessions) {
+        if (error) *error = tooMany("descriptions of " + quoted + " were found over RTSP and NMOS");
+        return std::nullopt;
+    }
     std::vector<Offer> found;
     std::string differ;
     for (const Offer& offer : offers) {
@@ -448,8 +461,8 @@ std::optional<Offer> findSession(const std::string& name, const std::string& gro
     std::vector<Offer> read;  // over RTSP and NMOS
     const auto keep = [&](const RavennaStreams::Found& found, ListedStreams::Over over) {
         for (const auto& session : sessionsNamed(found.sessions, name, group)) {
-            // As many as the listener keeps, so a flood can't grow memory
-            if (read.size() < SAPSessionTable::kMaxSessions) read.push_back({session, over});
+            // A flood can't grow memory. pickOffer() refuses one over the limit.
+            if (read.size() <= SAPSessionTable::kMaxSessions) read.push_back({session, over});
         }
         for (const auto& stream : found.unreadable) {
             const std::string why = whyUnreadable(stream.sdpText, stream.sourceAddress, stream.problem);
@@ -461,17 +474,25 @@ std::optional<Offer> findSession(const std::string& name, const std::string& gro
     // Without a group, two devices may announce the same name tens of
     // seconds apart, so only the whole wait shows there is one
     const auto start = Clock::now();
+    bool stoppedEarly = false;
     for (auto now = start; now < start + timeout; now = Clock::now()) {
         keep(ravennaStreams.take(now), ListedStreams::Over::Rtsp);
         keep(nmosStreams.take(now), ListedStreams::Over::Nmos);
-        if (!group.empty() && now >= start + kOtherWaysWait && !(read.empty() && announced().empty())) break;
+        stoppedEarly = !group.empty() && now >= start + kOtherWaysWait && !(read.empty() && announced().empty());
+        if (stoppedEarly) break;
         std::this_thread::sleep_for(kPollInterval);
     }
     listener.stop();
     // Side by side, so the two together take no longer than one
-    auto nmosRest = std::async(std::launch::async, [&nmosStreams] { return nmosStreams.finish(); });
-    keep(ravennaStreams.finish(), ListedStreams::Over::Rtsp);
+    auto nmosRest = std::async(std::launch::async, [&nmosStreams, stoppedEarly] {
+        return nmosStreams.finish(kFinishAsking, stoppedEarly);
+    });
+    keep(ravennaStreams.finish(kFinishAsking, stoppedEarly), ListedStreams::Over::Rtsp);
     keep(nmosRest.get(), ListedStreams::Over::Nmos);
+    if (listener.overflowed()) {
+        if (error) *error = tooMany("streams are announced");
+        return std::nullopt;
+    }
 
     std::vector<Offer> offers;
     for (const auto& session : announced()) offers.push_back({session, ListedStreams::Over::Sap});
