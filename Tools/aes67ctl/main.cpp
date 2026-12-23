@@ -481,6 +481,7 @@ int doctor(const Args& args) {
     const auto configured = configuredInterfaces(ptp, entries, interfaceFor);
     Facts facts = gatherFacts(name, groups, configured);
     facts.driver = driverState();
+    facts.autoRoutes = autoRoutes(entries, interfaceFor);
     auto findings = diagnose(facts);
     addFileFindings(findings, ptpPath(), Ptp::Settings::kMaxFileBytes, ptpProblem.str());
     addFileFindings(findings, streamsPath(), StreamConfigManager::kMaxFileBytes, streamsProblem.str());

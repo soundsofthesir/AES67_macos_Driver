@@ -28,7 +28,7 @@ InterfaceInfo interfaceInfo(const std::string& name);
 std::vector<std::string> localIPv4Addresses();
 
 /// Facts for `doctor`. `groups` are checked for a route that bypasses the
-/// interface, `configured` for a bridge and an IPv4 address.
+/// interface, `configured` for a bridge, a link and an IPv4 address.
 Facts gatherFacts(const std::string& interfaceName, const std::vector<std::string>& groups,
                   const std::vector<ConfiguredInterface>& configured = {});
 

@@ -470,6 +470,18 @@ void testSeveralInterfaces() {
     request.direction = Setup::Direction::Send;
     CHECK(replaced("en7").empty(), "and so does one in the other direction");
 
+    // A new stream on en7 is sent from the first address there (#603)
+    request.networkInterface = "en7";
+    const auto replacedSend = [&](const std::string& setting, const std::string& firstAddress) {
+        auto sent = stream(setting, "239.69.1.1");
+        sent.config->sdp.direction = "sendonly";
+        return replacedElsewhereText({sent}, request, resolve, [&](const std::string&) { return firstAddress; });
+    };
+    CHECK(replacedSend("192.0.2.7", "10.0.0.7") == "replaces the stream on en7, address 192.0.2.7",
+          "got: " << replacedSend("192.0.2.7", "10.0.0.7"));
+    CHECK(replacedSend("192.0.2.7", "192.0.2.7").empty(), "nothing if it keeps its address");
+    CHECK(replacedSend("en7", "10.0.0.7").empty(), "nor if it was set to the interface");
+
     const auto withoutAddress = [&](bool isEnabled) {
         Facts facts = healthy();
         facts.interfaceName.clear();
@@ -481,6 +493,38 @@ void testSeveralInterfaces() {
     CHECK(mentions(withoutAddress(true), Finding::Level::Fail, "en7 (streams.json) has no IPv4 address"),
           "doctor names it without --interface");
     CHECK(!hasFailure(withoutAddress(false)), "but not if nothing on it is on");
+
+    const auto withoutLink = [&](bool isEnabled) {
+        Facts facts = healthy();
+        facts.configured = {{"en7", "ptp.json", "", false, isEnabled}};
+        facts.configured[0].withoutLink = true;
+        return diagnose(facts);
+    };
+    CHECK(mentions(withoutLink(true), Finding::Level::Fail, "en7 (ptp.json) is down (no link)"),
+          "a port without a cable that keeps its address");
+    CHECK(!hasFailure(withoutLink(false)), "but not if nothing on it is on");
+
+    // The streams without an interface, on a Mac where a VPN has the route
+    const auto viaVpn = [](const std::string& setting, const std::string&) -> std::string {
+        return setting.empty() || setting == "auto" ? "utun4" : setting;
+    };
+    const std::vector<SavedStreamEntry> moving{stream("auto", "239.69.1.4"), stream("", "239.69.1.5"),
+                                               stream("auto", "239.69.1.4"), stream("auto", "239.69.1.6", false),
+                                               stream("en7", "239.69.1.7"), stream("auto", "192.0.2.9"),
+                                               SavedStreamEntry{std::nullopt, {}}};
+    using Routes = std::vector<std::pair<std::string, std::string>>;
+    CHECK(autoRoutes(moving, viaVpn) == (Routes{{"239.69.1.4", "utun4"}, {"239.69.1.5", "utun4"}}),
+          "each group of an enabled stream without an interface, once");
+    for (const char* given : {"", "en9"}) {
+        Facts facts = healthy();
+        facts.interfaceName = given;
+        facts.autoRoutes = autoRoutes(moving, viaVpn);
+        CHECK(!hasFailure(diagnose(facts)) &&
+                  mentions(diagnose(facts), Finding::Level::Warn, "239.69.1.4 routes via utun4, which looks like a VPN"),
+              "a VPN that takes a stream warns, with --interface <" << given << ">");
+        facts.autoRoutes = autoRoutes(moving, resolve);
+        CHECK(!mentions(diagnose(facts), Finding::Level::Warn, "routes via"), "another network doesn't");
+    }
 }
 
 void testDriverState() {

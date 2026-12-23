@@ -28,6 +28,7 @@ struct ConfiguredInterface {
     bool missing{false}; ///< this Mac has no such interface; `name` is then the setting
     bool enabled{false}; ///< PTP or a stream that uses it is on
     bool withoutIPv4{false};  ///< it is there, but has no IPv4 address
+    bool withoutLink{false};  ///< it is there, but down, such as a port without a cable
 };
 
 /// What silences the device in one direction, as macOS's sound settings have it.
@@ -68,6 +69,8 @@ struct Facts {
     /// group -> the interface the routing table sends it to ("" if unknown)
     std::vector<std::pair<std::string, std::string>> groupRoutes;
     std::vector<ConfiguredInterface> configured;  ///< from the files; may include interfaceName
+    /// As groupRoutes, for the streams without an interface, as autoRoutes() returns them
+    std::vector<std::pair<std::string, std::string>> autoRoutes;
     bool driverInstalled{false};
     bool configDirExists{false};
     bool configDirOwnedByDriver{false};
@@ -95,6 +98,12 @@ std::vector<ConfiguredInterface> configuredInterfaces(const std::optional<Ptp::S
 /// The multicast groups of the saved streams that use `interfaceName` (#605).
 std::vector<std::string> groupsOn(const std::string& interfaceName, const std::vector<SavedStreamEntry>& streams,
                                   const ResolveInterface& resolve);
+
+/// The multicast groups of the enabled streams that are set to no interface,
+/// each once, with the interface the driver uses for them now. A VPN can take
+/// that route, and then the stream too.
+std::vector<std::pair<std::string, std::string>> autoRoutes(const std::vector<SavedStreamEntry>& streams,
+                                                            const ResolveInterface& resolve);
 
 /// The driver's last PTP messages, without the "PTP: " prefix, or "".
 struct PtpLog {

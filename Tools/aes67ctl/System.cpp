@@ -289,10 +289,17 @@ Facts gatherFacts(const std::string& interfaceName, const std::vector<std::strin
     // As AES67_DRIVER_PATH: tests can't make a real bridge without root
     const char* ifconfigPath = usingSystemPaths() ? nullptr : env("AES67_IFCONFIG_PATH");
     if (run({ifconfigPath ? ifconfigPath : "/sbin/ifconfig", "-a"}, &ifconfig) != 0) ifconfig.clear();
+    const auto isUp = [&ifconfig](const InterfaceInfo& info, const std::string& name) {
+        return info.up && !isLinkInactive(ifconfig, name);
+    };
     for (const auto& used : configured) {
         ConfiguredInterface checked = used;
         checked.bridge = bridgeOf(ifconfig, used.name);
-        checked.withoutIPv4 = !used.missing && interfaceInfo(used.name).ipv4.empty();
+        if (!used.missing) {
+            const InterfaceInfo info = interfaceInfo(used.name);
+            checked.withoutIPv4 = info.ipv4.empty();
+            checked.withoutLink = !isUp(info, used.name);
+        }
         facts.configured.push_back(std::move(checked));
     }
 
@@ -300,7 +307,7 @@ Facts gatherFacts(const std::string& interfaceName, const std::vector<std::strin
     if (interfaceName.empty()) return facts;
     const InterfaceInfo info = interfaceInfo(interfaceName);
     facts.interfaceExists = info.exists;
-    facts.interfaceUp = info.up && !isLinkInactive(ifconfig, interfaceName);
+    facts.interfaceUp = isUp(info, interfaceName);
     facts.ipv4 = info.ipv4;
     facts.bridge = bridgeOf(ifconfig, interfaceName);
     for (const auto& group : groups) {

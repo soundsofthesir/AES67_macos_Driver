@@ -131,7 +131,7 @@ aes67ctl doctor --interface en0
 sudo aes67ctl setup --interface en0 --send 239.69.1.2
 ```
 
-`doctor` checks the driver, the interface's link and IPv4 address, whether the interface is bridged (Internet Sharing) and whether a VPN has taken the multicast route of the streams on it. It also checks for a bridge on every interface that `ptp.json` and `streams.json` use, with or without `--interface`. `doctor` fails if the driver isn't loaded, or if an enabled stream or enabled PTP names an interface that the Mac doesn't have, such as an unplugged adapter, or one without an IPv4 address, such as a port without a cable. An interface that is in a bridge makes `doctor` fail, even if the stream or PTP that names it is off. One that is a bridge itself, such as Thunderbolt Bridge, only gets a warning. It only reads.
+`doctor` checks the driver, the interface's link and IPv4 address, whether the interface is bridged (Internet Sharing) and whether a VPN has taken the multicast route of the streams on it. A stream without an interface of its own gets a warning if a VPN has taken its route, because it then moves to the VPN. `doctor` also checks for a bridge on every interface that `ptp.json` and `streams.json` use, with or without `--interface`. `doctor` fails if the driver isn't loaded, or if an enabled stream or enabled PTP names an interface that the Mac doesn't have, such as an unplugged adapter, or one without a link or an IPv4 address, such as a port without a cable. An interface that is in a bridge makes `doctor` fail, even if the stream or PTP that names it is off. One that is a bridge itself, such as Thunderbolt Bridge, only gets a warning. It only reads.
 
 `setup` does these steps in order:
 
@@ -315,7 +315,7 @@ An option or argument that a command doesn't have is an error: `aes67ctl` names 
 
 For scripts, `status` and `doctor` exit with 0 when they find nothing wrong, and with 1 in these cases:
 
-- `status`: while it listened, no packets came from this Mac for an enabled send stream, or the driver can play none of those that came for a receive stream. Also if it can't use `streams.json`. It doesn't check streams that are unicast or name no interface. A silent receive stream or PTP without a lock doesn't change the exit code. A receive stream whose interface the Mac doesn't have gets `interface not found` on its line and doesn't change it either, but it makes `doctor` fail. `setup` ends with the same report and returns its exit code, so it can also exit with 1 after it has set up the streams.
+- `status`: while it listened, no packets came from this Mac for an enabled send stream, or the driver can play none of those that came for a receive stream. Also if it can't use `streams.json`. It doesn't check streams that are unicast or name no interface. A silent receive stream or PTP without a lock doesn't change the exit code. Nor does a receive stream whose interface the Mac doesn't have, which gets `interface not found` on its line, or one whose interface has no address, which gets `interface has no IPv4 address`. Both make `doctor` fail. `setup` ends with the same report and returns its exit code, so it can also exit with 1 after it has set up the streams.
 - `doctor`: a line starts with `FAIL`, as for a `streams.json` or `ptp.json` that it can't use. A line that starts with `warn` doesn't change the exit code. A file that it can't read without `sudo` gets a `warn` line.
 - Both: the driver isn't loaded.
 

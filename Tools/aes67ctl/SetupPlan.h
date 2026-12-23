@@ -9,6 +9,7 @@
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../../NetworkEngine/StreamSetup.h"
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -81,9 +82,14 @@ inline std::string commandWithoutReceive(const Args& args) {
 }
 
 /// "replaces the stream on en7" if adding `request` to `before` replaces a
-/// stream that uses another interface, or "" (#605).
-inline std::string replacedElsewhereText(const std::vector<SavedStreamEntry>& before,
-                                         const Setup::StreamRequest& request, const ResolveInterface& resolve) {
+/// stream that uses another interface, or "" (#605). A send stream set to an
+/// address that isn't its interface's first one is sent from another address
+/// after it (#603), so that one gives "replaces the stream on en7, address 10.0.0.5".
+/// @param firstAddress The address that an interface sends from
+inline std::string replacedElsewhereText(
+    const std::vector<SavedStreamEntry>& before, const Setup::StreamRequest& request, const ResolveInterface& resolve,
+    const std::function<std::string(const std::string& name)>& firstAddress =
+        NetworkInterfaceDetection::getInterfaceIPAddress) {
     std::string names;
     for (const auto& entry : before) {
         if (!entry.config || Setup::directionOf(entry) != request.direction ||
@@ -92,7 +98,13 @@ inline std::string replacedElsewhereText(const std::vector<SavedStreamEntry>& be
         }
         const std::string& setting = entry.config->networkInterface;
         std::string name = resolve(setting, request.group);
-        if (name == request.networkInterface) continue;
+        if (name == request.networkInterface) {
+            if (request.direction != Setup::Direction::Send ||
+                NetworkInterfaceDetection::sendAddress(setting).s_addr == 0 || firstAddress(name) == setting) {
+                continue;
+            }
+            name += ", address " + setting;
+        }
         if (name.empty()) name = NetworkInterfaceDetection::isAuto(setting) ? "the default interface" : setting;
         if (!names.empty()) names += ", ";
         names += forLog(name, 64);

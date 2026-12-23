@@ -28,6 +28,14 @@ void add(std::vector<Finding>& findings, Finding::Level level, std::string text)
     findings.push_back({level, std::move(text)});
 }
 
+/// By the names macOS gives the interfaces of VPNs
+bool isVpn(const std::string& interfaceName) {
+    for (const char* prefix : {"utun", "ipsec", "ppp"}) {
+        if (interfaceName.rfind(prefix, 0) == 0) return true;
+    }
+    return false;
+}
+
 /// `label` is the interface as the finding first shows it.
 void addBridge(std::vector<Finding>& findings, const std::string& name, const std::string& label,
                const std::string& bridge, bool internetSharing) {
@@ -142,6 +150,20 @@ std::vector<std::string> groupsOn(const std::string& interfaceName, const std::v
     return groups;
 }
 
+std::vector<std::pair<std::string, std::string>> autoRoutes(const std::vector<SavedStreamEntry>& streams,
+                                                            const ResolveInterface& resolve) {
+    std::vector<std::pair<std::string, std::string>> routes;
+    for (const auto& entry : streams) {
+        if (!entry.config || !entry.config->enabled) continue;
+        const std::string& setting = entry.config->networkInterface;
+        const std::string& group = entry.config->sdp.connectionAddress;
+        if (!NetworkInterfaceDetection::isAuto(setting) || !Setup::isMulticastIPv4(group)) continue;
+        const std::pair<std::string, std::string> route{group, resolve(setting, group)};
+        if (std::find(routes.begin(), routes.end(), route) == routes.end()) routes.push_back(route);
+    }
+    return routes;
+}
+
 bool runsOtherVersion(const std::string& installed, const std::string& running) {
     return !installed.empty() && !running.empty() && running.rfind(installed + " (", 0) != 0;
 }
@@ -189,8 +211,15 @@ std::vector<Finding> diagnose(const Facts& facts) {
             continue;
         }
         const std::string label = used.name + " (" + used.files + ")";
+        if (used.enabled && used.withoutLink) add(findings, L::Fail, label + " is down (no link)");
         if (used.enabled && used.withoutIPv4) add(findings, L::Fail, label + " has no IPv4 address");
         addBridge(findings, used.name, label, used.bridge, facts.internetSharing);
+    }
+    for (const auto& [group, routed] : facts.autoRoutes) {
+        if (!isVpn(routed)) continue;
+        add(findings, L::Warn,
+            group + " routes via " + routed + ", which looks like a VPN, and the driver uses " + routed +
+                " too, because the stream has no interface of its own. Add the stream again with --interface");
     }
 
     if (facts.interfaceName.empty()) return findings;
