@@ -31,6 +31,7 @@
 #include "../../NetworkEngine/ConfigLock.h"
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
+#include "../../NetworkEngine/PTP/PtpLogLines.h"
 #include "../../NetworkEngine/PTP/PtpSettings.h"
 #include "../../NetworkEngine/ReadFile.h"
 #include "../../NetworkEngine/StreamSetup.h"
@@ -430,7 +431,7 @@ int statusAfterRestart(const std::optional<Ptp::Settings>& ptp) {
         const auto deadline = std::chrono::steady_clock::now() + kLockTimeout;
         const std::string started = coreAudioStartTime();
         while (std::chrono::steady_clock::now() < deadline) {
-            if (lastPtpLog(started).lock.rfind("locked", 0) == 0) break;
+            if (Ptp::LogLines::startsWith(lastPtpLog(started).lock, Ptp::LogLines::kLocked)) break;
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }
     }
