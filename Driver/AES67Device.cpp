@@ -685,7 +685,7 @@ bool AES67Device::IsChannelName(AudioObjectID objectID, const AudioObjectPropert
 }
 
 bool AES67Device::IsWantsControlsRestored(AudioObjectID objectID, const AudioObjectPropertyAddress* address) const {
-    return address && objectID == GetID() && address->mSelector == kAudioDevicePropertyWantsControlsRestored &&
+    return address && objectID == GetID() && address->mSelector == kWantsControlsRestoredSelector &&
            address->mScope == kAudioObjectPropertyScopeGlobal && address->mElement == kAudioObjectPropertyElementMain;
 }
 
