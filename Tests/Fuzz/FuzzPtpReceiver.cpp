@@ -54,6 +54,9 @@ std::atomic<bool>* keepRunning = nullptr;    // the receiver's own flag
 
 uint64_t fuzzHostTime() { return AES67::HostTimebase::current().nanosToTicks(nowNs); }
 
+/// The input has no sleep. The machine's own must not change a run
+uint64_t fuzzHostTimeAsleep() { return 0; }
+
 /// Each pass of the loop starts with poll(): this one is the last
 int fuzzPoll(pollfd*, nfds_t, int) {
     *keepRunning = false;
@@ -70,13 +73,16 @@ bool fuzzGuarded(const char*, Body&& body) {
 } // namespace
 
 // Its host clock is a function of its own file, so the file is included here
-// with three calls renamed: the host clock, poll() and the guard around a pass.
+// with four calls renamed: the host clock, how long the machine has slept, poll()
+// and the guard around a pass.
 // It still reads the system clock, once each time it becomes the grandmaster
 #define hostTimeNow fuzzHostTime
+#define hostTimeAsleepNanos fuzzHostTimeAsleep
 #define poll fuzzPoll
 #define runGuarded fuzzGuarded
 #include "../../NetworkEngine/PTP/PtpTimeReceiver.cpp"
 #undef hostTimeNow
+#undef hostTimeAsleepNanos
 #undef poll
 #undef runGuarded
 
