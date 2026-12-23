@@ -25,14 +25,18 @@ sed -e 's#/usr/sbin/tcpdump#tcpdump#' -e 's#/usr/bin/log#log#' \
 if grep -Eq '/(usr/)?s?bin/(tcpdump|log)' "$SCRIPT"; then echo "  FAIL: a real tcpdump or log is left in the copy"; exit 1; fi
 fake() { printf '#!/bin/bash\n%s\n' "$2" >"$WORK/bin/$1"; chmod +x "$WORK/bin/$1"; }
 export CALLS="$WORK/calls"
-mkdir "$WORK/driver" "$WORK/crashes"
+mkdir -p "$WORK/driver" "$WORK/crashes/Retired"
 echo '{"payloadType": 98}' >"$WORK/driver/streams.json"
 echo '{"domain": 0}' >"$WORK/driver/ptp.json"
 seq -f "keepalive line %g." 1 60 >"$WORK/keepalive.log"
 echo "private contents" | tee "$WORK/crashes/coreaudiod-2026-12-20-101112.ips" \
     "$WORK/crashes/com.apple.audio.Core-Audio-Driver-Service_2026-12-21-101112_Toms-Mac.home.example.cpu_resource.diag" \
     "$WORK/crashes/coreaudiod_2026-12-19-101112_Toms-Mac.home.diag" \
+    "$WORK/crashes/com.apple.audio.DriverHelper-2026-12-18-101112.ips" \
     "$WORK/crashes/Safari-2026-12-22-101112.ips" >/dev/null
+echo "private contents /Library/Audio/Plug-Ins/HAL/AES67Driver.driver" |
+    tee "$WORK/crashes/Core Audio Driver (AES67Driver.driver)-2026-12-22-101112.ips" \
+        "$WORK/crashes/Retired/com.apple.audio.Core-Audio-Driver-Service.helper_2026-12-17-101112_Toms-Mac.home.ips" >/dev/null
 hour=3600
 STARTED=$(($(date +%s) - 3 * hour))
 export STARTED
@@ -114,7 +118,9 @@ check "each send stream is described, and no receive stream" '[ "$(grep -c "^aes
 check "with the reason if there is no description" 'grep -q "^a=recvonly$" "$first/report.txt" && grep -q "(exit code 3)" "$first/report.txt"'
 check "a description leaves out the hardware address" 'grep -q "localmac=(left out)" "$first/report.txt" && ! grep -q 02-00-00 "$first/report.txt"'
 check "the last 50 lines of the keepalive log are in the report" 'grep -q "keepalive line 11\." "$first/report.txt" && grep -q "keepalive line 60\." "$first/report.txt" && ! grep -q "keepalive line 10\." "$first/report.txt"'
-check "crash reports of Core Audio are named" 'grep -q "^coreaudiod-2026-12-20-101112.ips$" "$first/report.txt" && grep -q "Core-Audio-Driver-Service_2026-12-21-101112.cpu_resource.diag$" "$first/report.txt" && grep -q "^coreaudiod_2026-12-19-101112.diag$" "$first/report.txt"'
+check "crash reports of Core Audio are named" 'grep -q "^coreaudiod-2026-12-20-101112.ips  " "$first/report.txt" && grep -q "Core-Audio-Driver-Service_2026-12-21-101112.cpu_resource.diag  " "$first/report.txt" && grep -q "^coreaudiod_2026-12-19-101112.diag  " "$first/report.txt"'
+check "also those of the other helper, and in Retired" 'grep -q "^com.apple.audio.DriverHelper-2026-12-18-101112.ips  " "$first/report.txt" && grep -q "^Retired/com.apple.audio.Core-Audio-Driver-Service.helper_2026-12-17-101112.ips  " "$first/report.txt"'
+check "each says whether it mentions the driver" '[ "$(grep -c "  mentions AES67Driver: yes$" "$first/report.txt")" = 2 ] && [ "$(grep -c "  mentions AES67Driver: no$" "$first/report.txt")" = 4 ] && grep -q "^Core Audio Driver (AES67Driver.driver)-2026-12-22-101112.ips  mentions AES67Driver: yes$" "$first/report.txt" && grep -q "^Retired/.*: yes$" "$first/report.txt"'
 check "without their contents, the Mac's name or other apps" '! grep -Eq "private contents|Toms-Mac|home|Safari" "$first/report.txt"'
 check "the last lines name the hardware addresses" 'grep -q "hardware addresses" "$WORK/out"'
 check "a short report can be pasted" '! grep -q "too long" "$WORK/out"'
@@ -130,6 +136,17 @@ check "PTP and SAP are captured whole" 'grep -q "tcpdump -i en7 -n -s 0 -w - udp
 check "a stream is captured without its audio" 'grep -q "tcpdump -i en7 -n -s 54 -w - udp and dst host 239.69.1.2 and dst port 5006" "$CALLS"'
 check "browse listens during the capture" 'grep -q "browse --interface en7 --seconds 1" "$CALLS" && [ -s "$folder/browse.txt" ]'
 check "--minutes sets how much log is read" 'about "$(ago --info)" 300'
+
+mv "$WORK/crashes" "$WORK/crashes.kept"
+mkdir "$WORK/crashes"
+run --interface en7
+check "no crash reports and no Retired folder is \"none\"" 'grep -A1 "^== Crash reports" "$folder/report.txt" | grep -q "^none$"'
+echo "AES67Driver" >"$WORK/crashes/coreaudiod-2026-12-20-101112.ips"
+chmod 000 "$WORK/crashes/coreaudiod-2026-12-20-101112.ips"
+run --interface en7
+check "a crash report that can't be read is not a no" 'grep -q "^coreaudiod-.*  mentions AES67Driver: can.t be read$" "$folder/report.txt"'
+rm -rf "$WORK/crashes"
+mv "$WORK/crashes.kept" "$WORK/crashes"
 
 STARTED=$(($(date +%s) - 72 * hour)) run --interface en7
 check "the log is searched for at most 24 hours" 'about "$(ago --end)" $((24 * hour))'

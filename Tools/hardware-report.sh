@@ -165,15 +165,36 @@ descriptions() {
         done | tr -d '\r' | sed 's/localmac=.*/localmac=(left out)/'
 }
 
-# Names only, because the contents can be private. Some names end with the
-# Mac's name, which can have dots in it and is cut off.
+# mentions_driver FILE: other makers' drivers run in processes with the same
+# name, so the name alone doesn't show whose crash it was
+mentions_driver() {
+    LC_ALL=C grep -qF AES67Driver "$1" 2>/dev/null
+    case $? in
+        0) echo "yes" ;;
+        1) echo "no" ;;
+        *) echo "can't be read" ;;
+    esac
+}
+
+# Names, and whether each file mentions the driver, but no contents, because
+# they can be private. Some names end with the Mac's name, which can have dots
+# in it and is cut off. macOS moves older files to Retired.
 crash_reports() {
-    local reports="/Library/Logs/DiagnosticReports" names
+    local reports="/Library/Logs/DiagnosticReports" folder file name found=""
     [ -r "$reports" ] || { echo "$reports can't be read with this account"; return 1; }
-    names=$(find "$reports" -maxdepth 1 \( -iname '*coreaudiod*' -o -iname '*core*audio*driver*' \) |
-        sed -E -e 's#.*/##' -e 's/([0-9]{6})_.*(\.[a-z]+_resource\.[a-z]+)$/\1\2/' \
-            -e 's/([0-9]{6})_.*(\.[^.]*)$/\1\2/')
-    echo "${names:-none}"
+    for folder in "$reports" "$reports/Retired"; do
+        [ -d "$folder" ] || continue
+        [ -r "$folder" ] || { echo "$folder can't be read with this account"; continue; }
+        while IFS= read -r file; do
+            name=$(sed -E -e 's#.*/##' -e 's/([0-9]{6})_.*(\.[a-z]+_resource\.[a-z]+)$/\1\2/' \
+                -e 's/([0-9]{6})_.*(\.[^.]*)$/\1\2/' <<<"$file")
+            [ "$folder" = "$reports" ] || name="Retired/$name"
+            echo "$name  mentions AES67Driver: $(mentions_driver "$file")"
+            found=1
+        done < <(find "$folder" -maxdepth 1 -type f \( -iname '*coreaudiod*' -o \
+            -iname '*core*audio*driver*' -o -iname '*audio*driverhelper*' \))
+    done
+    [ -n "$found" ] || echo "none"
 }
 
 echo "Collecting. This can take a few minutes if Core Audio has run for days."
@@ -198,7 +219,7 @@ echo "Collecting. This can take a few minutes if Core Audio has run for days."
     keepalive_log=/var/log/aes67driver-keepalive.log
     [ ! -f "$keepalive_log" ] ||
         section "Keepalive log file of versions up to 0.1.0 alpha 5, last 50 lines" tail -n 50 "$keepalive_log"
-    section "Crash reports of Core Audio, names only" crash_reports
+    section "Crash reports of Core Audio, without their contents" crash_reports
 } >"$folder/report.txt"
 
 # capture FILE SNAPLEN FILTER: packets for $seconds. Root only runs tcpdump:
