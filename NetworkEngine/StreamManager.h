@@ -7,6 +7,7 @@
 #include "../Driver/SDPParser.h"
 #include "StreamChannelMapper.h"
 #include "StreamConfig.h"
+#include "Control/ControlMessages.h"
 #include "RTP/GroupRejoin.h"
 #include "RTP/RTPReceiver.h"
 #include "RTP/RtcpReporter.h"
@@ -172,6 +173,12 @@ public:
     /// A running stream's mapping (a saved stream's is in getStreamsNotLoaded()).
     std::optional<ChannelMapping> getMapping(const StreamID& id) const;
 
+    /// A name for each of the device's channels in one direction: the running
+    /// stream's name and the channel's number in it ("Stage box 1"), or only
+    /// the name for a 1-channel stream. A channel no running stream uses, or
+    /// whose stream has no name, has its device channel number, from 1.
+    std::vector<std::string> channelNames(Direction direction) const;
+
     /// The running streams' mappings in one direction.
     std::vector<ChannelMapping> getAllMappings(Direction direction) const;
 
@@ -188,8 +195,8 @@ public:
     /// Live statistics of a stream's receiver or transmitter.
     std::optional<StatisticsSnapshot> getStreamStatistics(const StreamID& id) const;
 
-    /// A send stream's RTCP reports. nullopt if it has none: RTCP is off, or
-    /// the stream isn't sending.
+    /// A stream's RTCP reports. nullopt if it has none: RTCP is off, or the
+    /// stream isn't running.
     std::optional<RtcpSession::Status> getRtcpStatus(const StreamID& id) const;
 
     /// Streams restarted because their interface changed (address, link,
@@ -200,6 +207,9 @@ public:
     /// timer: 1 s after the failure, then twice as long after each failed
     /// try, up to 30 s. A receiver is tried only while IO runs.
     uint64_t getStartRetryCount() const { return startRetries_.load(); }
+
+    /// Whether a receive stream with this ClockSourceSetting::streamKey() is loaded.
+    bool hasReceiveStream(const std::string& streamKey) const;
 
     /// Times receive streams left a silent multicast group and joined it
     /// again (GroupRejoin), over all groups.
@@ -291,11 +301,16 @@ public:
         Direction direction{Direction::Receive};
         uint16_t deviceChannelStart{0};
         uint16_t deviceChannelCount{0};
-        std::string reason;  ///< why validation refused it (as addStream() would); empty otherwise
+        std::string reason;  ///< why it isn't running, in words for the user
     };
 
     /// The saved streams that aren't running. removeStream() takes their IDs.
     std::vector<SavedStreamInfo> getStreamsNotLoaded() const;
+
+    /// Every stream, for the "aesl" message: the loaded ones, then the saved
+    /// ones not loaded in file order. One that isn't running says why, with
+    /// the reason of its last try. A receiver that only waits for IO has none.
+    std::vector<Control::ListedStream> listStreams() const;
 
     /// Persist all current streams to disk.
     bool saveAllStreams();
@@ -351,6 +366,13 @@ public:
         compatibleRatesChangedCallback_ = std::move(callback);
     }
 
+    /// Register a callback for after streams were added, removed or moved to
+    /// other channels, when channelNames() may have changed. It runs as the
+    /// one above does, and must not throw.
+    void setStreamsEditedCallback(std::function<void()> callback) {
+        streamsEditedCallback_ = std::move(callback);
+    }
+
     /// Set the callback for a stream that started, failed to start or moved to
     /// other channels.
     void setStreamStatusCallback(StreamCallback callback) {
@@ -398,14 +420,17 @@ private:
         // that try (zero while the stream runs)
         std::chrono::steady_clock::time_point retryAt{};
         std::chrono::milliseconds retryDelay{0};
-        // RX: lost, malformed, late, early, foreign, missed playout.
+        std::string startFailure;      // why the last start failed; empty while the stream runs
+        // RX: lost, malformed, late, early, foreign, missed playout, and RTCP
+        // reports of packets that never came.
         // TX: send errors, skipped
-        TroubleLog<6> troubleLog;
+        TroubleLog<7> troubleLog;
     };
 
     // Holds streamsMutex_ while streams are added, removed or moved. After
-    // unlocking it saves the edit if autoSaveIfEnabled() asked for that, then
-    // calls compatibleRatesChangedCallback_ if the edit changed the rates.
+    // unlocking it saves the edit if autoSaveIfEnabled() asked for that, calls
+    // compatibleRatesChangedCallback_ if the edit changed the rates, then
+    // calls streamsEditedCallback_.
     class StreamsEditLock {
     public:
         // updateMapping() uses it too. Last of all, after unlocking, the
@@ -464,6 +489,7 @@ private:
     void notifyStreamRemoved(const StreamInfo& info);
     void setStreamRunning(ManagedStream& managed, bool running);  // caller holds streamsMutex_
     static void scheduleStartRetry(ManagedStream& managed);
+    static std::string startFailureOf(const ManagedStream& managed);  // after a start that failed; never empty
     static StreamInfo liveInfo(const ManagedStream& managed);  // caller holds streamsMutex_
     void checkRefClock(ManagedStream& managed);                      // caller holds streamsMutex_
     void noteUncheckableRefClock(const SDPSession& sdp);             // caller holds streamsMutex_
@@ -473,11 +499,13 @@ private:
     // running or has no address (caller holds streamsMutex_)
     void announceTx(const StreamID& id, ManagedStream& managed);
 
-    // Send RTCP reports for a TX stream while it runs, if RTCP is on. The
-    // reporter reads the transmitter: call stopRtcp() before deleting it
+    // Send RTCP reports for a stream while it runs, if RTCP is on. The reporter
+    // reads the transmitter or receiver: call stopRtcp() before deleting it
     // (both: caller holds streamsMutex_)
     void followRtcp(const StreamID& id, const ManagedStream& managed);
     void stopRtcp(const StreamID& id);
+    // Reports again for a stream that gave its RTCP port up to one on `port`
+    void followRtcpBefore(uint16_t port);  // caller holds streamsMutex_
 
     // An interface streams use changed: restart those streams on it as it
     // is now (called on the network monitor's thread). With auto only those on
@@ -500,8 +528,9 @@ private:
     struct KeptStream {
         SavedStreamEntry entry;
         bool channelsReserved{false};
-        std::string reason;  // why it was refused, when validation refused it
+        std::string reason;  // why it didn't load, if that was tried
     };
+    std::string notRunningReason(const KeptStream& kept) const;  // caller holds streamsMutex_
 
     // Configuration helpers (all: caller holds streamsMutex_)
     bool loadSavedStream(const PersistedStreamConfig& config, std::string* reasonOut = nullptr);
@@ -514,12 +543,13 @@ private:
     // Saving (both: caller holds fileMutex_ and not streamsMutex_)
     void savePendingEdits();
     bool saveAllStreamsInternal();
+    static PersistedStreamConfig persistedConfig(const ManagedStream& managed);  // caller holds streamsMutex_
 
     // Data members
     RxContext rxContext_;                   // RTP receivers place audio here (Network → Core Audio)
     TxContext txContext_;                   // RTP transmitters send from here (Core Audio → Network)
     SAPAnnouncer announcer_;                // announces TX streams while they run
-    const std::unique_ptr<RtcpReporter> rtcp_;  // reports on TX streams while they run; null unless streams.json asks
+    const std::unique_ptr<RtcpReporter> rtcp_;  // reports on streams while they run; null unless streams.json asks
     std::mt19937 sessionIdRandom_{std::random_device{}()};  // guarded by streamsMutex_
     StreamChannelMapper inputMapper_;   // RX streams -> device input channels
     StreamChannelMapper outputMapper_;  // TX streams <- device output channels
@@ -551,6 +581,9 @@ private:
     // it: no save may replace it, even once it is repaired (#157). Guarded by
     // fileMutex_
     bool savedFileNotLoaded_{false};
+    // We loaded or wrote the file, so we hold every stream in it. False until
+    // the first load or save. Guarded by fileMutex_
+    bool savedFileIsOurs_{false};
 
     // IO lifecycle state — true when Core Audio IO is active (StartIO/StopIO)
     std::atomic<bool> ioActive_{false};
@@ -578,6 +611,7 @@ private:
     bool deliveringStreamEvents_{false};    // a thread is, and takes new ones too
     std::atomic<bool> hasStreamEvents_{false};  // from the first one queued until all are delivered
     std::function<void()> compatibleRatesChangedCallback_;
+    std::function<void()> streamsEditedCallback_;
 };
 
 } // namespace AES67

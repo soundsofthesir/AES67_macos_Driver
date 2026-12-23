@@ -9,6 +9,7 @@
 //
 
 #include "RxTestSupport.h"
+#include "SocketFaults.h"
 #include "TestPorts.h"
 #include "TestWait.h"
 #include "../Driver/AudioThreadPriority.h"
@@ -31,6 +32,10 @@
 #include <numeric>
 #include <sstream>
 #include <algorithm>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <os/log.h>
+#include <sys/resource.h>
 #include <sys/select.h>
 #include <unistd.h>
 
@@ -41,6 +46,16 @@ using namespace AES67::RTP;
 // second copy running at the same time takes another lane (TestPorts.h, #254).
 static uint16_t testPort(int lane0Port) {
     return AES67::TestSupport::rowPort(AES67::TestSupport::kIntegrationAudioPathRtpRow, lane0Port);
+}
+
+// Counts the log calls in this binary: the log macros ask this first, then
+// format the text.
+static std::atomic<int> logCalls{0};
+extern "C" bool os_log_type_enabled(os_log_t log, os_log_type_t type) {
+    ++logCalls;
+    static const auto real =
+        reinterpret_cast<bool (*)(os_log_t, os_log_type_t)>(dlsym(RTLD_NEXT, "os_log_type_enabled"));
+    return real(log, type);
 }
 
 // Test result counter
@@ -596,13 +611,12 @@ bool testEncodingRoundTrip() {
         L16Codec::encode(original.data(), numSamples, encoded.data());
         L16Codec::decode(encoded.data(), encoded.size(), decoded.data());
 
-        // Verify L16 precision: within 1 LSB. The sine peaks at exactly +1.0,
-        // which has no int16 code, so the worst error is exactly 1 LSB.
+        // At most one step, which only the sine's +1.0 reaches: it has no code
         double maxError = 0.0;
         for (size_t i = 0; i < numSamples; ++i) {
             maxError = std::max(maxError, static_cast<double>(std::abs(decoded[i] - original[i])));
         }
-        TEST_ASSERT(maxError <= 1.0 / 32768.0, "L16 round-trip error should be <= 1 LSB");
+        TEST_ASSERT(maxError <= 1.0 / 32768.0, "L16 round-trip error should be at most one step");
     }
 
     // L24 round-trip via codec
@@ -613,12 +627,12 @@ bool testEncodingRoundTrip() {
         L24Codec::encode(original.data(), numSamples, encoded.data());
         L24Codec::decode(encoded.data(), encoded.size(), decoded.data());
 
-        // Verify L24 precision: within 1 LSB (same +1.0 peak as above)
+        // At most one step, as for L16
         double maxError = 0.0;
         for (size_t i = 0; i < numSamples; ++i) {
             maxError = std::max(maxError, static_cast<double>(std::abs(decoded[i] - original[i])));
         }
-        TEST_ASSERT(maxError <= 1.0 / 8388608.0, "L24 round-trip error should be <= 1 LSB");
+        TEST_ASSERT(maxError <= 1.0 / 8388608.0, "L24 round-trip error should be at most one step");
     }
 
     std::cout << "PASS" << std::endl;
@@ -982,6 +996,57 @@ bool testReceiverCountsUnreadableDatagrams() {
 }
 
 // ============================================================================
+// Test 9e2: Malformed packets are counted, never logged by the receive thread (#154)
+// ============================================================================
+
+bool testMalformedFloodIsNotLogged() {
+    std::cout << "Test: A flood of malformed packets logs nothing from the receive thread... ";
+
+    const uint16_t port = testPort(15120);
+    SDPSession sdp = createTestSDP("Flooded RX", "239.69.69.40", port, 2, "L24");
+    ChannelMapping mapping = createTestMapping(StreamID::generate(), "Flooded RX", 2, 0);
+    TestSupport::RxHarness harness;
+    RTPReceiver receiver(sdp, mapping, harness.context());
+    const int beforeStart = logCalls;
+    TEST_ASSERT(receiver.start(), "The receiver should start");
+    TEST_ASSERT(logCalls > beforeStart, "The start is logged, so the test sees log calls");
+    TEST_ASSERT(receiver.lastMalformedText().empty(), "Nothing malformed yet");
+    const auto lastWas = [&](const std::string& text) {
+        return TestWait::waitUntil([&] { return receiver.lastMalformedText() == text; });
+    };
+
+    TestSupport::LoopbackSender sender("239.69.69.40", port);
+    const std::vector<uint8_t> tooShort(4, 0x80);
+    sender.sendRaw(tooShort.data(), tooShort.size());
+    TEST_ASSERT(TestSupport::waitForDatagrams(receiver, 1), "The short datagram should be counted");
+    TEST_ASSERT(lastWas("not a whole RTP packet"), "Got: " << receiver.lastMalformedText());
+
+    // In batches the socket's buffer holds, so that every packet is read
+    const int beforeFlood = logCalls;
+    std::vector<uint8_t> wrongType(12 + 48 * 2 * 3, 0);
+    wrongType[0] = 0x80;
+    wrongType[1] = 100;
+    for (uint64_t batch = 1; batch <= 10; ++batch) {
+        for (int i = 0; i < 100; ++i) sender.sendRaw(wrongType.data(), wrongType.size());
+        TEST_ASSERT(TestSupport::waitForDatagrams(receiver, 1 + batch * 100), "Every packet should be counted");
+    }
+    TEST_ASSERT(logCalls == beforeFlood, "1000 malformed packets made " << logCalls - beforeFlood << " log calls");
+    const std::string expectedType =
+        "RTP version 2, payload type 100, expected 2 and " + std::to_string(sdp.payloadType);
+    TEST_ASSERT(lastWas(expectedType), "Got: " << receiver.lastMalformedText());
+
+    sender.sendL24(0, 0, 2, 0.25f, 0x12345678, 24);
+    TEST_ASSERT(TestSupport::waitForDatagrams(receiver, 1002), "The half packet should be counted");
+    TEST_ASSERT(lastWas("144 bytes of audio, expected 48 to 48 frames of 2 channels"),
+                "Got: " << receiver.lastMalformedText());
+    receiver.stop();
+    TEST_ASSERT(receiver.getStatistics().malformedPackets == 1002, "All of them are malformed");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+// ============================================================================
 // Test 9f: Only the stream's own packets are accepted (#107)
 // ============================================================================
 
@@ -1244,6 +1309,142 @@ bool testReceiverReportsMargins() {
 // Main Test Runner
 // ============================================================================
 
+// ============================================================================
+// Test 13: The receive socket (#154)
+// ============================================================================
+
+bool testReceiverWorksWithAHighDescriptor() {
+    std::cout << "Test: A receiver works with a descriptor select() has no room for... ";
+
+    rlimit before{};
+    TEST_ASSERT(getrlimit(RLIMIT_NOFILE, &before) == 0, "The descriptor limit should be readable");
+    rlimit raised = before;
+    raised.rlim_cur = std::max<rlim_t>(before.rlim_cur, FD_SETSIZE + 256);
+    TEST_ASSERT(setrlimit(RLIMIT_NOFILE, &raised) == 0, "The descriptor limit should rise");
+    std::vector<int> fillers;
+    int last = 0;
+    while (last >= 0 && last < FD_SETSIZE) {
+        last = open("/dev/null", O_RDONLY);
+        if (last >= 0) fillers.push_back(last);
+    }
+
+    const uint16_t port = testPort(15122);
+    TestSupport::RxHarness harness;
+    RTPReceiver receiver(createTestSDP("High RX", "239.69.69.41", port, 2, "L24"),
+                         createTestMapping(StreamID::generate(), "High RX", 2, 0), harness.context());
+    const bool started = receiver.start();
+    const int fd = receiver.socket().getFd();
+    TestSupport::LoopbackSender sender("239.69.69.41", port);
+    sendRun(sender, 10, 0x12345678);
+    const bool heard = TestSupport::waitForDatagrams(receiver, 10);
+    receiver.stop();
+    for (const int filler : fillers) close(filler);
+    setrlimit(RLIMIT_NOFILE, &before);
+
+    TEST_ASSERT(started && fd >= FD_SETSIZE, "The receiver should start with a high descriptor (got " << fd << ")");
+    TEST_ASSERT(heard, "It should receive (got " << receiver.getStatistics().packetsReceived << " packets)");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+bool testReceiverDoesNotSpinOnErrors() {
+    std::cout << "Test: A socket error does not make the receive loop spin... ";
+
+    const uint16_t port = testPort(15124);
+    TestSupport::RxHarness harness;
+    RTPReceiver receiver(createTestSDP("Failing RX", "239.69.69.42", port, 2, "L24"),
+                         createTestMapping(StreamID::generate(), "Failing RX", 2, 0), harness.context());
+    TEST_ASSERT(receiver.start(), "The receiver should start");
+    for (const short events : {short{0}, short{POLLERR}, short{POLLHUP}, short{POLLNVAL}}) {
+        const auto start = std::chrono::steady_clock::now();
+        TestSupport::FailPolls fail(events);
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        const int calls = TestSupport::pollCalls;
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+        // At least 1 ms apart, and one call may have begun before
+        TEST_ASSERT(calls > 0 && calls <= ms.count() + 2,
+                    calls << " calls of poll() in " << ms.count() << " ms with events " << events);
+    }
+
+    TestSupport::LoopbackSender sender("239.69.69.42", port);
+    sendRun(sender, 10, 0x12345678);
+    TEST_ASSERT(TestSupport::waitForDatagrams(receiver, 10), "It should receive again once the errors are over");
+    receiver.stop();
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+SDPSession bufferTestSDP(uint16_t port, uint16_t channels, double ptime) {
+    SDPSession sdp = createTestSDP("Buffer RX", "239.69.69.43", port, channels, "L24");
+    sdp.ptime = ptime;
+    sdp.framecount = framesPerPacket(sdp);
+    return sdp;
+}
+
+bool testReceiveBufferFitsTheStream() {
+    std::cout << "Test: The receive buffer is sized for the stream... ";
+
+    const uint16_t port = testPort(15126);
+    const auto bytes = [&](uint16_t channels, double ptime) {
+        return RTPReceiver::receiveBufferBytes(bufferTestSDP(port, channels, ptime));
+    };
+    // 0.25 s x (audio bytes + 640 for each packet) per second
+    TEST_ASSERT(bytes(8, 1.0) == 448000, "8 channels at 1 ms: got " << bytes(8, 1.0));
+    TEST_ASSERT(bytes(8, 0.125) == 1568000, "8 channels at 125 us: got " << bytes(8, 0.125));
+    TEST_ASSERT(bytes(2, 1.0) == RTPReceiver::kMinReceiveBufferBytes, "2 channels: got " << bytes(2, 1.0));
+    TEST_ASSERT(bytes(83, 0.125) == RTPSocket::kMaxReceiveBufferBytes, "83 channels: got " << bytes(83, 0.125));
+
+    TestSupport::RxHarness harness;
+    RTPReceiver receiver(bufferTestSDP(port, 8, 1.0), createTestMapping(StreamID::generate(), "Buffer RX", 8, 0),
+                         harness.context());
+    TEST_ASSERT(receiver.start(), "The receiver should start");
+    int actual = 0;
+    socklen_t length = sizeof(actual);
+    const int result = getsockopt(receiver.socket().getFd(), SOL_SOCKET, SO_RCVBUF, &actual, &length);
+    receiver.stop();
+    TEST_ASSERT(result == 0 && actual == 448000, "The socket should have that size (got " << actual << ")");
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
+bool testReceiveBufferHoldsPacketsWhileTheThreadIsLate() {
+    std::cout << "Test: The receive buffer holds the packets of 250 ms... ";
+
+    struct Case {
+        uint16_t channels;
+        double ptime;
+        int packets;
+    };
+    for (const Case& c : {Case{1, 1.0, 250}, Case{8, 1.0, 250}, Case{1, 0.125, 2000}, Case{8, 0.125, 2000}}) {
+        const uint16_t port = testPort(15128);
+        const SDPSession sdp = bufferTestSDP(port, c.channels, c.ptime);
+        RTPSocket socket;
+        TEST_ASSERT(socket.openReceiver("127.0.0.1", port, 0, {}, RTPReceiver::receiveBufferBytes(sdp)),
+                    "The socket should open");
+        // All sent before the first is read
+        TestSupport::LoopbackSender sender("127.0.0.1", port);
+        for (int i = 0; i < c.packets; ++i) {
+            sender.sendL24(static_cast<uint16_t>(i), static_cast<uint32_t>(i) * sdp.framecount, c.channels, 0.25f,
+                           0x12345678, sdp.framecount);
+        }
+        int held = 0;
+        RTPPacket packet;
+        uint8_t buffer[2048];
+        TestWait::waitUntil([&] {
+            while (socket.receive(packet, buffer, sizeof(buffer)) > 0) ++held;
+            return held >= c.packets;
+        });
+        TEST_ASSERT(held == c.packets, c.channels << " channels at " << c.ptime << " ms: held " << held << " of "
+                                                  << c.packets);
+    }
+
+    std::cout << "PASS" << std::endl;
+    return true;
+}
+
 int main() {
     // Send test packets like a hardware sender: a starved test thread would
     // send them after their timestamps, which the receiver rightly drops as late
@@ -1297,6 +1498,7 @@ int main() {
     testReceiverLossAfterSenderRestart();
     testReceiverLossAcrossRestart();
     testReceiverCountsUnreadableDatagrams();
+    testMalformedFloodIsNotLogged();
     testReceiverIgnoresPacketsSentToTheHost();
     testReceiverAppliesTheSourceFilter();
     testForeignPacketsAreNotReceived();
@@ -1307,6 +1509,14 @@ int main() {
     std::cout << "---------------------" << std::endl;
     testTransmitterContinuousFlow();
     testTransmitterCountsFailedSends();
+    std::cout << std::endl;
+
+    std::cout << "Receive Socket Tests:" << std::endl;
+    std::cout << "--------------------" << std::endl;
+    testReceiverWorksWithAHighDescriptor();
+    testReceiverDoesNotSpinOnErrors();
+    testReceiveBufferFitsTheStream();
+    testReceiveBufferHoldsPacketsWhileTheThreadIsLate();
     std::cout << std::endl;
 
     std::cout << "Packet Margin Tests:" << std::endl;

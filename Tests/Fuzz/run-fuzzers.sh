@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds the libFuzzer targets for the parsers that read untrusted input
-# (network packets and hand-edited config files) and runs them.
+# Builds the libFuzzer targets for the code that reads untrusted input (the
+# parsers of network packets and hand-edited config files, and what a receive
+# stream does with a packet once it is parsed) and runs them.
 #
 #   Tests/Fuzz/run-fuzzers.sh [seconds] [build-dir]
 #
@@ -68,6 +69,12 @@ fuzz() {
 fuzz FuzzSdpParser       sdp          Tests/Fuzz/FuzzSdpParser.cpp Driver/SDPParser.cpp Shared/Types.cpp
 fuzz FuzzPtpMessages     ptp          Tests/Fuzz/FuzzPtpMessages.cpp NetworkEngine/PTP/PtpMessages.cpp
 fuzz FuzzRtpPacket       rtp          Tests/Fuzz/FuzzRtpPacket.cpp NetworkEngine/RTP/RtpPacket.cpp
+fuzz FuzzRtpReceiver     rtpreceiver  Tests/Fuzz/FuzzRtpReceiver.cpp NetworkEngine/RTP/RTPReceiver.cpp \
+                                      NetworkEngine/RTP/RtpPlacement.cpp \
+                                      NetworkEngine/Clock/TimestampedAudioBuffer.cpp \
+                                      NetworkEngine/Clock/RecoveredClockSource.cpp Shared/Types.cpp
+fuzz FuzzRtcp            rtcp         Tests/Fuzz/FuzzRtcp.cpp NetworkEngine/RTP/RtcpPacket.cpp \
+                                      NetworkEngine/RTP/RtcpSession.cpp
 fuzz FuzzSapAnnouncement sap          Tests/Fuzz/FuzzSapAnnouncement.cpp NetworkEngine/Discovery/SAPListener.cpp \
                                       Driver/SDPParser.cpp Shared/Types.cpp
 fuzz FuzzRtspClient      rtsp         Tests/Fuzz/FuzzRtspClient.cpp NetworkEngine/Discovery/RTSPClient.cpp \

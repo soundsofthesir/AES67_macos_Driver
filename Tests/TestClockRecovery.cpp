@@ -9,6 +9,7 @@
 //
 
 #include "../NetworkEngine/Clock/ClockServo.h"
+#include "../NetworkEngine/Clock/ClockSourceSetting.h"
 #include "../NetworkEngine/Clock/RecoveredClockSource.h"
 #include "../NetworkEngine/RTP/RtpPlacement.h"
 #include "../NetworkEngine/RTP/RTPReceiver.h"
@@ -330,6 +331,91 @@ void testStableOnlyOnceSettled() {
     CHECK(!servo.settled(), "a new servo has not settled");
 }
 
+// #170: a clock recovered from a chosen stream is in its sender's domain
+void testSenderClockDomain() {
+    std::cout << "#170: the recovered clock's domain is its sender's, once settled on it" << std::endl;
+
+    const auto domainFor = RecoveredClockSource::clockDomainFor;
+    const uint32_t first = domainFor("239.69.1.1:5004", 0x0100000A, 7);
+    CHECK(first != 0 && first == domainFor("239.69.1.1:5004", 0x0100000A, 7), "two Macs on one sender: the same");
+    const uint32_t second = domainFor("239.69.1.1:5004", 0x0200000A, 7);
+    CHECK(first != second, "another sender address, with the same fixed SSRC: another domain");
+    CHECK(first != domainFor("239.69.1.1:5004", 0x0100000A, 8), "another SSRC: another domain");
+    CHECK(first != domainFor("239.69.1.2:5004", 0x0100000A, 7), "another stream: another domain");
+
+    int notifications = 0;
+    RecoveredClockSource source(ClockServo::Config{}, [](uint64_t, double) {}, HostTimebase{1, 1}, {},
+                                [&] { ++notifications; });
+    int stream = 0;
+    uint64_t ms = 0;
+    // A steady margin: settled after about 10 s
+    const auto run = [&](int packets, uint32_t domain) {
+        for (int i = 0; i < packets; ++i) source.observe(&stream, ++ms * 1000000, 384.0, domain);
+    };
+    run(5000, first);
+    CHECK(source.clockDomain() == 0 && notifications == 0, "none while settling");
+    run(10000, first);
+    CHECK(source.clockDomain() == first && notifications == 1, "the sender's once settled, and the device is told");
+    source.streamReanchored(&stream);
+    run(1000, first);
+    CHECK(source.clockDomain() == first && notifications == 1, "kept while the same sender is re-learned");
+    run(1000, second);
+    CHECK(source.clockDomain() == 0 && notifications == 2, "none with a new sender not settled on yet");
+    run(15000, second);
+    CHECK(source.clockDomain() == second && notifications == 3, "then the new sender's");
+
+    const double ratio = source.ratio();
+    source.streamSilent(&stream);
+    CHECK(source.clockDomain() == 0 && notifications == 4 && source.stable() && source.ratio() == ratio,
+          "silent: in no domain, stable, at the rate it had");
+    run(1000, second);
+    CHECK(source.clockDomain() == 0 && !source.stable(), "back: in no domain and not stable until settled again");
+    run(15000, second);
+    CHECK(source.clockDomain() == second && notifications == 5, "then in its sender's domain again");
+    source.streamStopped(&stream);
+    CHECK(source.clockDomain() == 0 && notifications == 6, "stopped: in no domain");
+
+    run(15000, second);
+    source.reset(48000.0);
+    CHECK(notifications == 7, "a timeline restart itself doesn't notify Core Audio");
+    run(1, second);
+    CHECK(source.clockDomain() == 0 && notifications == 8, "after it, none until settled again");
+
+    run(15000, 0);
+    CHECK(source.stable() && source.clockDomain() == 0, "no domain without a chosen stream, as before");
+}
+
+// #170: a chosen stream back from a silence at another place in the timeline
+// reports the jump while nothing is the reference
+void testReturnAtAnotherMarginKeepsTheRate() {
+    std::cout << "#170: a stream back from a silence at another margin doesn't step the rate" << std::endl;
+    RecoveredClockSource source(ClockServo::Config{}, [](uint64_t, double) {}, HostTimebase{1, 1});
+    int stream = 0;
+    uint64_t ms = 0;
+    double worst = 0.0;
+    double held = 1.0;
+    const auto run = [&](int packets, double margin) {
+        for (int i = 0; i < packets; ++i) {
+            source.observe(&stream, ++ms * 1000000, margin, 7);
+            worst = std::max(worst, std::fabs(source.ratio() - held));
+        }
+    };
+    run(15000, 384.0);
+    CHECK(source.stable() && source.clockDomain() == 7, "settled, in the sender's domain");
+
+    source.streamSilent(&stream);
+    held = source.ratio();
+    worst = 0.0;
+    ms += 6000;
+    source.streamReanchored(&stream);
+    run(5000, 0.0);
+    CHECK(worst < 1e-9, "the rate must not step (moved " << worst * 1e6 << " ppm)");
+    CHECK(source.reference() == &stream && !source.stable() && source.clockDomain() == 0,
+          "followed, but not stable and in no domain until settled");
+    run(10000, 0.0);
+    CHECK(worst < 1e-9 && source.stable() && source.clockDomain() == 7, "then settled at the new margin");
+}
+
 void testOutageDoesNotKickTheRate() {
     std::cout << "An outage in the reference stream does not kick the rate" << std::endl;
 
@@ -481,6 +567,85 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
     return run;
 }
 
+// #170: with one stream chosen, no other steers the clock. When it goes silent
+// the clock runs on at its rate, and it is followed again when it is back
+void testChosenStream() {
+    std::cout << "#170: loopback: only the chosen stream steers the clock, also after a silence" << std::endl;
+    RxHarness harness;
+    ClockServo::Config config;
+    // Settle at once, whatever the machine's load does to the margins
+    config.settleErrorSeconds = 1.0;
+    config.settleSeconds = 0.3;
+    RecoveredClockSource recovery(config, [&](uint64_t, double ratio) {
+        harness.clock.setRate(hostTimeNow(), MediaClock::samplesPerTick(kSampleRate, ratio, HostTimebase::current()));
+    });
+    const char* const chosenGroup = "239.69.96.32";
+    const char* const otherGroup = "239.69.96.33";
+    const uint16_t chosenPort = testPort(22064);
+    const uint16_t otherPort = testPort(22066);
+    RxContext context = harness.context();
+    context.clockRecovery = &recovery;
+    context.clockStream = ClockSourceSetting::streamKey(chosenGroup, chosenPort);
+
+    const auto makeReceiver = [&](const char* group, uint16_t port, uint16_t deviceStart) {
+        SDPSession sdp;
+        sdp.sessionName = group;
+        sdp.connectionAddress = group;
+        sdp.port = port;
+        sdp.payloadType = kPayloadTypeL24;
+        ChannelMapping mapping;
+        mapping.streamID = StreamID::generate();
+        mapping.streamName = group;
+        mapping.streamChannelCount = 2;
+        mapping.deviceChannelStart = deviceStart;
+        mapping.deviceChannelCount = 2;
+        return std::make_unique<RTPReceiver>(sdp, mapping, context, "lo0");
+    };
+    const auto chosen = makeReceiver(chosenGroup, chosenPort, 0);
+    const auto other = makeReceiver(otherGroup, otherPort, 2);
+    CHECK(chosen->start() && other->start(), "both receivers should start");
+
+    LoopbackSender chosenSender(chosenGroup, chosenPort, "lo0");
+    LoopbackSender otherSender(otherGroup, otherPort, "lo0");
+    const auto start = std::chrono::steady_clock::now();
+    // Timestamps follow the time, so the silence is one to placement as well
+    const auto send = [&](LoopbackSender& sender, int packets) {
+        AudioThreadPriority::configureForRealTime();
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        auto index = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count());
+        SendPacer pacer;
+        for (int i = 0; i < packets; ++i, ++index) {
+            sender.sendL24(static_cast<uint16_t>(index), index * kFramesPerPacket, 2, 0.5f);
+            pacer.wait();
+        }
+        AudioThreadPriority::restoreNormalPriority();
+    };
+
+    send(otherSender, 500);
+    CHECK(other->getStatistics().packetsReceived > 0 && recovery.reference() == nullptr,
+          "the other stream is received, but doesn't steer the clock");
+    send(chosenSender, 1500);
+    CHECK(recovery.reference() == chosen.get(), "the chosen stream steers it");
+    const uint32_t domain = RecoveredClockSource::clockDomainFor(context.clockStream, 0, 0x12345678);
+    CHECK(recovery.clockDomain() != 0 && recovery.clockDomain() != domain,
+          "the domain is the sender's, its address included");
+
+    const auto limit = std::chrono::milliseconds(static_cast<int>(RTPReceiver::kClockSilenceSeconds * 1000)) +
+                       std::chrono::seconds(10);
+    CHECK(TestWait::waitUntil([&] { return recovery.reference() == nullptr; }, limit), "silent: it lets go");
+    const auto held = harness.clock.snapshot();
+    CHECK(recovery.clockDomain() == 0 && recovery.stable(), "in no domain, and stable");
+    send(otherSender, 1200);
+    const auto after = harness.clock.snapshot();
+    CHECK(recovery.reference() == nullptr && after.samplesPerTick == held.samplesPerTick &&
+              after.generation == held.generation,
+          "the other stream doesn't take over: the same rate and timeline");
+    send(chosenSender, 500);
+    CHECK(recovery.reference() == chosen.get(), "followed again once it is back");
+    chosen->stop();
+    other->stop();
+}
+
 void testLoopbackDriftingSender() {
     std::cout << "Loopback: a 1500 ppm fast sender through a real receiver" << std::endl;
     constexpr double kPpm = 1500.0;
@@ -516,8 +681,11 @@ int main() {
     testGainsFollowTheSampleRate();
     testReanchorReacquires();
     testStableOnlyOnceSettled();
+    testSenderClockDomain();
+    testReturnAtAnotherMarginKeepsTheRate();
     testOutageDoesNotKickTheRate();
     testConcurrentObservers();
+    testChosenStream();
     testLoopbackDriftingSender();
 
     std::cout << "\nClock recovery: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;

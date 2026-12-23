@@ -68,10 +68,16 @@ EXTRA_LIBS=()
 EXTRA_DEFS=()
 run TestSDPParser       Tests/TestSDPParser.cpp Driver/SDPParser.cpp Shared/Types.cpp
 run TestChannelMapper   Tests/TestChannelMapper.cpp NetworkEngine/StreamChannelMapper.cpp Shared/Types.cpp
-run TestDoPDecoder      Tests/TestDoPDecoder.cpp NetworkEngine/DoPDecoder.cpp
+run TestGeneratedStreamID Tests/TestGeneratedStreamID.cpp Shared/Types.cpp
 run TestStreamConfig    Tests/TestStreamConfig.cpp NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp \
                         NetworkEngine/NetworkUtils.cpp NetworkEngine/StreamChannelMapper.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
+EXTRA_DEFS=("-DAES67_CONTROL_MESSAGES_DIR=\"$ROOT/Tests/ControlMessages\"")
+run TestControlMessages Tests/TestControlMessages.cpp NetworkEngine/Control/ControlMessages.cpp \
+                        NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp \
+                        NetworkEngine/NetworkUtils.cpp NetworkEngine/StreamChannelMapper.cpp \
+                        Driver/SDPParser.cpp Shared/Types.cpp
+EXTRA_DEFS=()
 run TestStreamSetup     Tests/TestStreamSetup.cpp NetworkEngine/StreamSetup.cpp NetworkEngine/Json.cpp \
                         NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
@@ -102,6 +108,7 @@ run TestPtpBestMaster   Tests/TestPtpBestMaster.cpp NetworkEngine/PTP/PtpBestMas
 run TestPtpSyncPairer   Tests/TestPtpSyncPairer.cpp
 run TestPtpDelayReqTimes Tests/TestPtpDelayReqTimes.cpp
 run TestPtpPathDelayMonitor Tests/TestPtpPathDelayMonitor.cpp
+run TestPtpPeerDelay    Tests/TestPtpPeerDelay.cpp NetworkEngine/PTP/PtpMessages.cpp
 run TestPtpSilence      Tests/TestPtpSilence.cpp
 run TestPtpOtherDomains Tests/TestPtpOtherDomains.cpp NetworkEngine/PTP/PtpMessages.cpp
 run TestPtpServo        Tests/TestPtpServo.cpp NetworkEngine/PTP/PtpServo.cpp

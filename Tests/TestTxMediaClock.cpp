@@ -67,9 +67,8 @@ constexpr size_t kDeviceChannels = 128;
 // is still ahead of the transmitter.
 constexpr int64_t kWriteAhead = 2048;
 
-// A sample whose 24-bit PCM value is exactly its media position: the L24
-// encoder multiplies by 2^23 and rounds, so position / 2^23 encodes to exactly
-// position (exact in float while position < 2^24; the tests run for seconds)
+// A sample whose 24-bit PCM value is exactly its media position, for
+// positions below 2^23
 float positionValue(int64_t position) {
     return static_cast<float>(static_cast<double>(position) / 8388608.0);
 }
@@ -1287,6 +1286,27 @@ void testStopAndStartKeepsTheOutageInTheRtpTimeline() {
     CHECK(tx.getTransmitStatistics().timelineRestarts == 0, "a stop and start on one clock is not a timeline restart");
 }
 
+// RFC 3550 section 5.1: the first sequence number should be unpredictable
+// (#124). Four random ones are all the same once in 2^48 runs
+void testFirstSequenceNumberIsRandom() {
+    std::cout << "Each new transmitter starts at its own sequence number" << std::endl;
+    std::vector<uint16_t> firsts;
+    for (int i = 0; i < 4; ++i) {
+        TxHarness h;
+        PacketCapture capture("239.69.98.153", testPort(24196));
+        RTPTransmitter tx(txSdp("239.69.98.153", testPort(24196)), txMapping(0), h.context());
+        CHECK(tx.start(), "transmitter should start");
+        CHECK(TestWait::waitUntil([&] { return tx.getStatistics().packetsSent > 0; }), "a packet should go out");
+        tx.stop();
+        const auto packets = capture.stop();
+        CHECK(!packets.empty(), "a packet should arrive");
+        if (!packets.empty()) firsts.push_back(packets.front().sequence);
+    }
+    bool differ = false;
+    for (const uint16_t first : firsts) differ = differ || first != firsts.front();
+    CHECK(differ, "new transmitters should not all start at the same sequence number");
+}
+
 void testMulticastTtlFollowsTheSdp() {
     std::cout << "TX multicast TTL follows the stream's SDP" << std::endl;
     TxHarness h;
@@ -1490,6 +1510,7 @@ int main() {
     testTimelineCountsNoSkipsBeforeTheFirstPacket(false);
     testTimelineCountsNoSkipsBeforeTheFirstPacket(true);
     testStopAndStartKeepsTheOutageInTheRtpTimeline();
+    testFirstSequenceNumberIsRandom();
     testPacketsCarryTheirMediaPositions();
     testSilenceFlowsWithoutTheIOThread();
     testFollowsTheMediaClockRate();

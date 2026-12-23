@@ -14,9 +14,11 @@
 #include "../NetworkEngine/Clock/TimelineRestart.h"
 #include "../NetworkEngine/LogText.h"
 #include "../NetworkEngine/PTP/PtpSettings.h"
+#include "../Shared/DeviceIdentity.h"
 #include "Version.h"
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <CoreAudio/AudioHardwareBase.h>
+#include <CoreFoundation/CoreFoundation.h>
 #include <cmath>
 #include <utility>
 
@@ -54,29 +56,53 @@ private:
     std::shared_ptr<aspl::MuteControl> mute_;
 };
 
-} // namespace
+// The caller releases it. Null if `text` isn't UTF-8.
+CFStringRef CopyAsCFString(const std::string& text) {
+    return CFStringCreateWithCString(nullptr, text.c_str(), kCFStringEncodingUTF8);
+}
 
-AES67Device::AES67Device(std::shared_ptr<aspl::Context> context)
-    : aspl::Device(context, aspl::DeviceParameters{
-        .Name = "AES67 Device",
+// "deviceName" in streams.json, read once when the device is made. Empty if
+// there is none the device can have.
+std::string ConfiguredDeviceName() {
+    std::string name = StreamConfigManager::loadDeviceName();
+    CFStringRef text = CopyAsCFString(name);
+    if (!text) {
+        AES67_NOTICEF("WARNING: %s", "\"deviceName\" in streams.json isn't UTF-8; the device keeps its usual name");
+        return "";
+    }
+    CFRelease(text);
+    return name;
+}
+
+aspl::DeviceParameters MakeDeviceParameters(const std::string& configuredName) {
+    return aspl::DeviceParameters{
+        .Name = configuredName.empty() ? kDefaultDeviceName : configuredName,
         .Manufacturer = "AES67 Driver",
-        .DeviceUID = "com.aes67.driver.device",
+        .DeviceUID = deviceUIDFor(configuredName),
         .ModelUID = "com.aes67.driver.model",
         .CanBeDefault = true,
         .CanBeDefaultForSystemSounds = false,
-        .SampleRate = kDefaultSampleRate,
-        .ChannelCount = kNumChannels,
-        .ZeroTimeStampPeriod = kZeroTimeStampPeriod,
+        .SampleRate = AES67Device::kDefaultSampleRate,
+        .ChannelCount = AES67Device::kNumChannels,
+        .ZeroTimeStampPeriod = AES67Device::kZeroTimeStampPeriod,
         .ClockIsStable = true,
         .ClockAlgorithm = kAudioDeviceClockAlgorithmRaw
-    })
+    };
+}
+
+} // namespace
+
+AES67Device::AES67Device(std::shared_ptr<aspl::Context> context)
+    : aspl::Device(context, MakeDeviceParameters(ConfiguredDeviceName()))
     , clockRecovery_(ClockServo::Config{}, [this](uint64_t, double ratio) { ApplyRecoveredRate(ratio); },
-                     HostTimebase::current(), [this] { NotifyPropertyChanged(kAudioDevicePropertyClockIsStable); })
+                     HostTimebase::current(), [this] { NotifyPropertyChanged(kAudioDevicePropertyClockIsStable); },
+                     [this] { NotifyPropertyChanged(kAudioDevicePropertyClockDomain); })
 {
     AES67_LOGF("AES67Device constructor: Starting initialization, version %s", kVersionString);
     linkOffsetFrames_.store(LinkOffsetFramesFor(currentSampleRate_.load()));
     AES67_LOGF("AES67Device: Initial sample rate = %.0f Hz", currentSampleRate_.load());
     AES67_NOTICEF("AES67Device: receive latency %g ms", latencyMs_);
+    AES67_NOTICEF("AES67Device: name \"%s\", UID %s", GetName().c_str(), GetDeviceUID().c_str());
 
     // NOTE: Cannot call InitializeStreams() here because shared_from_this()
     // won't work until the shared_ptr is fully constructed
@@ -119,7 +145,8 @@ void AES67Device::Initialize() {
     // Initialize Stream Manager (manages all AES67 network streams)
     AES67_LOG("AES67Device: Creating StreamManager");
     streamManager_ = std::make_unique<StreamManager>(
-        RxContext{mediaClock_, networkTime_, rxRouting_, linkOffsetFrames_, &clockRecovery_, &inputUnderruns_},
+        RxContext{mediaClock_, networkTime_, rxRouting_, linkOffsetFrames_,
+                  clockSource_.usesStreams() ? &clockRecovery_ : nullptr, &inputUnderruns_, clockSource_.stream},
         TxContext{mediaClock_, txRouting_, &networkTime_});
     AES67_LOG("AES67Device: StreamManager created successfully");
 
@@ -136,11 +163,20 @@ void AES67Device::Initialize() {
 
     StartAtSavedStreamsRate();
     UpdateOutputLatency();
+    LogClockSource();
 
     // GetAvailableSampleRates() depends on the streams (#105)
     streamManager_->setCompatibleRatesChangedCallback([this] {
         RunHalCallback("available sample rates changed", [this]() -> OSStatus {
             NotifyPropertyChanged(kAudioDevicePropertyAvailableNominalSampleRates);
+            return kAudioHardwareNoError;
+        });
+    });
+
+    UpdateChannelNames();
+    streamManager_->setStreamsEditedCallback([this] {
+        RunHalCallback("channel names", [this]() -> OSStatus {
+            UpdateChannelNames();
             return kAudioHardwareNoError;
         });
     });
@@ -266,6 +302,7 @@ void AES67Device::InitializeIOHandler() {
     // Register IO handler with device
     AES67_LOG("InitializeIOHandler: Registering IOHandler with device");
     SetIOHandler(ioHandler_);
+    SetControlHandler(clientRoutes_);
     AES67_LOG("InitializeIOHandler: Complete");
 }
 
@@ -396,10 +433,34 @@ void AES67Device::ApplyRecoveredRate(double ratio) {
                         MediaClock::samplesPerTick(currentSampleRate_.load(), ratio, HostTimebase::current()));
 }
 
+void AES67Device::LogClockSource() const {
+    switch (clockSource_.kind) {
+        case ClockSourceSetting::Kind::Automatic:
+            break;
+        case ClockSourceSetting::Kind::Ptp:
+            AES67_NOTICEF("Clock source: %s", "PTP only");
+            break;
+        case ClockSourceSetting::Kind::Mac:
+            AES67_NOTICEF("Clock source: %s", "the Mac's own clock");
+            break;
+        case ClockSourceSetting::Kind::Stream:
+            AES67_NOTICEF("Clock source: stream %s only%s", clockSource_.stream.c_str(),
+                          streamManager_->hasReceiveStream(clockSource_.stream)
+                              ? ""
+                              : ", but no such receive stream is loaded: the device runs on the Mac's own clock");
+            break;
+    }
+}
+
 void AES67Device::StartPtp() {
     std::string path;
     std::string error;
     const Ptp::Settings settings = Ptp::Settings::load(&path, &error);
+    if (clockSource_.kind == ClockSourceSetting::Kind::Ptp && !settings.enabled) {
+        // Also for a file that isn't valid, which leaves PTP off
+        AES67_NOTICEF("WARNING: \"clockSource\" is \"ptp\", but PTP is off (%s): the device runs on the Mac's "
+                      "own clock", path.empty() ? "no ptp.json" : path.c_str());
+    }
     if (!error.empty()) {
         // At notice level, as the settings below, so the log still has them later
         AES67_NOTICEF("PTP: off: %s is not valid (%s)", path.c_str(), error.c_str());
@@ -415,6 +476,11 @@ void AES67Device::StartPtp() {
         AES67_LOGF("PTP: off (%s)", path.empty() ? "no ptp.json" : path.c_str());
         return;
     }
+    if (!clockSource_.usesPtp()) {
+        AES67_NOTICEF("PTP: off: \"clockSource\" in streams.json is \"%s\"",
+                      clockSource_.stream.empty() ? "mac" : clockSource_.stream.c_str());
+        return;
+    }
 
     PtpClockSource::Config config;
     config.receiver.networkInterface = settings.networkInterface;
@@ -423,6 +489,7 @@ void AES67Device::StartPtp() {
     config.receiver.dscp = settings.dscp;
     config.receiver.kernelSendTimes = settings.kernelSendTime;
     config.receiver.grandmaster = settings.grandmaster;
+    config.receiver.peerDelay = settings.peerDelay;
     config.receiver.bestMaster.expectedGrandmasters = settings.expectedGrandmasters;
     config.receiver.servo = settings.servo;
     if (const auto eventPort = Ptp::Settings::eventPortOverride()) {
@@ -446,9 +513,12 @@ void AES67Device::StartPtp() {
     }
     // Outside the lock: its thread takes it. ptpClock_ only goes in the destructor
     started->start();
-    AES67_LOGF("PTP: on (%s): interface '%s', domain %u, %s Delay_Req, DSCP %u, t3 from %s%s", path.c_str(),
+    AES67_LOGF("PTP: on (%s): interface '%s', domain %u, %s, DSCP %u, t3 from %s%s", path.c_str(),
                settings.networkInterface.empty() ? "auto" : settings.networkInterface.c_str(),
-               static_cast<unsigned>(settings.domain), settings.unicastDelayRequests ? "unicast" : "multicast",
+               static_cast<unsigned>(settings.domain),
+               settings.peerDelay              ? "peer-to-peer delay"
+               : settings.unicastDelayRequests ? "unicast Delay_Req"
+                                               : "multicast Delay_Req",
                static_cast<unsigned>(settings.dscp), settings.kernelSendTime ? "kernel loopback" : "user space",
                settings.grandmaster ? ", the grandmaster if there is none" : "");
     AES67_NOTICEF("PTP: servo window %g s, lock threshold %g ns, holdover limit %g s, max rate error %g ppm",
@@ -516,7 +586,8 @@ UInt32 AES67Device::GetClockDomain() const {
             return ptpClock_->clockDomain();
         }
     }
-    return aspl::Device::GetClockDomain();
+    // 0, no domain, unless "clockSource" names a stream and it is followed (#170)
+    return clockRecovery_.clockDomain();
 }
 
 int64_t AES67Device::LinkOffsetFramesFor(Float64 sampleRate) const {
@@ -541,6 +612,52 @@ OSStatus AES67Device::GetZeroTimeStampImpl(UInt32 clientID, Float64* outSampleTi
     return kAudioHardwareNoError;
 }
 
+bool AES67Device::SetAppRoutes(ClientRoutes::Routes routes) {
+    const bool hadRoutes = clientRoutes_->any();
+    if (!clientRoutes_->set(std::move(routes))) {
+        return false;
+    }
+    if (clientRoutes_->any() != hadRoutes) {
+        // Nothing left to change: this is for the HAL to stop and start IO,
+        // and so ask WillDoIOOperation again
+        RequestConfigurationChange([] {});
+    }
+    return true;
+}
+
+// libASPL calls OnProcessClientOutput only with EnableMixing off, and then the
+// driver would have to do the mixing. The HAL has a step of its own for one
+// client's output before the mix, which libASPL leaves out: these two add it.
+
+OSStatus AES67Device::WillDoIOOperationImpl(UInt32 clientID, UInt32 operationID, Boolean* outWillDo,
+                                            Boolean* outWillDoInPlace) {
+    if (operationID == kAudioServerPlugInIOOperationProcessOutput) {
+        // Without routes the HAL leaves the step out of the IO cycle
+        *outWillDo = *outWillDoInPlace = clientRoutes_->any();
+        return kAudioHardwareNoError;
+    }
+    return aspl::Device::WillDoIOOperationImpl(clientID, operationID, outWillDo, outWillDoInPlace);
+}
+
+OSStatus AES67Device::DoIOOperationImpl(AudioObjectID streamID, UInt32 clientID, UInt32 operationID,
+                                        UInt32 ioFrameCount, const AudioServerPlugInIOCycleInfo* ioCycleInfo,
+                                        void* ioMainBuffer, void* ioSecondaryBuffer) {
+    // RT-SAFE: libASPL's own lookups, as for every other step
+    if (operationID == kAudioServerPlugInIOOperationProcessOutput) {
+        const auto stream = GetStreamByID(streamID);
+        if (!stream) {
+            return kAudioHardwareIllegalOperationError;
+        }
+        const Float64 timestamp = ioCycleInfo->mOutputTime.mSampleTime;
+        GetIOHandler()->OnProcessClientOutput(GetClientByID(clientID), stream, timestamp, timestamp,
+                                              static_cast<Float32*>(ioMainBuffer), ioFrameCount,
+                                              stream->GetChannelCount());
+        return kAudioHardwareNoError;
+    }
+    return aspl::Device::DoIOOperationImpl(streamID, clientID, operationID, ioFrameCount, ioCycleInfo, ioMainBuffer,
+                                           ioSecondaryBuffer);
+}
+
 void AES67Device::ApplyStreamSampleRate(aspl::Stream& stream, Float64 sampleRate) {
     auto format = stream.GetPhysicalFormat();
     format.mSampleRate = sampleRate;
@@ -562,8 +679,97 @@ std::vector<AudioValueRange> AES67Device::GetAvailableSampleRates() const {
     return ranges;
 }
 
-std::string AES67Device::GetDeviceUID() const {
-    return "com.aes67.driver.device";
+bool AES67Device::IsChannelName(AudioObjectID objectID, const AudioObjectPropertyAddress* address) const {
+    return address && objectID == GetID() && address->mSelector == kAudioObjectPropertyElementName &&
+           (address->mScope == kAudioObjectPropertyScopeInput || address->mScope == kAudioObjectPropertyScopeOutput) &&
+           address->mElement >= 1 && address->mElement <= kNumChannels;
+}
+
+Boolean AES67Device::HasProperty(AudioObjectID objectID, pid_t clientPID,
+                                 const AudioObjectPropertyAddress* address) const {
+    if (IsChannelName(objectID, address)) return true;
+    return aspl::Device::HasProperty(objectID, clientPID, address);
+}
+
+OSStatus AES67Device::IsPropertySettable(AudioObjectID objectID, pid_t clientPID,
+                                         const AudioObjectPropertyAddress* address, Boolean* outIsSettable) const {
+    if (!IsChannelName(objectID, address)) {
+        return aspl::Device::IsPropertySettable(objectID, clientPID, address, outIsSettable);
+    }
+    if (outIsSettable) *outIsSettable = false;
+    return kAudioHardwareNoError;
+}
+
+OSStatus AES67Device::GetPropertyDataSize(AudioObjectID objectID, pid_t clientPID,
+                                          const AudioObjectPropertyAddress* address, UInt32 qualifierDataSize,
+                                          const void* qualifierData, UInt32* outDataSize) const {
+    if (!IsChannelName(objectID, address)) {
+        return aspl::Device::GetPropertyDataSize(objectID, clientPID, address, qualifierDataSize, qualifierData,
+                                                 outDataSize);
+    }
+    if (outDataSize) *outDataSize = sizeof(CFStringRef);
+    return kAudioHardwareNoError;
+}
+
+OSStatus AES67Device::GetPropertyData(AudioObjectID objectID, pid_t clientPID,
+                                      const AudioObjectPropertyAddress* address, UInt32 qualifierDataSize,
+                                      const void* qualifierData, UInt32 inDataSize, UInt32* outDataSize,
+                                      void* outData) const {
+    if (!IsChannelName(objectID, address)) {
+        return aspl::Device::GetPropertyData(objectID, clientPID, address, qualifierDataSize, qualifierData,
+                                             inDataSize, outDataSize, outData);
+    }
+    if (inDataSize < sizeof(CFStringRef)) return kAudioHardwareBadPropertySizeError;
+    if (!outDataSize || !outData) return kAudioHardwareIllegalOperationError;
+
+    return RunHalCallback("channel name", [&]() -> OSStatus {
+        const std::string number = std::to_string(address->mElement);
+        std::string name = number;
+        {
+            std::lock_guard<std::mutex> lock(channelNamesMutex_);
+            const auto& names =
+                address->mScope == kAudioObjectPropertyScopeInput ? channelNames_.input : channelNames_.output;
+            if (address->mElement <= names.size()) name = names[address->mElement - 1];
+        }
+        CFStringRef text = CopyAsCFString(name);
+        if (!text) text = CopyAsCFString(number);  // a stream name that isn't UTF-8
+        if (!text) return kAudioHardwareUnspecifiedError;
+        *static_cast<CFStringRef*>(outData) = text;  // the caller releases it
+        *outDataSize = sizeof(CFStringRef);
+        return kAudioHardwareNoError;
+    });
+}
+
+void AES67Device::UpdateChannelNames() {
+    // Null while the manager is being destroyed: its destructor waits for a
+    // callback on the network monitor's thread, which may still edit streams
+    StreamManager* const manager = streamManager_.get();
+    if (!manager) return;
+
+    ChannelNames now;
+    ChannelNames before;
+    {
+        std::lock_guard<std::mutex> update(channelNamesUpdateMutex_);
+        now.input = manager->channelNames(StreamManager::Direction::Receive);
+        now.output = manager->channelNames(StreamManager::Direction::Transmit);
+        before = now;
+        std::lock_guard<std::mutex> lock(channelNamesMutex_);
+        std::swap(before, channelNames_);
+    }
+
+    // Without the locks: the HAL may read the names from inside the call.
+    // `before` is empty the first time, when the HAL hasn't read any
+    const auto notifyChanged = [this](const std::vector<std::string>& from, const std::vector<std::string>& to,
+                                      AudioObjectPropertyScope scope) {
+        for (size_t i = 0; i < from.size() && i < to.size(); ++i) {
+            if (from[i] != to[i]) {
+                NotifyPropertyChanged(kAudioObjectPropertyElementName, scope,
+                                      static_cast<AudioObjectPropertyElement>(i + 1));
+            }
+        }
+    };
+    notifyChanged(before.input, now.input, kAudioObjectPropertyScopeInput);
+    notifyChanged(before.output, now.output, kAudioObjectPropertyScopeOutput);
 }
 
 std::vector<AudioChannelDescription> AES67Device::GetPreferredChannels() const {

@@ -140,8 +140,12 @@ private:
     int64_t positionOf(uint32_t networkTimestamp, int64_t localArrival, int64_t shared) const noexcept;
     int64_t marginOf(int64_t position, uint32_t frames, int64_t localArrival) const noexcept;
     bool inWindow(int64_t margin) const noexcept;
-    // A run of this many packets and frames is long enough to move the timeline
-    bool lastsLongEnough(int packets, int64_t frames) const noexcept;
+    // Frames from the start of a run's first packet to the end of this one, by
+    // their timestamps. Below zero if this one is from well before the first
+    static int64_t coveredFrames(uint32_t firstTimestamp, uint32_t timestamp, uint32_t frames) noexcept;
+    // A run is long enough to move the timeline: enough packets, and both the
+    // frames received and the frames its timestamps cover last long enough
+    bool lastsLongEnough(int packets, int64_t received, int64_t covered) const noexcept;
     // From the stream's own anchor back onto PTP's fixed mapping (offset
     // `shared`), where this packet goes at `onPtp`; records `why`
     Result rejoinPtp(Reanchor why, int64_t shared, int64_t onPtp) noexcept;
@@ -179,6 +183,7 @@ private:
     // PTP's window with room to spare
     int ptpRunPackets_{0};
     int64_t ptpRunFrames_{0};
+    uint32_t ptpRunFirstTimestamp_{0};
     int64_t ptpRunFirstMargin_{0};  // by the stream's own anchor
 
     uint64_t lateDrops_{0};

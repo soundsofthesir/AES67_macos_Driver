@@ -44,6 +44,7 @@ public:
         uint64_t packetsSkipped{0};    // fell too far behind and were not sent
         uint64_t timelineRestarts{0};  // media clock generation changes followed
         uint64_t timestampSteps{0};    // packets sent with the marker: the timestamps moved
+        int lastSendError{0};          // errno of the last failed send; 0 if none failed
     };
 
     /// @param sdp SDP session describing the TX stream configuration.
@@ -70,6 +71,12 @@ public:
     //
 
     bool start();
+
+    /// Why the last start() failed, in words for the user. Empty if it didn't,
+    /// or if there was no memory for the text. The caller keeps start() from
+    /// running meanwhile.
+    const std::string& startFailure() const { return startFailure_; }
+
     void stop();
     bool isRunning() const { return running_.load(); }
 
@@ -150,6 +157,7 @@ private:
     ChannelMapping mapping_;
     TxContext context_;
     std::string networkInterface_;
+    std::string startFailure_;
     const uint8_t dscp_;
     const uint32_t framesPerPacket_;
     // Next packet's media position and RTP offset; kept across stop and
@@ -173,12 +181,13 @@ private:
     std::atomic<uint64_t> packetsSkipped_{0};
     std::atomic<uint64_t> timelineRestarts_{0};
     std::atomic<uint64_t> timestampSteps_{0};
+    std::atomic<int> lastSendError_{0};
     // For rtpTimestampAt(): the clock generation of the last packet in the top
     // half, its RTP timestamp minus its media position in the lower. 0: none
     std::atomic<uint64_t> rtpLine_{0};
 
     // RTP state (transmit thread only while running)
-    uint16_t sequenceNumber_{0};
+    uint16_t sequenceNumber_{0};  // the next packet's; the constructor picks the first
     uint32_t nextTimestamp_{0};
     bool timestampSent_{false};  // nextTimestamp_ follows a packet that was sent
     uint32_t ssrc_{0};

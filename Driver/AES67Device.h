@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "ClientRoutes.h"
 #include "../Shared/Types.h"
 #include "../NetworkEngine/StreamManager.h"
 #include "../NetworkEngine/RTSafeStreamInterface.h"
@@ -76,12 +77,24 @@ public:
     // Device Information
     //
 
-    std::string GetDeviceUID() const override;
-
     // Get channel count
     UInt32 GetInputChannelCount() const { return kNumChannels; }
     UInt32 GetOutputChannelCount() const { return kNumChannels; }
     std::vector<AudioChannelDescription> GetPreferredChannels() const override;
+
+    // Channel names (#172): kAudioObjectPropertyElementName of channels 1 to
+    // 128 in the input and output scopes, which libASPL doesn't have. Every
+    // other property goes to libASPL.
+    Boolean HasProperty(AudioObjectID objectID, pid_t clientPID,
+                        const AudioObjectPropertyAddress* address) const override;
+    OSStatus IsPropertySettable(AudioObjectID objectID, pid_t clientPID, const AudioObjectPropertyAddress* address,
+                                Boolean* outIsSettable) const override;
+    OSStatus GetPropertyDataSize(AudioObjectID objectID, pid_t clientPID, const AudioObjectPropertyAddress* address,
+                                 UInt32 qualifierDataSize, const void* qualifierData,
+                                 UInt32* outDataSize) const override;
+    OSStatus GetPropertyData(AudioObjectID objectID, pid_t clientPID, const AudioObjectPropertyAddress* address,
+                             UInt32 qualifierDataSize, const void* qualifierData, UInt32 inDataSize,
+                             UInt32* outDataSize, void* outData) const override;
 
     //
     // Stream Access
@@ -123,12 +136,24 @@ public:
     const StreamManager* GetStreamManager() const { return streamManager_.get(); }
 
     //
+    // Per-app routing (#142)
+    //
+
+    // Send each app's output to its own channels, by bundle ID, in place of
+    // the routes before. Not for the IO thread, and one call at a time.
+    // The first route and the removal of the last restart IO, as the HAL asks
+    // only at the start of IO whether to hand over each app's audio.
+    // @return false, with nothing changed, if a route is not valid
+    bool SetAppRoutes(ClientRoutes::Routes routes);
+
+    //
     // Clock
     //
 
     // The device's media clock: Core Audio's zero timestamps are computed from
     // it. Snapshots are real-time safe. Driven by PTP when ptp.json enables it
-    // and a master is followed, otherwise by a received stream or the host.
+    // and a master is followed, otherwise by a received stream or the host,
+    // unless "clockSource" in streams.json allows only one of these (#170).
     const MediaClock& GetMediaClock() const { return mediaClock_; }
 
     // PTP, if enabled (null otherwise)
@@ -143,6 +168,8 @@ public:
     // changed when another grandmaster is selected. It is kept through loss
     // of lock and holdover, and cleared (0) on stop, on an interface
     // restart, or when no master is selected outside holdover (#110).
+    // Without PTP it is 0, unless "clockSource" names a receive stream: then
+    // RecoveredClockSource::clockDomain() (#170).
     bool GetClockIsStable() const override;
     UInt32 GetClockDomain() const override;
 
@@ -163,6 +190,14 @@ protected:
     // Zero timestamps from the media clock (Raw algorithm: the HAL uses them as-is)
     OSStatus GetZeroTimeStampImpl(UInt32 clientID, Float64* outSampleTime, UInt64* outHostTime,
                                   UInt64* outSeed) override;
+
+    // Adds the HAL's step for one client's output before the mix, only while
+    // an app has a route (#142)
+    OSStatus WillDoIOOperationImpl(UInt32 clientID, UInt32 operationID, Boolean* outWillDo,
+                                   Boolean* outWillDoInPlace) override;
+    OSStatus DoIOOperationImpl(AudioObjectID streamID, UInt32 clientID, UInt32 operationID, UInt32 ioFrameCount,
+                               const AudioServerPlugInIOCycleInfo* ioCycleInfo, void* ioMainBuffer,
+                               void* ioSecondaryBuffer) override;
 
 private:
     static bool IsSupportedSampleRate(Float64 sampleRate);
@@ -186,6 +221,13 @@ private:
     void InitializeStreams();
     void InitializeIOHandler();
 
+    // Whether `address` is the name of one of this device's channels
+    bool IsChannelName(AudioObjectID objectID, const AudioObjectPropertyAddress* address) const;
+
+    // Take the channel names from the streams and tell the HAL which changed.
+    // Runs on the thread that edited the streams, never the IO thread.
+    void UpdateChannelNames();
+
     // Add a direction's volume and mute controls to the device
     void InitializeControls(AudioObjectPropertyScope scope, std::shared_ptr<aspl::VolumeControl>& volume,
                             std::shared_ptr<aspl::MuteControl>& mute);
@@ -204,8 +246,21 @@ private:
     // IO Handler
     std::shared_ptr<AES67IOHandler> ioHandler_;
 
+    // Makes the device's clients and holds the apps' routes
+    const std::shared_ptr<ClientRoutes> clientRoutes_{std::make_shared<ClientRoutes>()};
+
     // Stream Manager (manages all AES67 network streams)
     std::unique_ptr<StreamManager> streamManager_;
+
+    // Channel names as the HAL reads them, so that a read never waits for the
+    // stream manager
+    struct ChannelNames {
+        std::vector<std::string> input;
+        std::vector<std::string> output;
+    };
+    ChannelNames channelNames_;              // guarded by channelNamesMutex_
+    mutable std::mutex channelNamesMutex_;   // held only to copy or swap names
+    std::mutex channelNamesUpdateMutex_;     // one update at a time, so the last has the newest names
 
     // RT-safe interface (compile-time boundary for IO handler)
     // Created during Initialize(), references the receive routing, media clock,
@@ -250,6 +305,11 @@ private:
     // Receive latency: playout reads this far behind now. "latencyMs" in
     // streams.json, read once when the device is made.
     const double latencyMs_{StreamConfigManager::loadLatencyMs()};
+
+    // What may steer the clock: "clockSource" in streams.json, read once too
+    const ClockSourceSetting clockSource_{StreamConfigManager::loadClockSource()};
+    void LogClockSource() const;
+
     int64_t LinkOffsetFramesFor(Float64 sampleRate) const;
 
     // Tell the HAL how long output waits before it is sent: a sample goes out
