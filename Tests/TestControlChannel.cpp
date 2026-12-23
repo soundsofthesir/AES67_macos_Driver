@@ -137,15 +137,32 @@ void testThreadSleepsWithoutReaders() {
     const Control::ControlChannelTimes real;
     CHECK(real.refresh == milliseconds(1000) && real.keepOn == milliseconds(10000), "once a second, for 10 s");
 
+    // On a busy Mac the thread can wait long for its turn. So either one read
+    // counts for the whole test, or the test reads until the thread has run
+    const milliseconds wholeTest = std::chrono::hours(1);
+    for (const bool list : {false, true}) {
+        FakeDriver driver;
+        Control::ControlChannel channel("load", driver.sources(), {milliseconds(5), wholeTest});
+        channel.start();
+        CHECK(waitUntil([&] { return channel.sleeping(); }), "it sleeps after the start");
+        CHECK(driver.made == 1, "and has made nothing but the first texts (" << driver.made << ")");
+        if (list) {
+            channel.streamsText();
+        } else {
+            CHECK(channel.statusText() == statusMade(1), "the read that wakes it gets the old text");
+        }
+        CHECK(waitUntil([&] { return driver.made >= 3; }), "one read keeps it making texts");
+        CHECK(driver.qos == QOS_CLASS_UTILITY, "at utility priority (" << driver.qos << ")");
+    }
+
     FakeDriver driver;
     Control::ControlChannel channel("load", driver.sources(), {milliseconds(5), milliseconds(100)});
     channel.start();
-    CHECK(waitUntil([&] { return channel.sleeping(); }), "it sleeps after the start");
-    CHECK(driver.made == 1, "and has made nothing but the first texts (" << driver.made << ")");
-
-    CHECK(channel.statusText() == statusMade(1), "the read that wakes it gets the old text");
-    CHECK(waitUntil([&] { return driver.made >= 3; }), "one read keeps it making texts");
-    CHECK(driver.qos == QOS_CLASS_UTILITY, "at utility priority (" << driver.qos << ")");
+    CHECK(waitUntil([&] {
+              channel.statusText();
+              return driver.made >= 3;
+          }),
+          "reads keep it making texts");
     CHECK(waitUntil([&] { return channel.sleeping(); }), "until nobody has read for a while");
 
     // Asleep it waits without a time limit. So any text made meanwhile would
@@ -155,9 +172,6 @@ void testThreadSleepsWithoutReaders() {
     channel.listMayHaveChanged();
     CHECK(waitUntil([&] { return channel.sleeping() && driver.made > before; }), "a change of the list wakes it too");
     CHECK(driver.made == before + 1, "for one pass (" << driver.made - before << ")");
-
-    channel.streamsText();
-    CHECK(waitUntil([&] { return driver.made >= before + 3; }), "reading the list keeps it going as well");
 }
 
 void testListIsReportedOnlyIfItChanged() {
