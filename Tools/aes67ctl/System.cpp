@@ -35,7 +35,7 @@ constexpr const char* kSystemDir = "/Library/Application Support/AES67Driver";
 constexpr const char* kDriverBundle = "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver";
 constexpr const char* kKeepAlivePlist = "/Library/LaunchDaemons/com.aes67driver.keepalive.plist";
 constexpr auto kCoreAudioWait = std::chrono::seconds(5);
-constexpr auto kPsLimit = std::chrono::seconds(5);
+constexpr auto kProcessLookupLimit = std::chrono::seconds(5);  // for pgrep and ps
 constexpr time_t kDriverLoadSeconds = 15;  // as long as main.cpp waits for the device after a restart
 
 const char* env(const char* name) {
@@ -80,7 +80,7 @@ bool isDriverInstalled() {
 /// When coreaudiod last started, or 0 if it isn't running.
 time_t coreAudioStart() {
     std::string pidText;
-    if (run({"/usr/bin/pgrep", "-x", "coreaudiod"}, &pidText) != 0) return 0;
+    if (run({"/usr/bin/pgrep", "-x", "coreaudiod"}, &pidText, kProcessLookupLimit) != 0) return 0;
     const pid_t pid = static_cast<pid_t>(std::atoi(pidText.c_str()));
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
     kinfo_proc info{};
@@ -248,7 +248,7 @@ Facts gatherFacts(const std::string& interfaceName, const std::vector<std::strin
         const passwd* driverUser = getpwnam("_coreaudiod");
         facts.configDirOwnedByDriver = !usingSystemPaths() || (driverUser && st.st_uid == driverUser->pw_uid);
     }
-    facts.internetSharing = run({"/usr/bin/pgrep", "-x", "InternetSharing"}) == 0;
+    facts.internetSharing = run({"/usr/bin/pgrep", "-x", "InternetSharing"}, nullptr, kProcessLookupLimit) == 0;
 
     std::string ifconfig;
     // As AES67_DRIVER_PATH: tests can't make a real bridge without root
@@ -306,7 +306,7 @@ KeepAliveState keepAliveState() {
     state.secondsToStart = static_cast<long long>(std::time(nullptr)) - started;
 
     std::string processes;
-    const int exitStatus = run({"/bin/ps", "-axww", "-o", "command="}, &processes, kPsLimit);
+    const int exitStatus = run({"/bin/ps", "-axww", "-o", "command="}, &processes, kProcessLookupLimit);
     state.isRunning = keepAliveRuns(exitStatus, processes);
     return state;
 }
@@ -355,7 +355,7 @@ bool writeFile(const std::string& path, const std::string& contents, std::string
 
 bool restartCoreAudio(std::string* error) {
     std::string pidText;
-    run({"/usr/bin/pgrep", "-x", "coreaudiod"}, &pidText);
+    run({"/usr/bin/pgrep", "-x", "coreaudiod"}, &pidText, kProcessLookupLimit);
     const pid_t old = static_cast<pid_t>(std::atoi(pidText.c_str()));
     // launchd starts it again. With SIP on, launchctl kickstart can't restart it
     if (run({"/usr/bin/killall", "coreaudiod"}) != 0) {
