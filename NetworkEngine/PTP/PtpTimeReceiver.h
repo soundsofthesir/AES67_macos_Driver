@@ -140,6 +140,20 @@ private:
     bool fallenBack_{false};
 };
 
+/// What the TimeReceiver has measured of another sender of the same grandmaster,
+/// to decide whether the line can be kept for it (TimeReceiver::keptPathDelay()).
+/// Not nested in TimeReceiver: clang with libstdc++ can't make a std::optional's
+/// value there, as the default member values aren't known until the class ends.
+struct PathCheck {
+    std::size_t syncs{0};
+    std::size_t delays{0};
+    Servo::SyncTimes lastSync;   // the last one counted
+    double syncErrors[2]{};      // the two highest, highest first
+    double delayResiduals[2]{};  // the two lowest, lowest first
+    void onSync(double error);
+    void onDelay(double residual);
+};
+
 /// Listens for a PTP master on one interface and models its clock in host
 /// time. Announces pick the master (BestMaster); Sync and Follow_Up give
 /// t1 and t2, Delay_Req and Delay_Resp give t3 and t4 (end-to-end); the
@@ -430,15 +444,6 @@ private:
     std::optional<ClockIdentity> pendingGrandmaster_;  // another one, named in one Announce so far
     std::optional<PortIdentity> servoMaster_;  // whose Syncs the servo holds
     std::optional<ClockIdentity> servoGrandmaster_;  // and whose grandmaster's time
-    struct PathCheck {
-        std::size_t syncs{0};
-        std::size_t delays{0};
-        Servo::SyncTimes lastSync;   // the last one counted
-        double syncErrors[2]{};      // the two highest, highest first
-        double delayResiduals[2]{};  // the two lowest, lowest first
-        void onSync(double error);
-        void onDelay(double residual);
-    };
     std::optional<PathCheck> pathCheck_;
     DelayReqRoute route_{config_.unicastFallbackAfter,
                          static_cast<uint64_t>(config_.unicastFallbackSeconds * 1e9)};

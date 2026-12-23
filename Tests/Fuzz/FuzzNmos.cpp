@@ -161,6 +161,11 @@ bool handOver(curl_write_callback callback, void* context, std::string text) {
 
 } // namespace
 
+// curl.h declares the two functions with an enum before the "...", and libcurl's
+// own ones call va_start with it too. Clang warns because an enum is promoted
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wvarargs"
+
 extern "C" {
 
 CURLcode curl_global_init(long) { return CURLE_OK; }
@@ -225,3 +230,5 @@ CURLcode curl_easy_getinfo(CURL*, CURLINFO info, ...) {
 }
 
 } // extern "C"
+
+#pragma clang diagnostic pop

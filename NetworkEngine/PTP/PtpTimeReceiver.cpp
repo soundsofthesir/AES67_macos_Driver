@@ -617,7 +617,7 @@ void TimeReceiver::useSync(const SyncSample& sample) {
     servoGrandmaster_ = grandmaster_;
 }
 
-void TimeReceiver::PathCheck::onSync(double error) {
+void PathCheck::onSync(double error) {
     if (syncs == 0 || error > syncErrors[0]) {
         syncErrors[1] = syncs == 0 ? error : syncErrors[0];
         syncErrors[0] = error;
@@ -627,7 +627,7 @@ void TimeReceiver::PathCheck::onSync(double error) {
     ++syncs;
 }
 
-void TimeReceiver::PathCheck::onDelay(double residual) {
+void PathCheck::onDelay(double residual) {
     if (delays == 0 || residual < delayResiduals[0]) {
         delayResiduals[1] = delays == 0 ? residual : delayResiduals[0];
         delayResiduals[0] = residual;
