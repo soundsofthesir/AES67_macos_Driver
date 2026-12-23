@@ -2360,7 +2360,6 @@ void testMasterMessagesToOurAddress() {
     CHECK(TestWait::waitUntil(takenAnyway, kStateTimeout), "with an unknown destination an Announce is taken");
 }
 
-// #150: a takeover is counted, and expectedGrandmasters prevents it
 // A master that also sends to our own address isn't logged as one whose Announces are dropped
 void testStrayAnnounceOfATrackedMaster() {
     std::cout << "#604: a stray Announce is logged only for a master that isn't heard on the group" << std::endl;
@@ -2406,6 +2405,7 @@ void testStrayAnnounceOfATrackedMaster() {
     CHECK(TestWait::waitUntil(isLogged, kStateTimeout), "that of a master heard nowhere else is");
 }
 
+// #150: a takeover is counted, and expectedGrandmasters prevents it
 void testExpectedGrandmasters() {
     std::cout << "#150: only an expected grandmaster takes the clock" << std::endl;
     const PortIdentity real = SyncFeed::sender(0x02);
