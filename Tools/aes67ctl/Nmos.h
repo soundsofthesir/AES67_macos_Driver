@@ -75,6 +75,8 @@ public:
     bool waiting() const { return running() > 0; }
 
 private:
+    friend struct NmosStreamsTestAccess;  // Tests/Fuzz/FuzzNmos.cpp
+
     struct Service {
         MdnsService mdns;
         bool registry{false};

@@ -1,0 +1,9 @@
+device
+api_ver=v1.3HTTP/1.1 301 Moved Permanently
+Location: http://10.0.0.5:8080/x-nmos/node/v1.3/senders/
+
+HTTP/1.1 200 OK
+
+[{"label":"Stage","version":"1:0","manifest_href":"http://stage.local/a.sdp?x=1","transport":"urn:x-nmos:transport:rtp.mcast","subscription":{"active":true}}]HTTP/1.1 302 Found
+Location: http://user@10.0.0.6/a.sdp
+

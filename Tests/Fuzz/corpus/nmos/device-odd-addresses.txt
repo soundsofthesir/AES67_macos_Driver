@@ -1,0 +1,9 @@
+deviceHTTP/1.1 200 OK
+
+[{"label":"Tab\tand \u0085","version":"1:0","manifest_href":"http://10.0.0.5:99999/","transport":"urn:x-nmos:transport:rtp.mcast","subscription":{"active":true}},{"label":"Port","version":"1:0","manifest_href":"http://10.0.0.5:/","transport":"urn:x-nmos:transport:rtp.mcast","subscription":{"active":true}},{"label":"Six","version":"1:0","manifest_href":"http://[::1]/","transport":"urn:x-nmos:transport:rtp.mcast","subscription":{"active":true}},{"label":"User","version":"1:0","manifest_href":"http://a@b/","transport":"urn:x-nmos:transport:rtp.mcast","subscription":{"active":true}},{"label":"Https","version":"1:0","manifest_href":"https://10.0.0.5/","transport":"urn:x-nmos:transport:rtp.mcast","subscription":{"active":true}},{"label":"Upper","version":"1:0","manifest_href":"HTTP://NODE-1.example:80","transport":"urn:x-nmos:transport:rtp.mcast","subscription":{"active":true}}]HTTP/1.1 200 OK
+
+v=0
+o=- 1 1 IN IP4 10.0.0.5
+s=Camera
+t=0 0
+m=video 5004 RTP/AVP 96
