@@ -76,7 +76,7 @@ The work is in phases that match the issue labels. Multichannel transmit (phase 
 
 Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It's signed and notarized, runs on Apple Silicon and Intel Macs, and needs macOS 13 or later. It installs the driver, `aes67ctl` and the keepalive service, and restarts Core Audio. Then see [Setting up a stream](#setting-up-a-stream). To remove it all, run `sudo aes67driver-uninstall`.
 
-This page describes the current code. 0.1.0-alpha.5 doesn't have `aes67driver-uninstall`, `aes67ctl browse`, `aes67ctl sdp` or `aes67ctl add receive --session` yet. Its [release notes](https://github.com/soundsofthesir/AES67_macos_Driver/releases/tag/v0.1.0-alpha.5) say what it has and how to remove it.
+This page describes the current code. 0.1.0-alpha.5 doesn't have `aes67driver-uninstall`, `aes67ctl browse`, `aes67ctl sdp`, `setup` without a stream, its grandmaster options, or `add receive` with `--session` or a stream format yet. Its [release notes](https://github.com/soundsofthesir/AES67_macos_Driver/releases/tag/v0.1.0-alpha.5) say what it has and how to remove it.
 
 ### Updating
 
@@ -247,6 +247,8 @@ sudo aes67ctl setup --interface en0 \
   --receive 239.69.1.1 --receive-channels 4
 ```
 
+If you ran the stereo example first, remove its receive stream before this one, with `sudo aes67ctl remove 239.69.1.1 --no-restart`. `setup` refuses to change its channel count.
+
 32 channels both ways, with no streams saved yet and one restart of Core Audio at the end:
 
 ```bash
@@ -273,7 +275,7 @@ To use the 4 channels in REAPER:
 2. Set the input range and output range to channels 1 to 4, so track menus don't list all 128.
 3. Set a track's input to Input 1 (mono) or Inputs 1/2 (stereo) to record from the network. Route a track or the master to hardware outputs 1 to 4 to send.
 
-Because `setup` makes "AES67 Device" the default output, macOS system sound also plays on outputs 1 and 2. To keep it off the stream, set the Mac's output back to your speakers in System Settings > Sound. Do the same after you remove the last send stream. `remove` reminds you if "AES67 Device" is still the output.
+Because `setup --send` makes "AES67 Device" the default output, macOS system sound also plays on outputs 1 and 2. To keep it off the stream, set the Mac's output back to your speakers in System Settings > Sound. Do the same after you remove the last send stream. `remove` reminds you if "AES67 Device" is still the output.
 
 ### Seeing which channels and addresses are in use
 
