@@ -74,7 +74,7 @@ struct ChannelMapDiagnosticView: View {
                 .padding()
             }
         }
-        .frame(minWidth: 900, minHeight: 700)
+        .frame(minWidth: 900, idealWidth: 900, minHeight: 600, idealHeight: 600)
     }
 
     // MARK: - Channel Grid View

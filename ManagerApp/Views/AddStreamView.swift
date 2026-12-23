@@ -289,7 +289,7 @@ struct AddStreamView: View {
                 }
                 .padding()
             }
-            .frame(width: 500, height: 650)
+            .frame(width: 500, height: 600)
             .blur(radius: mismatchedDeviceRate != nil ? 2 : 0)
             .disabled(mismatchedDeviceRate != nil)
 

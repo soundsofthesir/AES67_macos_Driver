@@ -72,7 +72,7 @@ struct ContentView: View {
         }
         .sheet(isPresented: $showChannelMapping) {
             ChannelMappingView(driverManager: driverManager)
-                .frame(minWidth: 1200, minHeight: 800)
+                .frame(minWidth: 900, idealWidth: 900, minHeight: 600, idealHeight: 600)
         }
         .sheet(isPresented: $showChannelDiagnostic) {
             ChannelMapDiagnosticView()
