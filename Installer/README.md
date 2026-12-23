@@ -78,10 +78,18 @@ The package is built to replace the installed driver and `aes67ctl`, also when t
 
 The packages of 0.1.0-alpha.5 and earlier are built to keep a newer driver. Before you install one of those:
 
-1. Copy `/Library/Application Support/AES67Driver`, so you have your settings when you update again.
+1. Copy `/Library/Application Support/AES67Driver`, so you have your settings when you update again. If you use the Manager app, copy its own file too, `~/Library/Application Support/AES67Driver/config.json`. The older app drops each stream's direction, TTL and packet time when it saves.
 2. Run `sudo aes67driver-uninstall`. The alpha packages don't install that command, so if you have only used those, run `sudo Installer/uninstall.sh` from this repository. It asks before it removes the configuration.
 
 These versions leave PTP off, with only a line in the log, if `ptp.json` has `expectedGrandmasters`, or `servo` before alpha.5, and their `aes67ctl setup` drops the newer settings from that file. They ignore `latencyMs`, `clockSource`, `deviceName` and `rtcp` in `streams.json` and delete them at the first save, and without `deviceName` you have to choose the device again in your apps.
+
+They also ignore these settings, without a line in the log:
+
+- `grandmaster` in `ptp.json`. If this Mac was the grandmaster, turn one on elsewhere, or the other devices have no PTP clock.
+- `peerDelay` in `ptp.json`. The driver measures the delay end to end instead, which may get no answer on a network that uses peer-to-peer delay.
+- `sourceAddress` in `streams.json`. A receive stream plays every sender on its group again.
+
+Streams at other rates than 48 kHz stay in the file but don't run.
 
 Core Audio restarts at the end. The install log is `/var/log/aes67driver_install.log`. A log that can't be written doesn't stop the install. A failed check, or a file whose owner or permissions can't be set, does.
 

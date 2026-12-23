@@ -77,6 +77,13 @@ Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES
 
 This page describes the current code. 0.1.0-alpha.5 doesn't have `aes67driver-uninstall`, `aes67ctl browse` or `aes67ctl add receive --session` yet. Its [release notes](https://github.com/soundsofthesir/AES67_macos_Driver/releases/tag/v0.1.0-alpha.5) say what it has and how to remove it.
 
+### Updating
+
+A new package replaces the installed driver and keeps your streams and PTP settings. Before you update from 0.1.0-alpha.5 or earlier, check two things:
+
+- Run `sudo aes67ctl list`. If it shows "Test AES67 Stream" on 239.1.1.1 and you don't use that group, run `sudo aes67ctl remove 239.1.1.1`. Those versions added the stream themselves.
+- If you have edited `streams.json` by hand, run `grep sampleRate "/Library/Application Support/AES67Driver/streams.json"`. Streams at other rates than 48000 didn't run before, and now they can. If no 48 kHz stream loads, the device starts at the other rate and its send streams go on air at once. Set `enabled` to `false` for each stream you don't want to run.
+
 ## Building
 
 ```bash
@@ -245,6 +252,11 @@ A send stream's source address is the IPv4 address of its interface (`ipconfig g
 The device runs at one sample rate, and `add` and `setup` write 48 kHz streams, except `add receive --session`, which keeps the announced rate. If a new stream would change the device's rate so that saved streams no longer play, both commands name those streams, write nothing and exit with 1.
 
 An option or argument that a command doesn't have is an error: `aes67ctl` names it, changes nothing and exits with 2.
+
+For scripts, `status` and `doctor` exit with 0 when they find nothing wrong, and with 1 in these cases:
+
+- `status`: no packets came from an enabled send stream while it listened, or it can't use `streams.json`. It doesn't check send streams that are unicast or name no interface. A silent receive stream or PTP without a lock doesn't change the exit code.
+- `doctor`: a line starts with `FAIL`. A line that starts with `warn` doesn't change the exit code, and neither does a `streams.json` or `ptp.json` that it can't use.
 
 `add`, `remove` and `setup` restart Core Audio when they finish. Pass `--no-restart` to make several changes, then run `restart` once. Restart as rarely as you can: on macOS 26.0.1, about 20 restarts in one session left system audio daemons using all CPU until logout.
 
