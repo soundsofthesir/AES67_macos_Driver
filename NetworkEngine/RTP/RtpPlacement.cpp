@@ -25,7 +25,7 @@ void RtpPlacement::reset() noexcept {
 
 bool RtpPlacement::SenderRun::add(uint32_t networkTimestamp, uint32_t frames) noexcept {
     const auto advance = static_cast<int32_t>(networkTimestamp - timestamp);
-    const int32_t most = 16 * static_cast<int32_t>(frames);
+    const int32_t most = kRunReachPackets * static_cast<int32_t>(frames);
     if (packets == 0 || advance > most || advance < -most) {
         packets = 1;
         timestamp = networkTimestamp;
@@ -34,6 +34,11 @@ bool RtpPlacement::SenderRun::add(uint32_t networkTimestamp, uint32_t frames) no
         timestamp = networkTimestamp;
     }
     return packets >= kSourceSwitchPackets;
+}
+
+bool RtpPlacement::isCopy(uint32_t networkTimestamp, uint32_t last, uint32_t frames) noexcept {
+    const auto advance = static_cast<int32_t>(networkTimestamp - last);
+    return advance <= 0 && advance >= -kRunReachPackets * static_cast<int32_t>(frames);
 }
 
 int64_t RtpPlacement::unwrapNear(uint32_t networkTimestamp, int64_t reference) noexcept {
@@ -182,7 +187,9 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     const int64_t ptpMargin = marginOf(onPtp, frames, localArrival);
     const bool fitsPtp = offPtp && ptpMargin > marginTolerance &&
                          ptpMargin <= 2 * config_.linkOffsetFrames - marginTolerance;
-    if (ssrc == ssrc_) {
+    // A copy is no news of the sender: it neither adds to the run nor ends it,
+    // though an old one is too late for PTP's window (#507)
+    if (ssrc == ssrc_ && !(ptpRunPackets_ > 0 && isCopy(networkTimestamp, ptpRunTimestamp_, frames))) {
         if (!fitsPtp) {
             ptpRunPackets_ = 0;
         } else {
@@ -193,6 +200,7 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
             }
             ++ptpRunPackets_;
             ptpRunFrames_ += frames;
+            ptpRunTimestamp_ = networkTimestamp;
             // A burst sent all at once can't cover the time: its timestamps
             // would soon leave PTP's window (#455)
             if (lastsLongEnough(ptpRunPackets_, ptpRunFrames_,
@@ -211,28 +219,33 @@ RtpPlacement::Result RtpPlacement::place(uint32_t rtpTimestamp, uint32_t ssrc, u
     // Another source, or a packet the window cannot hold. Count consecutive
     // packets from the same candidate whose timestamps advance plausibly and
     // whose margins agree (a catch-up burst's margins grow by a packet each).
+    // A copy of one of them is dropped and leaves the run as it is (#507).
+    const bool sameCandidate = candidateCount_ > 0 && ssrc == candidateSsrc_;
+    const bool copy = sameCandidate && isCopy(networkTimestamp, candidateTimestamp_, frames);
     const auto advance = static_cast<int32_t>(networkTimestamp - candidateTimestamp_);
-    const bool continuesCandidate = candidateCount_ > 0 && ssrc == candidateSsrc_ && advance > 0 &&
-                                    advance <= 16 * static_cast<int32_t>(frames) &&
+    const bool continuesCandidate = sameCandidate && advance > 0 &&
+                                    advance <= kRunReachPackets * static_cast<int32_t>(frames) &&
                                     std::llabs(margin - candidateFirstMargin_) <= marginTolerance;
     if (continuesCandidate) {
         ++candidateCount_;
         candidateFrames_ += frames;
-    } else {
+    } else if (!copy) {
         candidateCount_ = 1;
         candidateFrames_ = frames;
         candidateFirstMargin_ = margin;
         candidateFirstTimestamp_ = networkTimestamp;
     }
-    candidateSsrc_ = ssrc;
-    candidateTimestamp_ = networkTimestamp;
+    if (!copy) {
+        candidateSsrc_ = ssrc;
+        candidateTimestamp_ = networkTimestamp;
+    }
 
     // The time the run's timestamps cover. A normal sender's advance by a
     // packet each, so this is the sum of its frames and costs it no time. In
     // a burst sent all at once they can hardly advance, or its margins would
     // not agree (#429)
     const int64_t covered = coveredFrames(candidateFirstTimestamp_, networkTimestamp, frames);
-    if (!lastsLongEnough(candidateCount_, candidateFrames_, covered)) {
+    if (copy || !lastsLongEnough(candidateCount_, candidateFrames_, covered)) {
         if (ssrc != ssrc_) {
             ++foreignDrops_;
             return {Verdict::Foreign, position, false};
