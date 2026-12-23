@@ -47,6 +47,10 @@ PacketCounter countOn(const std::string& interfaceAddress);
 /// driver can take.
 std::vector<std::string> playProblems(const SDPSession& announced, const ThisMac& mac, const PacketCounter& count);
 
+/// Whether `announced` is a send stream of this Mac: the same group, port and
+/// session ID as one in streams.json.
+bool isSentHere(const SDPSession& announced, const ThisMac& mac);
+
 /// The one sender the driver takes a receive stream from, or "" for any: its
 /// source address is empty, 0.0.0.0 or not an IPv4 address (#107).
 std::string onlySender(const SDPSession& sdp);

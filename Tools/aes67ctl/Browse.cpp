@@ -170,11 +170,16 @@ std::string playDifference(const SDPSession& a, const SDPSession& b) {
     return "";
 }
 
-/// Check `sessions` side by side and print them in order.
+/// Check `sessions` side by side and print them in order. A stream that this
+/// Mac sends isn't checked: it is for other devices to play.
 void checkAndPrint(const std::vector<DiscoveredSession>& sessions, const ThisMac& mac, const PacketCounter& count) {
     std::vector<std::vector<std::string>> problems(sessions.size());
     std::vector<std::thread> checks;
     for (size_t i = 0; i < sessions.size(); ++i) {
+        if (isSentHere(sessions[i].sdp, mac)) {
+            problems[i] = {"sent by this Mac"};
+            continue;
+        }
         checks.emplace_back([&, i] { problems[i] = playProblems(sessions[i].sdp, mac, count); });
     }
     for (auto& check : checks) check.join();

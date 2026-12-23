@@ -2203,6 +2203,42 @@ void testBrowseNmos() {
     CHECK(code == 0 && timesIn(out.str(), "  127.0.0.1  Stage\n") == 1, "once, though RAVENNA has it too: " << out.str());
 }
 
+void testBrowseOwnStream() {
+    std::cout << "#637: browse says that a stream is this Mac's own" << std::endl;
+    SDPSession announced = discovered("Stage", "239.69.1.1", 48000, 1).sdp;
+    announced.sessionID = 1;  // as in RtspTest::sdpNamed()
+    ThisMac mac = lockedMac();
+    SavedStreamEntry sent = savedReceive("239.69.1.1", 2, 0);
+    if (!sent.config) return;
+    sent.config->sdp.direction = "sendonly";
+    sent.config->sdp.sessionID = 1;
+    mac.streams = std::vector<SavedStreamEntry>{sent};
+    PersistedStreamConfig& saved = *mac.streams->front().config;
+    CHECK(isSentHere(announced, mac), "the same group, port and session ID");
+    saved.sdp.sessionID = 2;
+    CHECK(!isSentHere(announced, mac), "another device sends to the same group");
+    saved.sdp.sessionID = 1;
+    saved.sdp.port = 5006;
+    CHECK(!isSentHere(announced, mac), "another port");
+    saved.sdp.port = 5004;
+    saved.enabled = false;
+    CHECK(!isSentHere(announced, mac), "the send stream is off");
+    saved.enabled = true;
+    saved.sdp.direction = "recvonly";
+    CHECK(!isSentHere(announced, mac), "a receive stream");
+    CHECK(!isSentHere(announced, ThisMac{}), "streams.json can't be read");
+
+    saved.sdp.direction = "sendonly";
+    RtspTest::TestServer server([](int cseq) { return RtspTest::Reply{{}, {RtspTest::describeReply(cseq, "Stage")}}; });
+    std::ostringstream out;
+    auto* const stdoutBuffer = std::cout.rdbuf(out.rdbuf());
+    browse("127.0.0.1", std::chrono::seconds(1), [&mac] { return mac; }, [] { return std::vector<MdnsService>{}; },
+           [&server] { return std::vector<MdnsService>{{"Stage", {"127.0.0.1"}, server.port()}}; }, nmosFinders({}));
+    std::cout.rdbuf(stdoutBuffer);
+    CHECK(timesIn(out.str(), "  127.0.0.1  Stage\n    sent by this Mac\n") == 1 && timesIn(out.str(), "\n") == 2,
+          "and nothing else: " << out.str());
+}
+
 void testBrowseUnreadable() {
     std::cout << "#579: browse lists a stream that can't be read once" << std::endl;
     const std::string sdp = RtspTest::unreadableSdp("Odd");
@@ -2818,6 +2854,7 @@ int main() {
     testNmosRegistry();
     testNmosDevices();
     testBrowseNmos();
+    testBrowseOwnStream();
     testBrowseUnreadable();
     testListedOnce();
     testPickOffer();

@@ -167,6 +167,15 @@ void readLock(const PtpLog& log, PtpHere& ptp) {
     ptp.isLogCutOff = log.isCutOff;
 }
 
+bool isSentHere(const SDPSession& announced, const ThisMac& mac) {
+    if (!mac.streams || announced.sessionID == 0) return false;
+    return std::any_of(mac.streams->begin(), mac.streams->end(), [&announced](const SavedStreamEntry& entry) {
+        return entry.config && entry.config->enabled && Setup::directionOf(entry) == Setup::Direction::Send &&
+               entry.config->sdp.connectionAddress == announced.connectionAddress &&
+               entry.config->sdp.port == announced.port && entry.config->sdp.sessionID == announced.sessionID;
+    });
+}
+
 std::string onlySender(const SDPSession& sdp) {
     in_addr sender{};
     if (inet_pton(AF_INET, sdp.sourceAddress.c_str(), &sender) != 1 || sender.s_addr == INADDR_ANY) return "";

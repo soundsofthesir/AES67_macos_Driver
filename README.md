@@ -200,7 +200,7 @@ listening on en0
     no packets in 1 s: check the sender and the address, then the switch's IGMP querier, the firewall and this terminal's Local Network permission
 ```
 
-Under each stream it says what would stop it from playing on this Mac. It checks the address, format, sample rate and packet time, the PTP grandmaster and domain, whether enough device inputs are free, and whether packets arrive when it joins the group for a second. If the announcement names the device the stream comes from, only that device's packets count. It reads the PTP lock from the driver's log and the inputs from `streams.json`, again when what it read is a minute old. Each stream is checked on its own, so two that need the same free inputs can both say they will play. A sender without PTP names its own clock, as `localmac=`. That gets a line only if this Mac has a PTP lock, may have one, or may follow another clock than that stream's.
+Under each stream it says what would stop it from playing on this Mac. It checks the address, format, sample rate and packet time, the PTP grandmaster and domain, whether enough device inputs are free, and whether packets arrive when it joins the group for a second. If the announcement names the device the stream comes from, only that device's packets count. It reads the PTP lock from the driver's log and the inputs from `streams.json`, again when what it read is a minute old. Each stream is checked on its own, so two that need the same free inputs can both say they will play. A sender without PTP names its own clock, as `localmac=`. That gets a line only if this Mac has a PTP lock, may have one, or may follow another clock than that stream's. For a stream that this Mac sends, it says only `sent by this Mac`.
 
 A Dante device announces a stream only when its AES67 mode is on and it has a multicast flow with AES67 on. `browse` also looks for Dante devices over mDNS, and lists each one that announces no stream for 40 s:
 
@@ -230,6 +230,8 @@ On Mac A, which sends its sound and is the PTP master:
 ```bash
 sudo aes67ctl setup --interface en0 --send 239.69.1.2 --ptp-grandmaster
 ```
+
+"AES67 Device" is then the default output on A, so A's own speakers go quiet.
 
 On Mac B, with the name that `browse` shows for A's stream:
 
