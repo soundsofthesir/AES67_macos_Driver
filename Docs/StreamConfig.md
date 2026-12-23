@@ -193,6 +193,8 @@ If the file isn't valid JSON, or has no `streams` list, the driver loads no stre
 
 The driver and `aes67ctl` read and write a `streams.json` of at most 4 MiB. The most streams the device has room for, 256, take under 1 MiB. With a larger file the driver loads no streams and logs why.
 
+Only one program changes the file at a time. `aes67ctl` and the driver lock its directory (`flock`) from before they read the file until they have replaced it. `aes67ctl` waits up to 10 seconds for the lock, then changes nothing and says so. The driver waits up to 2 seconds, then logs `WARNING: streams are not saved`. A text editor doesn't take the lock. The driver doesn't read the file again while it runs, so if it saves before Core Audio restarts, it still replaces streams added with `--no-restart` or by hand.
+
 The driver saves only where no other user can redirect the write. It logs a line that starts `WARNING: streams are not saved` and names the reason if:
 
 - `streams.json` is a symlink. The driver still loads streams through it, but `aes67ctl` refuses it.

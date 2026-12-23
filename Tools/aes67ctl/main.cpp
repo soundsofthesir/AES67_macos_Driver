@@ -25,6 +25,7 @@
 #include "PlayCheck.h"
 #include "System.h"
 #include "Version.h"
+#include "../../NetworkEngine/ConfigLock.h"
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../../NetworkEngine/PTP/PtpSettings.h"
@@ -36,6 +37,7 @@
 #include <cstring>
 #include <cstdio>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <thread>
 
@@ -49,6 +51,7 @@ constexpr int kFailed = 1;
 constexpr int kUsage = 2;
 constexpr auto kDeviceTimeout = std::chrono::seconds(15);
 constexpr auto kLockTimeout = std::chrono::seconds(30);
+constexpr auto kFileLockWait = std::chrono::seconds(10);  // several commands may be waiting in line
 constexpr auto kProbeTime = std::chrono::milliseconds(2000);
 constexpr size_t kMaxErrorText = 256;  // of an error that quotes a file
 
@@ -198,7 +201,28 @@ std::optional<std::vector<SavedStreamEntry>> loadStreams(std::ostream& out = std
     return StreamConfigManager::fromJSON(*text);
 }
 
-bool saveStreams(const std::vector<SavedStreamEntry>& entries) {
+/// Keeps other commands and the driver from changing streams.json (#515). Take
+/// it before loadStreams(), hold it until saveStreams() is done, and let go
+/// before Core Audio restarts. nullptr, with a message, if someone else keeps it.
+std::unique_ptr<ConfigLock> lockStreams() {
+    std::string error;
+    if (!prepareConfigDirectory(&error)) {
+        std::cerr << error << std::endl;
+        return nullptr;
+    }
+    auto lock = std::make_unique<ConfigLock>(streamsPath(), kFileLockWait);
+    if (lock->state() == ConfigLock::State::Busy) {
+        std::cerr << lock->problem() << ". Nothing was changed; try again" << std::endl;
+        return nullptr;
+    }
+    if (lock->state() == ConfigLock::State::Unavailable) {
+        std::cerr << "warning: " << lock->problem() << "; a change made at the same time can be lost" << std::endl;
+    }
+    return lock;
+}
+
+/// The lock is the one from lockStreams(), held since before `entries` were read.
+bool saveStreams(const std::vector<SavedStreamEntry>& entries, const ConfigLock& /*held*/) {
     std::string error;
     std::optional<std::string> existing;
     if (!readConfigFile(streamsPath(), StreamConfigManager::kMaxFileBytes, existing)) return false;
@@ -209,7 +233,7 @@ bool saveStreams(const std::vector<SavedStreamEntry>& entries) {
                   << StreamConfigManager::kMaxFileBytes << "; it was left as it is" << std::endl;
         return false;
     }
-    if (!prepareConfigDirectory(&error) || !writeFile(streamsPath(), text, &error)) {
+    if (!writeFile(streamsPath(), text, &error)) {
         std::cerr << error << std::endl;
         return false;
     }
@@ -470,6 +494,8 @@ int setup(const Args& args) {
     printFindings(findings);
     if (hasFailure(findings)) return kFailed;
 
+    auto lock = lockStreams();
+    if (!lock) return kFailed;
     ClockSourceSetting clockSource;
     const auto saved = loadStreams(std::cerr, &clockSource);
     if (!saved) return kFailed;
@@ -499,10 +525,11 @@ int setup(const Args& args) {
             return kFailed;
         }
     }
-    if (!saveStreams(*entries)) {
+    if (!saveStreams(*entries, *lock)) {
         if (ptpOn) std::cerr << "ptp.json was updated; streams.json was not" << std::endl;
         return kFailed;
     }
+    lock.reset();
     for (const auto& request : added) printAdded(request);
     if (ptpOn) std::cout << "ptp      " << name << ", domain " << static_cast<int>(ptpDomain) << std::endl;
 
@@ -579,6 +606,8 @@ int addAnnounced(const Args& args) {
     // Said once it is added, not a reason to refuse: the sender or PTP may
     // only be off for now. Before the file is read, as the check takes a while
     const auto problems = playProblems(found->sdp, lookAtThisMac(name), countOn(address));
+    auto lock = lockStreams();
+    if (!lock) return kFailed;
     // Again after the wait: another change may have been saved meanwhile
     auto entries = loadStreams();
     if (!entries) return kFailed;
@@ -601,7 +630,8 @@ int addAnnounced(const Args& args) {
         std::cerr << forLog(found->sdp.connectionAddress, 128) << ": " << error << std::endl;
         return kFailed;
     }
-    if (!keepsStreamsPlaying(*entries, *result) || !saveStreams(*result)) return kFailed;
+    if (!keepsStreamsPlaying(*entries, *result) || !saveStreams(*result, *lock)) return kFailed;
+    lock.reset();
     printAdded(request);
     std::cout << playText(problems) << std::flush;
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
@@ -646,6 +676,8 @@ int add(const Args& args) {
     request.name = args.value("--name", request.name);
     if (needsRoot()) return kFailed;
 
+    auto lock = lockStreams();
+    if (!lock) return kFailed;
     const auto saved = loadStreams();
     if (!saved) return kFailed;
     auto entries = saved;
@@ -662,7 +694,8 @@ int add(const Args& args) {
     std::vector<Setup::StreamRequest> added;
     const bool ok = direction == Setup::Direction::Send ? addSendTo(*entries, request, added)
                                                         : addTo(*entries, request, added);
-    if (!ok || !keepsStreamsPlaying(*saved, *entries) || !saveStreams(*entries)) return kFailed;
+    if (!ok || !keepsStreamsPlaying(*saved, *entries) || !saveStreams(*entries, *lock)) return kFailed;
+    lock.reset();
     for (const auto& part : added) printAdded(part);
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
 }
@@ -674,6 +707,8 @@ int remove(const Args& args) {
     }
     if (!checkGroups(args.positional)) return kUsage;
     if (needsRoot()) return kFailed;
+    auto lock = lockStreams();
+    if (!lock) return kFailed;
     auto entries = loadStreams();
     if (!entries) return kFailed;
     size_t removed = 0;
@@ -682,7 +717,8 @@ int remove(const Args& args) {
         std::cerr << "no stream on " << args.positional[0] << std::endl;
         return kFailed;
     }
-    if (!saveStreams(left)) return kFailed;
+    if (!saveStreams(left, *lock)) return kFailed;
+    lock.reset();
     std::cout << "removed  " << removed << (removed == 1 ? " stream" : " streams") << std::endl;
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
 }
