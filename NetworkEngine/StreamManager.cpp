@@ -338,28 +338,25 @@ StreamID StreamManager::addReceiveStream(const SDPSession& announced, std::optio
 
 bool StreamManager::removeStream(const StreamID& id) {
     StreamsEditLock lock(*this);
+    if (!eraseStream(id)) return false;
+    channels_.reserveKeptChannels(keptEntries_);
+    autoSaveIfEnabled();
+    return true;
+}
 
-    auto it = streams_.find(id);
-    if (it == streams_.end()) {
-        // A saved stream that isn't running: remove it from the file
-        const auto kept = std::find_if(keptEntries_.begin(), keptEntries_.end(),
-                                       [&](const KeptStream& kept) { return savedStreamID(kept.entry) == id; });
-        if (id.isNull() || kept == keptEntries_.end()) {
-            return false;
-        }
-        channels_.releaseKeptChannels(*kept);
-        keptEntries_.erase(kept);
-        channels_.reserveKeptChannels(keptEntries_);
-        autoSaveIfEnabled();
+bool StreamManager::eraseStream(const StreamID& id) {
+    // NOTE: Caller must hold streamsMutex_ lock, and reserve the kept entries' channels afterwards
+    const auto it = streams_.find(id);
+    if (it != streams_.end()) {
+        stopAndErase(it);
         return true;
     }
-
-    stopAndErase(it);
-    channels_.reserveKeptChannels(keptEntries_);
-
-    // Auto-save configuration
-    autoSaveIfEnabled();
-
+    // A saved stream that isn't running: remove it from the file
+    const auto kept = std::find_if(keptEntries_.begin(), keptEntries_.end(),
+                                   [&](const KeptStream& entry) { return savedStreamID(entry.entry) == id; });
+    if (id.isNull() || kept == keptEntries_.end()) return false;
+    channels_.releaseKeptChannels(*kept);
+    keptEntries_.erase(kept);
     return true;
 }
 
@@ -1171,9 +1168,9 @@ bool StreamManager::failTransmitterStartsForTesting(const StreamID& id, bool fai
     return true;
 }
 
-void StreamManager::failNewTransmitterStartsForTesting(bool fail) {
+void StreamManager::failNewTransmitterStartsForTesting(bool fail, size_t after) {
     std::lock_guard<std::mutex> lock(streamsMutex_);
-    failNewTransmitterStartsForTesting_ = fail;
+    transmittersBeforeFailingForTesting_ = fail ? std::make_optional(after) : std::nullopt;
 }
 #endif
 
@@ -1399,7 +1396,9 @@ std::unique_ptr<RTPTransmitter> StreamManager::createTransmitter(
     // Transmitters read audio from OUTPUT buffers (Core Audio → Network)
     auto transmitter = std::make_unique<RTPTransmitter>(sdp, mapping, txContext_, networkInterface, dscp, trimDb);
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
-    transmitter->failStartsForTesting = failNewTransmitterStartsForTesting_;
+    auto& before = transmittersBeforeFailingForTesting_;
+    transmitter->failStartsForTesting = before && *before == 0;
+    if (before && *before > 0) --*before;
 #endif
     return transmitter;
 }

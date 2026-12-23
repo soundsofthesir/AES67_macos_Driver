@@ -13,6 +13,7 @@
 #include "StreamLifecycle.h"
 #include "StreamsFile.h"
 #include "Control/ControlMessages.h"
+#include "Control/Refusal.h"
 #include "RTP/GroupRejoin.h"
 #include "RTP/RTPReceiver.h"
 #include "RTP/RtcpReporter.h"
@@ -32,6 +33,8 @@
 #include <memory>
 #include <mutex>
 #include <functional>
+#include <variant>
+#include <vector>
 
 namespace AES67 {
 
@@ -314,6 +317,37 @@ public:
     /// get their turn between two streams, but no save.
     ReloadResult reloadSavedStreams();
 
+    /// What addStreams() or removeStreams() did.
+    struct ChangeResult {
+        std::optional<Control::Refusal> refusal;  ///< nothing changed then
+        size_t kept{0};        ///< loaded streams that weren't touched
+        size_t stopped{0};     ///< loaded streams that were removed
+        size_t started{0};     ///< new streams, also a receiver that waits for IO
+        size_t notLoaded{0};   ///< as in ReloadResult, now
+        size_t unreadable{0};
+        std::vector<PersistedStreamConfig> added;
+        bool saved{false};
+        std::string saveProblem;  ///< why streams.json doesn't have the change
+    };
+
+    /// The streams to add beside those that run or are saved, for a device at
+    /// `deviceRate`, or why not. Called with no streams lock held.
+    using StreamPlanner = std::function<std::variant<std::vector<PersistedStreamConfig>, Control::Refusal>(
+        const std::vector<SavedStreamEntry>& existing, double deviceRate)>;
+
+    /// Adds the streams that `planner` gives, all or none, and saves them. One
+    /// that doesn't start is refused with the others. Nothing is started if
+    /// streams.json can't be saved over, or was changed since the driver read
+    /// or wrote it. If only the write fails, the streams run and `saved` is
+    /// false. Others get their turn between two streams, but no save.
+    ChangeResult addStreams(const StreamPlanner& planner);
+
+    /// Removes these streams, all or none, and saves that, with the same
+    /// checks. A stream that isn't loaded (disabled, failed or unreadable)
+    /// goes from the file and lets go of its channels. If two have the same
+    /// ID, the loaded one goes, else the first in the file.
+    ChangeResult removeStreams(const std::vector<StreamID>& ids);
+
     /// A saved stream that isn't running: disabled, failed to start, or
     /// unreadable. An unreadable entry has whatever could be read (the ID
     /// may be null).
@@ -444,13 +478,13 @@ public:
     /// Tests only, not compiled into the driver: replace the interface
     /// address lookup TX announcements use (empty: no address) and the NTP
     /// clock their versions use, stop a transmitter or make its starts (or
-    /// those of transmitters made from now on) fail, and report an interface
-    /// change.
+    /// those of transmitters made from now on, after the next `after`) fail,
+    /// and report an interface change.
     void setAnnounceAddressForTesting(std::function<std::string(const std::string&)> resolve);
     void setNtpSecondsForTesting(std::function<uint64_t()> now);
     bool stopTransmitterForTesting(const StreamID& id);
     bool failTransmitterStartsForTesting(const StreamID& id, bool fail = true);
-    void failNewTransmitterStartsForTesting(bool fail);
+    void failNewTransmitterStartsForTesting(bool fail, size_t after = 0);
     void setRejoinTimesForTesting(const GroupRejoin::Times& times) {
         std::lock_guard<std::mutex> lock(streamsMutex_);
         groupRejoin_ = GroupRejoin(times);
@@ -461,7 +495,8 @@ public:
 
 private:
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
-    bool failNewTransmitterStartsForTesting_{false};  // guarded by streamsMutex_
+    // Transmitters that still start before the starts of new ones fail. Guarded by streamsMutex_
+    std::optional<size_t> transmittersBeforeFailingForTesting_;
 #endif
     using Lifecycle = StreamLifecycle<RTPReceiver, RTPTransmitter>;
 
@@ -622,9 +657,17 @@ private:
     void stopAndErase(std::map<StreamID, ManagedStream>::iterator stream);
     // Whether `config` is the stream that runs, apart from what doesn't change its packets or its sound
     static bool isUnchanged(const ManagedStream& managed, const PersistedStreamConfig& config);
+    void countNotLoaded(size_t& notLoaded, size_t& unreadable) const;
+    bool eraseStream(const StreamID& id);  // running or kept. False if there is none
     void dropKeptCopiesOf(const SDPSession& sdp);
     void releaseKeptCopiesOf(const SDPSession& sdp);  // their channels, for the stream replacing them
     void autoSaveIfEnabled();  // the StreamsEditLock saves after unlocking
+
+    // What addStreams() and removeStreams() have in common: the checks, `plan`
+    // without the streams lock, `apply` with it, and the save (takes both locks)
+    ChangeResult changeStreams(
+        const std::function<std::optional<Control::Refusal>(const std::vector<SavedStreamEntry>&)>& plan,
+        const std::function<std::optional<Control::Refusal>(StreamsEditLock&, ChangeResult&)>& apply);
 
     // Saving (both: caller holds fileMutex_ and not streamsMutex_)
     void savePendingEdits();

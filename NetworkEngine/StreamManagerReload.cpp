@@ -37,6 +37,14 @@ bool StreamManager::isUnchanged(const ManagedStream& managed, const PersistedStr
     return comparable(persistedConfig(managed)) == comparable(config);
 }
 
+void StreamManager::countNotLoaded(size_t& notLoaded, size_t& unreadable) const {
+    // NOTE: Caller must hold streamsMutex_ lock
+    for (const auto& kept : keptEntries_) {
+        if (!kept.entry.config) ++unreadable;
+        if (!kept.entry.config || kept.entry.config->enabled) ++notLoaded;
+    }
+}
+
 StreamManager::ReloadResult StreamManager::reloadSavedStreams() {
     ReloadResult result;
 
@@ -122,10 +130,7 @@ StreamManager::ReloadResult StreamManager::reloadSavedStreams() {
 
     // Not from `counts`: a rate change meanwhile can have loaded one too
     for (const auto& [id, entry] : wanted) result.started += streams_.count(id);
-    for (const auto& kept : keptEntries_) {
-        if (!kept.entry.config) ++result.unreadable;
-        if (!kept.entry.config || kept.entry.config->enabled) ++result.notLoaded;
-    }
+    countNotLoaded(result.notLoaded, result.unreadable);
     AES67_NOTICEF("Reloaded streams.json: %zu streams unchanged, %zu stopped, %zu started, %zu not loaded, of which "
                   "%zu can't be read", result.kept, result.stopped, result.started, result.notLoaded,
                   result.unreadable);

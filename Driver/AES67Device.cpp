@@ -15,6 +15,8 @@
 #include "../NetworkEngine/Control/ControlKey.h"
 #include "../NetworkEngine/Control/PtpStatusFrom.h"
 #include "../NetworkEngine/LogText.h"
+#include "../NetworkEngine/NetworkInterfaceDetection.h"
+#include "../NetworkEngine/NewStreams.h"
 #include "../NetworkEngine/PTP/PtpLogLines.h"
 #include "../NetworkEngine/PTP/PtpSettings.h"
 #include "../Shared/DeviceIdentity.h"
@@ -26,10 +28,15 @@
 #include <chrono>
 #include <cmath>
 #include <utility>
+#include <variant>
 
 namespace AES67 {
 
 namespace {
+
+// Of a command that the driver doesn't know, in the reason. Shorter than the
+// key, should an asker put that there
+constexpr size_t kMaxQuotedCommand = 32;
 
 class AES67NetworkStream : public aspl::Stream {
 public:
@@ -694,6 +701,7 @@ Control::DriverStatus AES67Device::MakeDriverStatus() const {
         status.ptp = Control::ptpStatusFrom(ptp->status(), ptp->domain(), ptp->receiving(), ptp->usesPeerDelay(),
                                             ptp->hasFixedInterface(), HostTimebase::current().ticksToNanos(hostTimeNow()));
     }
+    if (outputStream_) status.outputLatencySamples = outputStream_->GetLatency();
     status.streams = streamManager_->streamStatuses();
     return status;
 }
@@ -717,16 +725,60 @@ void AES67Device::TakeRequests() {
         AES67_NOTICEF("Control channel: read only, there is no key for changes: %s", made.problem.c_str());
         return;
     }
-    controlChannel_.takeRequests({std::move(made.key), {Control::kReloadCommand},
-                                  [this](const std::string& json) { return RunRequest(json); },
+    controlChannel_.takeRequests({std::move(made.key),
+                                  {Control::kReloadCommand, Control::kAddCommand, Control::kRemoveCommand},
+                                  [this](const std::string& json, uint64_t revision) { return RunRequest(json, revision); },
                                   [this] { halNotifier_.post(kNoticeResults); }});
 }
 
-Control::CommandResult AES67Device::RunRequest(const std::string& json) {
+Control::CommandResult AES67Device::RunRequest(const std::string& json, uint64_t revision) {
     const auto command = Control::commandOf(json);
     if (!command) return Control::CommandResult::refused("The request isn't valid JSON with a command");
     if (*command == Control::kReloadCommand) return ReloadStreams();
-    return Control::CommandResult::refused("This driver doesn't know the command \"" + *command + "\"");
+    const auto run = [revision](const auto& parsed, const auto& change) {
+        if (const auto* refusal = std::get_if<Control::Refusal>(&parsed)) return Control::CommandResult::refused(*refusal);
+        const auto& request = std::get<0>(parsed);
+        if (request.revision == revision) return change(request);
+        return Control::CommandResult::refused(Control::Refusal{
+            Control::RefusalCode::kListChanged, "The streams have changed meanwhile. Look at them again first"});
+    };
+    if (*command == Control::kAddCommand) {
+        return run(Control::parseAdd(json), [this](const auto& request) { return AddStreams(request); });
+    }
+    if (*command == Control::kRemoveCommand) {
+        return run(Control::parseRemove(json),
+                   [this](const auto& request) { return ResultOf(streamManager_->removeStreams(request.streams)); });
+    }
+    return Control::CommandResult::refused("This driver doesn't know the command \"" +
+                                           forLog(*command, kMaxQuotedCommand) + "\"");
+}
+
+Control::CommandResult AES67Device::AddStreams(const Control::AddRequest& request) {
+    const auto addressFor = [&request](const std::string& destination) {
+        return NetworkInterfaceDetection::resolveIPv4Address(request.networkInterface, destination);
+    };
+    const auto added = streamManager_->addStreams([&](const std::vector<SavedStreamEntry>& existing, double rate) {
+        return planStreams(request, existing, {static_cast<uint32_t>(std::lround(rate)), addressFor});
+    });
+    // No lock is held here: Core Audio may read any property from inside SetLatencyAsync()
+    if (!added.refusal) UpdateOutputLatency(true);
+    return ResultOf(added);
+}
+
+Control::CommandResult AES67Device::ResultOf(const StreamManager::ChangeResult& changed) const {
+    if (changed.refusal) return Control::CommandResult::refused(*changed.refusal);
+    Control::CommandResult result;
+    result.applied = true;
+    result.saved = changed.saved;
+    result.saveProblem = changed.saveProblem;
+    for (const auto& stream : changed.added) {
+        result.added.push_back({stream.mapping.streamID, stream.sdp.sessionName, stream.sdp.connectionAddress,
+                                stream.sdp.port, stream.mapping.deviceChannelStart, stream.sdp.numChannels});
+    }
+    result.streams = Control::CommandResult::Streams{changed.kept, changed.stopped, changed.started,
+                                                     changed.notLoaded, changed.unreadable};
+    result.needsRestart = SettingsThatNeedARestart();
+    return result;
 }
 
 Control::CommandResult AES67Device::ReloadStreams() {
@@ -740,13 +792,18 @@ Control::CommandResult AES67Device::ReloadStreams() {
     result.streams =
         Control::CommandResult::Streams{reloaded.kept, reloaded.stopped, reloaded.started, reloaded.notLoaded,
                                         reloaded.unreadable};
-    result.needsRestart = settingsAtLoad_.changedIn(RestartSettings::read());
+    result.needsRestart = SettingsThatNeedARestart();
+    return result;
+}
+
+std::vector<std::string> AES67Device::SettingsThatNeedARestart() const {
+    std::vector<std::string> settings = settingsAtLoad_.changedIn(RestartSettings::read());
     if (streamManager_->getStreamCount() == 0) {
         // As at a load, when the device takes the rate of its streams (StartAtSavedStreamsRate())
         const std::optional<double> rate = streamManager_->otherRateOfSavedStreams();
-        if (rate && IsSupportedSampleRate(*rate)) result.needsRestart.push_back("sampleRate");
+        if (rate && IsSupportedSampleRate(*rate)) settings.push_back("sampleRate");
     }
-    return result;
+    return settings;
 }
 
 OSStatus AES67Device::GetZeroTimeStampImpl(UInt32 clientID, Float64* outSampleTime, UInt64* outHostTime,

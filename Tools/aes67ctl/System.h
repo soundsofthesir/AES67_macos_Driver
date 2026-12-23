@@ -4,6 +4,7 @@
 #pragma once
 
 #include "Checks.h"
+#include "DriverChange.h"
 #include "LiveStatus.h"
 #include "Reload.h"
 #include "RunCommand.h"
@@ -66,6 +67,13 @@ LiveAnswer liveStatus();
 /// Unavailable with redirected files, and while coreAudioHangs().
 ReloadAnswer reloadDriver();
 
+/// The revision of the running driver's list, if it takes "add" and "remove"
+/// (see DriverChange.h). nullopt as reloadDriver() is Unavailable.
+std::optional<uint64_t> driverListRevision();
+
+/// Has the running driver make a change of its own. Needs root.
+ReloadAnswer changeDriver(const DriverCommand& command);
+
 /// What the device tells apps about its output now. nullopt with redirected
 /// files, or if Core Audio doesn't say.
 std::optional<OutputLatency> outputLatency();
@@ -73,8 +81,9 @@ std::optional<OutputLatency> outputLatency();
 /// The installed keepalive service, for `doctor`. Works without root.
 KeepAliveState keepAliveState();
 
-/// Whether driverState(), liveStatus(), reloadDriver() or outputLatency() left a thread waiting for Core Audio. The process
-/// must then end with _exit(), as exit() would run beside that thread.
+/// Whether driverState(), liveStatus(), reloadDriver(), driverListRevision(),
+/// changeDriver() or outputLatency() left a thread waiting for Core Audio. The
+/// process must then end with _exit(), as exit() would run beside that thread.
 bool coreAudioHangs();
 
 /// The installed driver bundle's version, "0.1.0 build 19", or "" if the

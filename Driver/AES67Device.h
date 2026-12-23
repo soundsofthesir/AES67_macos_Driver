@@ -13,6 +13,7 @@
 #include "../Shared/Types.h"
 #include "../NetworkEngine/StreamManager.h"
 #include "../NetworkEngine/RTSafeStreamInterface.h"
+#include "../NetworkEngine/Control/ChangeRequests.h"
 #include "../NetworkEngine/Control/ControlChannel.h"
 #include "../NetworkEngine/Clock/MediaClock.h"
 #include "../NetworkEngine/Clock/RecoveredClockSource.h"
@@ -383,10 +384,14 @@ private:
     // which run only between the two
     std::unique_ptr<PtpClockSource> ptpClock_;
 
-    // Requests that change the driver (#27). Both run on the control channel's thread
+    // Requests that change the driver (#27). All but the first run on the control channel's thread
     void TakeRequests();
-    Control::CommandResult RunRequest(const std::string& json);
+    Control::CommandResult RunRequest(const std::string& json, uint64_t revision);
     Control::CommandResult ReloadStreams();
+    Control::CommandResult AddStreams(const Control::AddRequest& request);
+    // What "add" and "remove" have to tell
+    Control::CommandResult ResultOf(const StreamManager::ChangeResult& changed) const;
+    std::vector<std::string> SettingsThatNeedARestart() const;
     const RestartSettings settingsAtLoad_{RestartSettings::read()};
 
     // What apps read from the driver (#27, Docs/ControlChannel-Plan.md):

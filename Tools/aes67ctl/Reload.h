@@ -1,11 +1,12 @@
 /// @file Reload.h
-/// @brief Has the running driver read streams.json again without a restart of
-/// Core Audio (#27, Docs/ControlChannel-Plan.md).
+/// @brief Asks the running driver for a change without a restart of Core
+/// Audio, such as reading streams.json again (#27, Docs/ControlChannel-Plan.md).
 
 #pragma once
 
 #include "LiveStatus.h"
 #include "../../NetworkEngine/Control/ControlRequests.h"
+#include "../../NetworkEngine/Json.h"
 #include "../../NetworkEngine/StreamConfig.h"
 #include <chrono>
 #include <cstdint>
@@ -25,7 +26,7 @@ enum class RequestAnswer {
     Failed,
 };
 
-/// What reloadStreams() asks this Mac. Tests pass their own.
+/// What askDriver() asks this Mac. Tests pass their own.
 struct ReloadSources {
     std::function<PropertyText(uint32_t selector)> read;
     /// The text of the key file. nullopt, with the reason, if it can't be read
@@ -44,15 +45,21 @@ struct ReloadAnswer {
     };
     State state{State::Unavailable};
     std::string problem;            ///< why it isn't Applied, for the user
-    Control::CommandResult result;  ///< if Applied
+    Control::CommandResult result;  ///< if Applied. Of `added`, only the ID, the address and the port
 };
 
-/// Asks the driver for a reload and waits up to 10 s for its result. It never
-/// asks a second time, except when the driver refused the key: that is new
-/// after each restart of Core Audio.
+/// Why the driver with this "aesi" doesn't take the command, or "" if it does.
+std::string whyNoCommand(const PropertyText& info, const std::string& command);
+
+/// Asks the driver to run `command`, with its JSON in `request`, and waits up
+/// to 10 s for the result. It never asks a second time, except when the driver
+/// refused the key: that is new after each restart of Core Audio.
+ReloadAnswer askDriver(const ReloadSources& sources, const std::string& command, const JsonValue& request);
+
+/// askDriver() for a reload.
 ReloadAnswer reloadStreams(const ReloadSources& sources);
 
-/// What an applied reload did, a line each.
+/// What an applied reload or change did, a line each.
 std::vector<std::string> reloadLines(const Control::CommandResult& result);
 
 /// Prints what `aes67ctl reload` got: what the driver did to `out`, a problem to `err`.

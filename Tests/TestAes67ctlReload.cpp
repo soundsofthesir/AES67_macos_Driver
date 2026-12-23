@@ -1,13 +1,18 @@
 /// @file TestAes67ctlReload.cpp
-/// @brief How aes67ctl asks the driver for a reload (#27), with a stand-in
-/// that runs the driver's own request queue. Needs no driver.
+/// @brief How aes67ctl asks the driver for a reload and for other changes
+/// (#27), with a stand-in that runs the driver's own request queue. Needs no driver.
 
+#include "../Tools/aes67ctl/DriverChange.h"
 #include "../Tools/aes67ctl/Reload.h"
+#include "../NetworkEngine/ChannelAllocator.h"
+#include "../NetworkEngine/Control/ChangeRequests.h"
 #include "../NetworkEngine/StreamSetup.h"
 #include <algorithm>
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <variant>
 #include <vector>
 
 using namespace AES67;
@@ -51,6 +56,14 @@ struct FakeDriver {
     int sleeps = 0;
 
     ReloadAnswer reload() {
+        return ask([](const ReloadSources& sources) { return reloadStreams(sources); }, Control::kReloadCommand);
+    }
+    ReloadAnswer change(const DriverCommand& command) {
+        return ask([&](const ReloadSources& sources) { return askDriver(sources, command.name, command.request); },
+                   command.name);
+    }
+
+    ReloadAnswer ask(const std::function<ReloadAnswer(const ReloadSources&)>& run, const std::string& command) {
         Control::RequestQueue queue;
         queue.setKey(driverKey);
         ReloadSources sources;
@@ -73,10 +86,10 @@ struct FakeDriver {
         sources.sleep = [&](std::chrono::milliseconds) {
             if (++sleeps != answersAfter) return;
             const auto request = queue.next();
-            CHECK(request && Control::commandOf(request->json) == Control::kReloadCommand, "the request is a reload");
+            CHECK(request && Control::commandOf(request->json) == command, "the request is a " << command);
             if (request) queue.finish(request->id, result);
         };
-        return reloadStreams(sources);
+        return run(sources);
     }
 };
 
@@ -274,6 +287,291 @@ void testLongerPackets() {
           "nothing without a latency or a stream");
 }
 
+// ---------------------------------------------------------------------------
+// add and remove
+// ---------------------------------------------------------------------------
+
+/// The entry as the file has it.
+SavedStreamEntry saved(SavedStreamEntry entry) {
+    entry.raw = StreamConfigManager::configToJSON(*entry.config);
+    return entry;
+}
+
+SavedStreamEntry sendTo(const std::string& group) { return saved(stream(Setup::Direction::Send, group, 1)); }
+SavedStreamEntry receiveFrom(const std::string& group) { return saved(stream(Setup::Direction::Receive, group, 1)); }
+
+void testCommandForAnAdd() {
+    std::cout << "The driver adds a stream that is only new" << std::endl;
+    const std::vector<SavedStreamEntry> before{sendTo("239.69.1.1"), receiveFrom("239.69.1.2")};
+    const auto addTo = [&](const SavedStreamEntry& entry) {
+        auto after = before;
+        after.push_back(entry);
+        return commandFor(before, after, 7);
+    };
+    const auto send = addTo(sendTo("239.69.1.3"));
+    const auto sent = Control::parseAdd(send ? send->request.dump(0) : "");
+    const auto* const request = std::get_if<Control::AddRequest>(&sent);
+    CHECK(request && send->name == Control::kAddCommand && request->revision == 7 && request->networkInterface == "lo0" &&
+              request->firstDeviceChannel == uint16_t{0},
+          "the driver can read the request for a send stream");
+    const auto* const newSend = request ? std::get_if<Control::NewSend>(&request->stream) : nullptr;
+    CHECK(newSend && newSend->group == "239.69.1.3" && newSend->channels == 2 && newSend->packetTimeMs == 1.0 &&
+              newSend->sampleRate == 48000u,
+          "and it has everything that was asked for");
+
+    // A receive stream goes as an SDP. One added by its address has no sender's description
+    const auto entry = receiveFrom("239.69.1.3");
+    const auto receive = addTo(entry);
+    const auto received = Control::parseAdd(receive ? receive->request.dump(0) : "");
+    const auto* const added = std::get_if<Control::AddRequest>(&received);
+    const auto* const newReceive = added ? std::get_if<Control::NewReceive>(&added->stream) : nullptr;
+    CHECK(newReceive && has(newReceive->sdp, "239.69.1.3") && has(newReceive->sdp, "L24/48000/2"),
+          "the request for a receive stream has an SDP");
+
+    // What a request has no field for would be lost, so aes67ctl writes the file itself
+    auto off = entry;
+    off.config->enabled = false;
+    auto trimmed = entry;
+    trimmed.config->trimDb = -6.0;
+    CHECK(!addTo(saved(off)) && !addTo(saved(trimmed)), "a stream with settings that a request can't have");
+}
+
+void testCommandForOtherChanges() {
+    std::cout << "The driver removes streams by their IDs, and replaces none" << std::endl;
+    const std::vector<SavedStreamEntry> before{sendTo("239.69.1.1"), receiveFrom("239.69.1.2"), receiveFrom("239.69.1.3")};
+    const auto remove = commandFor(before, {before[1]}, 9);
+    const auto parsed = Control::parseRemove(remove ? remove->request.dump(0) : "");
+    const auto* const request = std::get_if<Control::RemoveRequest>(&parsed);
+    CHECK(request && request->revision == 9 && request->streams.size() == 2 &&
+              request->streams[0] == savedStreamID(before[0]) && request->streams[1] == savedStreamID(before[2]),
+          "both that go, by ID");
+    CHECK(!commandFor(before, before, 9), "nothing to do");
+    CHECK(!commandFor(before, {before[0], before[1], receiveFrom("239.69.1.3")}, 9), "one takes another's place");
+    CHECK(!commandFor({before[0]}, {before[0], before[1], before[2]}, 9), "two new ones");
+
+    auto noID = before;
+    noID[2].config.reset();
+    noID[2].raw = JsonValue::object().add("odd", JsonValue::boolean(true));
+    CHECK(!commandFor(noID, {noID[0], noID[1]}, 9), "an entry without an ID");
+    auto same = before;
+    same[2].config->mapping.streamID = same[1].config->mapping.streamID;
+    same[2] = saved(same[2]);
+    CHECK(!commandFor(same, {same[0], same[1]}, 9), "two entries with one ID");
+}
+
+void testListRevision() {
+    std::cout << "The revision, only of a driver that has both commands" << std::endl;
+    PropertyText info{PropertyText::State::Read, R"({"protocolMajor": 1, "commands": ["reload", "add", "remove"]})"};
+    PropertyText list{PropertyText::State::Read, R"({"revision": 12, "streams": []})"};
+    ReloadSources sources;
+    sources.read = [&](uint32_t selector) { return selector == Control::kInfoPropertySelector ? info : list; };
+    CHECK(listRevision(sources) == uint64_t{12}, "it is read from the list");
+    for (const char* text : {"{", "{}", R"({"revision": -1})"}) {
+        list.text = text;
+        CHECK(!listRevision(sources), "no revision in " << text);
+    }
+    list = {PropertyText::State::Failed, ""};
+    CHECK(!listRevision(sources), "no list");
+    list = {PropertyText::State::Read, R"({"revision": 12})"};
+    for (const char* text : {R"({"protocolMajor": 1, "commands": ["reload"]})",
+                             R"({"protocolMajor": 1, "commands": ["reload", "add"]})",
+                             R"({"protocolMajor": 2, "commands": ["reload", "add", "remove"]})"}) {
+        info.text = text;
+        CHECK(!listRevision(sources), "today's way with " << text);
+    }
+    info = {PropertyText::State::Missing, ""};
+    CHECK(!listRevision(sources), "and without a driver");
+}
+
+void testAskForAChange() {
+    std::cout << "The driver's answer to a change" << std::endl;
+    const DriverCommand command = *commandFor({}, {sendTo("239.69.1.1")}, 1);
+    FakeDriver driver;
+    ReloadAnswer answer = driver.change(command);
+    CHECK(answer.state == State::Unavailable && driver.written.empty(), "one that only reloads isn't asked");
+    const PropertyText info{PropertyText::State::Read, R"({"protocolMajor": 1, "commands": ["reload", "add", "remove"]})"};
+    driver = {};
+    driver.info = info;
+    driver.result = applied(1, 0, 1);
+    driver.result.saved = true;
+    answer = driver.change(command);
+    CHECK(answer.state == State::Applied && answer.result.saved == true && answer.result.streams->started == 1, "it is saved");
+    driver.sleeps = 0;
+    driver.result.saved = false;
+    CHECK(driver.change(command).result.saved == false, "it isn't saved, which aes67ctl then does");
+    driver.sleeps = 0;
+    driver.result = Control::CommandResult::refused(Control::Refusal{Control::RefusalCode::kExists, "It is there already"});
+    answer = driver.change(command);
+    CHECK(answer.state == State::Refused && answer.problem == "It is there already", "got: " << answer.problem);
+    driver.answersAfter = -1;
+    answer = driver.change(command);
+    CHECK(answer.state == State::NoAnswer && has(answer.problem, "whether it made the change"), "got: " << answer.problem);
+}
+
+/// Stands in for this Mac: the file, its lock and the driver.
+struct FakeMac {
+    std::vector<SavedStreamEntry> file;
+    ReloadAnswer answer;
+    std::function<void()> whileAsked = [] {};  ///< what the driver does with the file
+    bool takesChanges = true;
+    bool canSave = true;
+
+    bool locked = false;
+    int asked = 0;
+    int saves = 0;
+    std::string calls;  ///< what came after the change, in turn
+    std::ostringstream out;
+    std::ostringstream err;
+
+    bool change(const ChangeMaker& make, bool applies = true) {
+        ChangeSteps steps;
+        steps.revision = [&] { return takesChanges ? std::make_optional<uint64_t>(7) : std::nullopt; };
+        steps.lock = [&] {
+            CHECK(!locked, "the lock is taken once at a time");
+            return locked = true;
+        };
+        steps.unlock = [&] { locked = false; };
+        steps.load = [&]() -> std::optional<std::vector<SavedStreamEntry>> {
+            CHECK(locked, "the file is read under the lock");
+            return file;
+        };
+        steps.save = [&](const std::vector<SavedStreamEntry>& entries) {
+            CHECK(locked, "the file is written under the lock");
+            ++saves;
+            if (canSave) file = entries;
+            return canSave;
+        };
+        steps.warn = [&](const std::vector<SavedStreamEntry>&) { calls += "warn "; };
+        steps.ask = [&](const DriverCommand&) {
+            CHECK(!locked, "the driver can take the lock");
+            ++asked;
+            whileAsked();
+            return answer;
+        };
+        steps.finish = [&](const ReloadAnswer&) { calls += "finish "; return true; };
+        steps.apply = [&](const std::vector<SavedStreamEntry>&, bool warns) {
+            CHECK(!locked, "the driver can read the file");
+            calls += warns ? "apply-and-warn " : "apply ";
+            return true;
+        };
+        return changeStreams(make, applies, steps, out);
+    }
+};
+
+ReloadAnswer answered(State state, const std::string& problem = "") { return {state, problem, {}}; }
+
+/// Adds a new stream each time it is asked to, as aes67ctl add does.
+ChangeMaker adding(const std::string& group, std::ostream& out) {
+    return [group, &out](std::vector<SavedStreamEntry> saved, bool) {
+        auto after = saved;
+        after.push_back(sendTo(group));
+        return StreamsChange{std::move(saved), after, [&out] { out << "added" << std::endl; }};
+    };
+}
+
+void testAddThroughTheDriver() {
+    std::cout << "An add: by the driver, or in the file if that didn't do it" << std::endl;
+    const auto check = [](FakeMac& mac, const std::string& calls, int saves, const std::string& out) {
+        CHECK(mac.change(adding("239.69.1.3", mac.out)), "it is done: " << out);
+        CHECK(mac.asked <= 1 && mac.calls == calls && mac.saves == saves && mac.out.str() == out,
+              "got " << mac.calls << mac.saves << " saves: " << mac.out.str());
+    };
+    {
+        FakeMac mac;
+        mac.answer = answered(State::Applied);
+        mac.answer.result.saved = true;
+        check(mac, "warn finish ", 0, "added\n");
+    }
+    {
+        FakeMac mac;
+        mac.answer = answered(State::Refused, "Someone edited it");
+        check(mac, "warn apply ", 1, "driver   refused: Someone edited it\nadded\n");
+    }
+    {
+        FakeMac mac;
+        mac.answer = answered(State::Unavailable, "the driver refused the key");
+        check(mac, "warn apply ", 1, "driver   not asked: the driver refused the key\nadded\n");
+    }
+    {
+        FakeMac mac;
+        mac.takesChanges = false;
+        check(mac, "apply-and-warn ", 1, "added\n");
+        CHECK(mac.asked == 0, "an older driver isn't asked");
+    }
+    FakeMac mac;
+    CHECK(mac.change(adding("239.69.1.3", mac.out), false) && mac.asked == 0 && mac.saves == 1 && mac.calls.empty(),
+          "with --no-restart only the file changes");
+}
+
+void testAddThatWasNotSaved() {
+    std::cout << "A stream that the driver added and couldn't save keeps its ID" << std::endl;
+    const auto old = receiveFrom("239.69.1.3");  // the same address, the other way
+    const StreamID driversID = StreamID::generate();
+    // As the driver writes it
+    Control::CommandResult result = applied(1, 0, 1);
+    result.saved = false;
+    result.saveProblem = "No space left";
+    result.added = {{driversID, "Name", "239.69.1.3", 5004, 0, 2}};
+    FakeDriver driver;
+    driver.info = {PropertyText::State::Read, R"({"protocolMajor": 1, "commands": ["reload", "add", "remove"]})"};
+    driver.result = result;
+    FakeMac mac;
+    mac.file = {old};
+    mac.answer = driver.change(*commandFor({}, {sendTo("239.69.1.3")}, 7));
+    CHECK(mac.answer.result.added.size() == 1, "the new stream is read from the result");
+    CHECK(mac.change(adding("239.69.1.3", mac.out)) && mac.asked == 1 && mac.saves == 1, "aes67ctl writes the file");
+    CHECK(mac.file.size() == 2 && savedStreamID(mac.file[0]) == savedStreamID(old), "the other one stays as it was");
+    CHECK(mac.file.size() == 2 && savedStreamID(mac.file[1]) == driversID && mac.file[1].config->mapping.streamID == driversID,
+          "the new one has the driver's ID");
+    CHECK(mac.out.str() == "driver   made the change and couldn't save it: No space left\nadded\n", "got: " << mac.out.str());
+
+    FakeMac full;
+    full.answer = mac.answer;
+    full.canSave = false;
+    CHECK(!full.change(adding("239.69.1.3", full.out)) && full.calls == "warn " && !has(full.out.str(), "added"),
+          "if the file can't be written either, it fails");
+}
+
+void testRemoveThroughTheDriver() {
+    std::cout << "A remove, also if the driver gives no answer" << std::endl;
+    const std::vector<SavedStreamEntry> both{sendTo("239.69.1.1"), receiveFrom("239.69.1.1"), sendTo("239.69.1.2")};
+    const auto run = [&](FakeMac& mac, Removal& removal) {
+        mac.file = both;
+        return mac.change(removalOf("239.69.1.1", removal, mac.out, mac.err));
+    };
+    const std::string noAnswer = "driver   the driver gave no result\n";
+    {
+        FakeMac mac;
+        mac.answer = answered(State::NoAnswer, "the driver gave no result");
+        // It was only slow, and has done it before aes67ctl reads the file again
+        mac.whileAsked = [&mac] { mac.file.erase(mac.file.begin(), mac.file.begin() + 2); };
+        Removal removal;
+        CHECK(run(mac, removal), "it is no error that they are gone: " << mac.err.str());
+        CHECK(mac.out.str() == noAnswer + "removed  2 streams\n" && mac.asked == 1, "got: " << mac.out.str());
+        CHECK(mac.file.size() == 1 && removal.left.size() == 1 && mac.calls == "warn apply ", "the other one stays");
+    }
+    {
+        FakeMac mac;
+        mac.answer = answered(State::NoAnswer, "the driver gave no result");
+        Removal removal;
+        CHECK(run(mac, removal) && mac.file.size() == 1 && mac.saves == 1, "if it didn't, aes67ctl does");
+        CHECK(mac.out.str() == noAnswer + "removed  2 streams\n", "got: " << mac.out.str());
+    }
+    {
+        FakeMac mac;
+        mac.answer = answered(State::Refused, "The streams have changed");
+        mac.whileAsked = [&mac] { mac.file.erase(mac.file.begin(), mac.file.begin() + 2); };
+        Removal removal;
+        CHECK(!run(mac, removal) && mac.err.str() == "no stream on 239.69.1.1\n" && mac.saves == 0,
+              "after a refusal someone else removed them");
+    }
+    FakeMac mac;
+    mac.answer = answered(State::Applied);
+    mac.answer.result.saved = true;
+    Removal removal;
+    CHECK(run(mac, removal) && mac.saves == 0 && mac.calls == "warn finish " && removal.count == 2, "the driver did it");
+}
+
 }  // namespace
 
 int main() {
@@ -285,6 +583,13 @@ int main() {
     testTextAndExitCode();
     testRestartToo();
     testLongerPackets();
+    testCommandForAnAdd();
+    testCommandForOtherChanges();
+    testListRevision();
+    testAskForAChange();
+    testAddThroughTheDriver();
+    testAddThatWasNotSaved();
+    testRemoveThroughTheDriver();
     std::cout << checksPassed << " checks passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;
 }

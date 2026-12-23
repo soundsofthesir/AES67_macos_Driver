@@ -61,6 +61,11 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
                                                            uint16_t firstDeviceChannel,
                                                            std::string* error);
 
+/// The same for any address the driver can receive: it takes unicast too, from
+/// an SDP that someone gives it. The driver checks the address itself.
+std::optional<PersistedStreamConfig> buildReceive(const SDPSession& announced, const std::string& networkInterface,
+                                                  uint16_t firstDeviceChannel, std::string* error);
+
 /// The interface that the driver uses now for a stream's setting and address,
 /// or "" if that isn't known.
 using InterfaceOf = std::function<std::string(const std::string& setting, const std::string& destination)>;
@@ -192,6 +197,13 @@ std::optional<std::string> ptpFileTextOff(const std::string& existing, std::stri
 
 /// A dotted-quad IPv4 multicast address (224.0.0.0/4), nothing looser.
 bool isMulticastIPv4(const std::string& text);
+
+/// "239.69.1.1" for an address in host byte order.
+std::string addressText(uint32_t host);
+
+/// An entry's address and port, as far as they can be read: "" and nullopt if not.
+std::string groupOf(const SavedStreamEntry& entry);
+std::optional<uint64_t> portOf(const SavedStreamEntry& entry);
 
 /// "send"/"receive" for an entry, as the driver will treat it.
 Direction directionOf(const SavedStreamEntry& entry);

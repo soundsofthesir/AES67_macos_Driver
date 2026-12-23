@@ -84,6 +84,7 @@ DriverStatus sampleStatus() {
     ptp.networkInterface = "en0";
     ptp.fixedInterface = true;
     status.ptp = ptp;
+    status.outputLatencySamples = 48;
 
     ReceiveCounters received;
     received.packetsReceived = 360000;
@@ -109,7 +110,7 @@ DriverStatus sampleStatus() {
 void testSampleFiles() {
     std::cout << "Each message has exactly the text of its sample file" << std::endl;
     DriverInfo info;
-    info.commands = {"reload", "add"};
+    info.commands = {"reload", "add", "remove"};
     info.loadID = "0f8fad5b-d9cb-469f-a165-70867728950e";
     checkSample("aesi", toText(info));
 

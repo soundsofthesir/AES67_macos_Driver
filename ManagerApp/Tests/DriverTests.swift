@@ -102,7 +102,7 @@ func testDriver(messagesFolder: String) {
 
 private func testSampleMessages(_ samples: Samples) throws {
     let info = try DriverMessage.decode(DriverMessage.Info.self, from: samples.info)
-    expectTrue(info == .init(protocolMajor: 1, protocolMinor: 2, commands: ["reload", "add"],
+    expectTrue(info == .init(protocolMajor: 1, protocolMinor: 2, commands: ["reload", "add", "remove"],
                              loadID: "0f8fad5b-d9cb-469f-a165-70867728950e"), "aesi")
 
     let status = try DriverMessage.decode(DriverMessage.Status.self, from: samples.status)

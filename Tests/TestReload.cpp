@@ -9,74 +9,16 @@
 //
 
 #include "ArtistSdp.h"
-#include "../Driver/AES67Device.h"
-#include "../NetworkEngine/Clock/HostTime.h"
-#include "../NetworkEngine/Control/ControlKey.h"
-#include "../NetworkEngine/Json.h"
-#include "../NetworkEngine/StreamConfig.h"
-#include "RxTestSupport.h"
+#include "DeviceTestRig.h"
 #include "TestPorts.h"
 #include "Version.h"
-#include "TestWait.h"
-#include <aspl/Context.hpp>
-#include <aspl/Plugin.hpp>
-#include <aspl/Tracer.hpp>
-#include <CoreAudio/AudioHardwareBase.h>
-#include <CoreAudio/AudioServerPlugIn.h>
-#include <CoreFoundation/CoreFoundation.h>
-#include <sys/stat.h>
-#include <unistd.h>
 #include <algorithm>
-#include <atomic>
-#include <chrono>
-#include <cstdlib>
-#include <filesystem>
-#include <fstream>
-#include <future>
-#include <iostream>
-#include <iterator>
 #include <map>
-#include <memory>
-#include <mutex>
-#include <optional>
-#include <string>
-#include <thread>
-#include <utility>
-#include <variant>
-#include <vector>
 
 using namespace AES67;
-using namespace AES67::TestSupport;
-using TestWait::waitUntil;
+using namespace AES67::TestRig;
 
 namespace {
-
-std::atomic<int> checksPassed{0};  // checks run on several threads
-std::atomic<int> checksFailed{0};
-
-#define CHECK(condition, message)                                              \
-    do {                                                                       \
-        if (condition) {                                                       \
-            ++checksPassed;                                                    \
-        } else {                                                               \
-            ++checksFailed;                                                    \
-            std::cerr << "  FAIL: " << message << " (" << __FILE__ << ":"      \
-                      << __LINE__ << ")" << std::endl;                         \
-        }                                                                      \
-    } while (0)
-
-// Runs `body` on another thread. A deadlock ends the test instead of hanging it.
-template <typename Body>
-auto mustFinish(const char* what, Body body) {
-    auto result = std::async(std::launch::async, std::move(body));
-    if (result.wait_for(std::chrono::seconds(20)) != std::future_status::ready) {
-        std::cerr << "  FAIL: " << what << " did not return" << std::endl;
-        _exit(EXIT_FAILURE);
-    }
-    return result.get();
-}
-
-std::string root;  // for streams.json, ptp.json and the control directory
 
 // ---------------------------------------------------------------------------
 // Streams
@@ -89,216 +31,6 @@ constexpr const char* kExtra = "239.69.92.4";
 constexpr int kFirstPort = 14000;
 constexpr const char* kNoInterface = "nosuch0";
 
-PersistedStreamConfig makeStream(const std::string& name, const char* group, uint16_t deviceStart,
-                                 const char* direction) {
-    SDPSession sdp;
-    sdp.sessionName = name;
-    sdp.connectionAddress = group;
-    sdp.port = rowPort(kReloadRtpRow, kFirstPort);
-    sdp.numChannels = 2;
-    sdp.sampleRate = 48000;
-    sdp.encoding = "L24";
-    sdp.payloadType = kPayloadTypeL24;
-    sdp.ptime = 1;
-    sdp.framecount = kFramesPerPacket;
-    sdp.ttl = 0;
-    sdp.direction = direction;
-    ChannelMapping mapping;
-    mapping.streamID = StreamID::generate();
-    mapping.streamChannelCount = mapping.deviceChannelCount = 2;
-    mapping.deviceChannelStart = deviceStart;
-    PersistedStreamConfig config = StreamConfigManager::createConfig(sdp, mapping);
-    config.networkInterface = "lo0";
-    return config;
-}
-
-PersistedStreamConfig receiver(const std::string& name, const char* group, uint16_t deviceStart) {
-    return makeStream(name, group, deviceStart, "recvonly");
-}
-
-PersistedStreamConfig sender(const std::string& name, const char* group, uint16_t deviceStart) {
-    return makeStream(name, group, deviceStart, "sendonly");
-}
-
-PersistedStreamConfig withPacketTime(PersistedStreamConfig config, double ms) {
-    config.sdp.ptime = ms;
-    config.sdp.framecount = framesPerPacket(config.sdp);
-    return config;
-}
-
-std::string streamsPath() { return root + "/streams.json"; }
-
-void writeFile(const std::string& path, const std::string& text) { std::ofstream(path) << text; }
-
-std::string textOf(const std::string& path) {
-    std::ifstream file(path);
-    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
-}
-
-void writeStreams(const std::vector<PersistedStreamConfig>& streams, JsonValue::Object settings = {}) {
-    writeFile(streamsPath(), StreamConfigManager::toJSON(streams, {}, settings));
-}
-
-// ---------------------------------------------------------------------------
-// The device
-// ---------------------------------------------------------------------------
-
-AudioObjectPropertyAddress addressOf(AudioObjectPropertySelector selector) {
-    return {selector, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
-}
-
-std::atomic<int> resultNotices{0};
-
-OSStatus propertiesChanged(AudioServerPlugInHostRef, AudioObjectID, UInt32 count,
-                           const AudioObjectPropertyAddress* addresses) {
-    for (UInt32 i = 0; i < count; ++i) {
-        if (addresses[i].mSelector == Control::kRequestsPropertySelector) ++resultNotices;
-    }
-    return kAudioHardwareNoError;
-}
-
-struct Rig {
-    std::shared_ptr<aspl::Context> context =
-        std::make_shared<aspl::Context>(std::make_shared<aspl::Tracer>(aspl::Tracer::Mode::Noop));
-    std::shared_ptr<AES67Device> device = std::make_shared<AES67Device>(context);
-    AudioServerPlugInHostInterface host{};
-    std::string key;
-
-    Rig() {
-        device->Initialize();
-        resultNotices = 0;
-        host.PropertiesChanged = &propertiesChanged;
-        context->Host = &host;
-        std::ifstream file(root + "/control/key");
-        key.assign(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
-    }
-    ~Rig() {
-        device.reset();
-        context->Host = nullptr;
-    }
-
-    StreamManager& manager() { return *device->GetStreamManager(); }
-
-    std::string read(AudioObjectPropertySelector selector) const {
-        const AudioObjectPropertyAddress address = addressOf(selector);
-        CFStringRef text = nullptr;
-        UInt32 size = 0;
-        if (device->GetPropertyData(device->GetID(), 0, &address, 0, nullptr, sizeof(text), &size, &text) !=
-                kAudioHardwareNoError ||
-            !text) {
-            return "";
-        }
-        std::string result(static_cast<size_t>(CFStringGetMaximumSizeForEncoding(CFStringGetLength(text),
-                                                                                 kCFStringEncodingUTF8)) + 1, '\0');
-        CFStringGetCString(text, result.data(), static_cast<CFIndex>(result.size()), kCFStringEncodingUTF8);
-        CFRelease(text);
-        return result.c_str();
-    }
-
-    OSStatus writeValue(CFTypeRef value) {
-        const AudioObjectPropertyAddress address = addressOf(Control::kRequestsPropertySelector);
-        return device->SetPropertyData(device->GetID(), 0, &address, 0, nullptr, sizeof(value), &value);
-    }
-    OSStatus write(const std::string& text) {
-        CFStringRef value = CFStringCreateWithBytes(nullptr, reinterpret_cast<const UInt8*>(text.data()),
-                                                    static_cast<CFIndex>(text.size()), kCFStringEncodingUTF8, false);
-        const OSStatus status = writeValue(value);
-        CFRelease(value);
-        return status;
-    }
-
-    std::string results() const { return read(Control::kRequestsPropertySelector); }
-
-    // The result with this ID once it is there
-    std::optional<JsonValue> resultOf(const std::string& id) const {
-        std::optional<JsonValue> found;
-        waitUntil([&] {
-            const auto json = JsonValue::parse(results());
-            const JsonValue* all = json ? json->find("results") : nullptr;
-            if (!all || !all->asArray()) return false;
-            for (const auto& result : *all->asArray()) {
-                if (*result.find("id")->asString() == id) found = result;
-            }
-            return found.has_value();
-        });
-        return found;
-    }
-
-    // Asks for a reload and gives its result
-    JsonValue reload() {
-        const std::string id = StreamID::generate().toString();
-        CHECK(write(Control::makeRequest(key, id, Control::kReloadCommand)) == kAudioHardwareNoError,
-              "the request should be taken");
-        const auto result = resultOf(id);
-        CHECK(result, "the reload should have a result: " << results());
-        return result.value_or(JsonValue::object());
-    }
-
-    uint32_t latency() const { return device->GetOutputStream()->GetLatency(); }
-};
-
-std::atomic<int> changesAsked{0};
-
-// From now on the host is asked for each change of the device, as in Core
-// Audio. It only counts them. Without an owner libASPL makes them at once
-std::shared_ptr<aspl::Plugin> publish(Rig& rig) {
-    changesAsked = 0;
-    rig.host.RequestDeviceConfigurationChange = [](AudioServerPlugInHostRef, AudioObjectID, UInt64, void*) -> OSStatus {
-        ++changesAsked;
-        return kAudioHardwareNoError;
-    };
-    auto plugin = std::make_shared<aspl::Plugin>(rig.context);
-    plugin->AddDevice(rig.device);
-    return plugin;
-}
-
-bool wasApplied(const JsonValue& result) {
-    const JsonValue* applied = result.find("applied");
-    return applied && applied->asBool().value_or(false);
-}
-
-std::string reasonIn(const JsonValue& result) {
-    const JsonValue* reason = result.find("reason");
-    return reason && reason->asString() ? *reason->asString() : "";
-}
-
-// "kept stopped started notLoaded"
-std::string countsIn(const JsonValue& result) {
-    const JsonValue* streams = result.find("streams");
-    if (!streams) return "none";
-    std::string text;
-    for (const char* key : {"kept", "stopped", "started", "notLoaded"}) {
-        text += (text.empty() ? "" : " ") + std::to_string(streams->find(key)->asUInt64().value_or(999));
-    }
-    return text;
-}
-
-std::string restartIn(const JsonValue& result) {
-    const JsonValue* settings = result.find("needsRestart");
-    return settings ? settings->dump(0) : "none";
-}
-
-Control::ReceiveCounters received(StreamManager& manager, const StreamID& id) {
-    for (const auto& stream : manager.streamStatuses()) {
-        if (stream.id == id) return std::get<Control::ReceiveCounters>(stream.counters);
-    }
-    return {};
-}
-
-Control::SendCounters sent(StreamManager& manager, const StreamID& id) {
-    for (const auto& stream : manager.streamStatuses()) {
-        if (stream.id == id) return std::get<Control::SendCounters>(stream.counters);
-    }
-    return {};
-}
-
-void startIO(Rig& rig) {
-    CHECK(rig.device->StartIO(rig.device->GetID(), 0) == kAudioHardwareNoError, "IO should start");
-}
-void stopIO(Rig& rig) {
-    CHECK(rig.device->StopIO(rig.device->GetID(), 0) == kAudioHardwareNoError, "IO should stop");
-}
-
 // ---------------------------------------------------------------------------
 // Requests
 // ---------------------------------------------------------------------------
@@ -309,7 +41,8 @@ void testRefusedWrites() {
     Rig rig;
     CHECK(Control::isKey(rig.key), "the driver writes a key");
     const auto info = JsonValue::parse(rig.read(Control::kInfoPropertySelector));
-    CHECK(info && info->find("commands")->dump(0) == "[\"reload\"]", "and says that it takes a reload");
+    CHECK(info && info->find("commands")->dump(0) == "[\"reload\", \"add\", \"remove\"]",
+          "and says what it takes");
     const AudioObjectPropertyAddress address = addressOf(Control::kRequestsPropertySelector);
     Boolean settable = false;
     CHECK(rig.device->IsPropertySettable(rig.device->GetID(), 0, &address, &settable) == kAudioHardwareNoError &&
@@ -373,9 +106,12 @@ void testNoKeyWithoutTheDirectory() {
     };
     std::filesystem::remove_all(directory);
     expectReadOnly("no directory");
-    CHECK(mkdir(directory.c_str(), 0755) == 0 && chmod(directory.c_str(), 0755) == 0, "can't make the directory");
+    CHECK(makeControlDirectory() && chmod(directory.c_str(), 0755) == 0, "can't make the directory");
     expectReadOnly("a directory others can read");
     CHECK(chmod(directory.c_str(), 0700) == 0, "can't set the mode");
+    expectReadOnly("the directory of a build that lets only root in");
+    std::filesystem::remove_all(directory);
+    CHECK(makeControlDirectory(), "can't make the directory");
 }
 
 void testWritesWhileTheStreamsAreLocked() {
@@ -901,55 +637,19 @@ void testReloadsDuringIO() {
     writeStreams({playing, sending});
     Rig rig;
     startIO(rig);
-    std::atomic<bool> done{false};
-    std::thread io([&] {
-        constexpr UInt32 kFrames = 256;
-        std::vector<float> samples(kFrames * AES67Device::kNumChannels);
-        while (!done) {
-            Float64 sampleTime = 0;
-            UInt64 hostTime = 0;
-            UInt64 seed = 0;
-            rig.device->GetZeroTimeStamp(rig.device->GetID(), 0, &sampleTime, &hostTime, &seed);
-            const Float64 now = static_cast<Float64>(rig.device->GetMediaClock().snapshot().sampleAt(hostTimeNow()));
-            AudioServerPlugInIOCycleInfo cycle{};
-            cycle.mInputTime.mSampleTime = cycle.mOutputTime.mSampleTime = now;
-            rig.device->DoIOOperation(rig.device->GetID(), rig.device->GetInputStream()->GetID(), 0,
-                                      kAudioServerPlugInIOOperationReadInput, kFrames, &cycle, samples.data(), nullptr);
-            rig.device->DoIOOperation(rig.device->GetID(), rig.device->GetOutputStream()->GetID(), 0,
-                                      kAudioServerPlugInIOOperationWriteMix, kFrames, &cycle, samples.data(), nullptr);
-            std::this_thread::sleep_for(std::chrono::milliseconds(2));
-        }
-    });
-    std::thread packets([&] {
-        LoopbackSender out(kPlaying, playing.sdp.port, "lo0");
-        for (uint32_t n = 0; !done; ++n) {
-            out.sendL24(static_cast<uint16_t>(n), n * kFramesPerPacket, 2, 0.25f);
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-    });
-    std::thread reader([&] {
-        while (!done) {
-            for (const auto selector : {Control::kStatusPropertySelector, Control::kStreamsPropertySelector,
-                                        Control::kRequestsPropertySelector}) {
-                CHECK(JsonValue::parse(rig.read(selector)), "every text is JSON");
+    duringIO(rig, playing, [&] {
+        for (int i = 0; i < 12; ++i) {
+            const auto start = static_cast<uint16_t>(4 + 2 * (i % 3));
+            if (i % 2 == 0) {
+                writeStreams({playing, sending, receiver("In", kOther, start), withPacketTime(sender("Out", kExtra, start),
+                                                                                              i % 4 ? 4.0 : 2.0)});
+            } else {
+                writeStreams({playing, sending});
             }
-            rig.write("no key");
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            const std::string counts = countsIn(rig.reload());
+            CHECK(counts == (i % 2 == 0 ? "2 0 2 0" : "2 2 0 0"), "reload " << i << ": " << counts);
         }
     });
-    for (int i = 0; i < 12; ++i) {
-        const auto start = static_cast<uint16_t>(4 + 2 * (i % 3));
-        if (i % 2 == 0) {
-            writeStreams({playing, sending, receiver("In", kOther, start), withPacketTime(sender("Out", kExtra, start),
-                                                                                          i % 4 ? 4.0 : 2.0)});
-        } else {
-            writeStreams({playing, sending});
-        }
-        const std::string counts = countsIn(rig.reload());
-        CHECK(counts == (i % 2 == 0 ? "2 0 2 0" : "2 2 0 0"), "reload " << i << ": " << counts);
-    }
-    done = true;
-    for (std::thread* thread : {&io, &packets, &reader}) thread->join();
     stopIO(rig);
 }
 
@@ -957,15 +657,7 @@ void testReloadsDuringIO() {
 
 int main() {
     std::cout << "=== Reload tests (#27) ===" << std::endl;
-    // In /private/tmp a new directory has the group wheel, which the key's must have
-    std::string path = "/private/tmp/aes67_reload_XXXXXX";
-    if (!mkdtemp(path.data()) || mkdir((path + "/control").c_str(), 0700) != 0) {
-        std::cerr << "can't make a directory in /private/tmp" << std::endl;
-        return 1;
-    }
-    root = path;
-    setenv("AES67_CONFIG_PATH", streamsPath().c_str(), 1);
-    setenv("AES67_PTP_CONFIG_PATH", (root + "/ptp.json").c_str(), 1);
+    if (!setUpRig("reload", rowPort(kReloadRtpRow, kFirstPort))) return EXIT_FAILURE;
 
     testRefusedWrites();
     testNoKeyWithoutTheDirectory();
@@ -984,8 +676,5 @@ int main() {
     testSettingsThatNeedARestart();
     testReloadsDuringIO();
 
-    std::error_code ignored;
-    std::filesystem::remove_all(root, ignored);
-    std::cout << checksPassed << " checks passed, " << checksFailed << " failed" << std::endl;
-    return checksFailed == 0 ? 0 : 1;
+    return finishRig();
 }

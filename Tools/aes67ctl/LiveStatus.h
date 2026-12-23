@@ -52,8 +52,8 @@ struct LiveAnswer {
 /// fields are ignored.
 LiveAnswer readLiveStatus(const LiveSources& sources);
 
-/// Whether "aesi" lists the command that reloads the streams.
-bool hasReload(const JsonValue& info);
+/// Whether "aesi" lists this command.
+bool hasCommand(const JsonValue& info, const std::string& name);
 
 }  // namespace Ctl
 }  // namespace AES67

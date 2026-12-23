@@ -1,0 +1,110 @@
+{"results":[{
+"id": "reloaded",
+"applied": true,
+"streams": {
+"kept": 3,
+"stopped": 1,
+"started": 2,
+"notLoaded": 4,
+"unreadable": 1
+},
+"needsRestart": ["latencyMs"]
+},{
+"id": "added",
+"applied": true,
+"saved": true,
+"added": [
+{
+"streamID": "11111111-2222-3333-4444-555555555555",
+"sessionName": "Bühne \"Links\"",
+"connectionAddress": "239.69.1.1",
+"port": 5004,
+"deviceChannelStart": 4,
+"numChannels": 2
+}
+],
+"streams": {
+"kept": 3,
+"stopped": 0,
+"started": 1,
+"notLoaded": 0,
+"unreadable": 0
+},
+"needsRestart": []
+},{
+"id": "added-in-parts",
+"applied": true,
+"saved": true,
+"added": [
+{
+"streamID": "66666666-7777-8888-9999-aaaaaaaaaaaa",
+"sessionName": "Mac to desk 1-8",
+"connectionAddress": "239.69.20.1",
+"port": 5004,
+"deviceChannelStart": 8,
+"numChannels": 8
+},
+{
+"streamID": "bbbbbbbb-cccc-dddd-eeee-ffffffffffff",
+"sessionName": "Mac to desk 9-12",
+"connectionAddress": "239.69.20.2",
+"port": 5004,
+"deviceChannelStart": 16,
+"numChannels": 4
+}
+],
+"streams": {
+"kept": 3,
+"stopped": 0,
+"started": 2,
+"notLoaded": 0,
+"unreadable": 0
+},
+"needsRestart": []
+},{
+"id": "not-saved",
+"applied": true,
+"saved": false,
+"saveProblem": "Failed to replace streams.json: No space left on device",
+"added": [
+{
+"streamID": "66666666-7777-8888-9999-aaaaaaaaaaaa",
+"sessionName": "Mac to desk 1-8",
+"connectionAddress": "239.69.20.1",
+"port": 5004,
+"deviceChannelStart": 8,
+"numChannels": 8
+}
+],
+"streams": {
+"kept": 3,
+"stopped": 0,
+"started": 1,
+"notLoaded": 0,
+"unreadable": 0
+},
+"needsRestart": []
+},{
+"id": "removed",
+"applied": true,
+"saved": true,
+"streams": {
+"kept": 3,
+"stopped": 1,
+"started": 0,
+"notLoaded": 1,
+"unreadable": 0
+},
+"needsRestart": []
+},{
+"id": "refused",
+"applied": false,
+"code": "listChanged",
+"reason": "The streams have changed meanwhile. Look at them again first",
+"needsRestart": []
+},{
+"id": "no-code",
+"applied": false,
+"reason": "Too many requests are waiting. Try again",
+"needsRestart": []
+}]}

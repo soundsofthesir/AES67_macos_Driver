@@ -1,5 +1,5 @@
 /// @file Reload.cpp
-/// @brief Has the running driver read streams.json again.
+/// @brief Asks the running driver for a change.
 
 #include "Reload.h"
 #include "../../Driver/SDPParser.h"
@@ -18,23 +18,11 @@ namespace {
 constexpr auto kLookAgainAfter = std::chrono::milliseconds(100);
 constexpr int kLooks = 100;           // 10 s
 constexpr size_t kMaxReason = 512;    // of the driver's text
-constexpr size_t kMaxSetting = 64;    // of a setting's name
+constexpr size_t kMaxSetting = 64;    // of a setting's name, or an address
 
 using State = ReloadAnswer::State;
 
 ReloadAnswer failed(State state, const std::string& problem) { return {state, problem, {}}; }
-
-/// Why the driver can't reload, or "" if it says that it can.
-std::string whyNoReload(const PropertyText& info) {
-    if (info.state == PropertyText::State::Missing) return "the driver isn't loaded, or is too old to reload";
-    if (info.state == PropertyText::State::Failed) return "Core Audio gives no answer about the driver";
-    const auto json = JsonValue::parse(info.text);
-    const JsonValue* const major = json ? json->find("protocolMajor") : nullptr;
-    if (!major || !major->asInt64()) return "what the driver says can't be read";
-    if (*major->asInt64() != Control::kProtocolMajor) return "the driver and this aes67ctl are of different versions";
-    // An older driver, or one without a key
-    return hasReload(*json) ? "" : "the driver takes no changes while it runs";
-}
 
 /// Reads the counts of a result; false if one is missing.
 bool readStreams(const JsonValue* json, Control::CommandResult::Streams& streams) {
@@ -46,6 +34,25 @@ bool readStreams(const JsonValue* json, Control::CommandResult::Streams& streams
     };
     return read("kept", streams.kept) && read("stopped", streams.stopped) && read("started", streams.started) &&
            read("notLoaded", streams.notLoaded) && read("unreadable", streams.unreadable);
+}
+
+/// Reads what tells the new streams of a result apart.
+std::vector<Control::AddedStream> readAdded(const JsonValue* json) {
+    std::vector<Control::AddedStream> added;
+    if (!json || !json->asArray()) return added;
+    for (const auto& item : *json->asArray()) {
+        const JsonValue* const id = item.find("streamID");
+        const JsonValue* const group = item.find("connectionAddress");
+        const JsonValue* const port = item.find("port");
+        const auto number = port ? port->asUInt64() : std::nullopt;
+        if (!id || !id->asString() || !group || !group->asString() || !number || *number > UINT16_MAX) continue;
+        Control::AddedStream stream;
+        stream.id = StreamID(*id->asString());
+        stream.group = forLog(*group->asString(), kMaxSetting);
+        stream.port = static_cast<uint16_t>(*number);
+        if (!stream.id.isNull()) added.push_back(std::move(stream));
+    }
+    return added;
 }
 
 ReloadAnswer readResult(const JsonValue& json) {
@@ -61,6 +68,10 @@ ReloadAnswer readResult(const JsonValue& json) {
     answer.result.applied = true;
     Control::CommandResult::Streams streams;
     if (readStreams(json.find("streams"), streams)) answer.result.streams = streams;
+    if (const JsonValue* const saved = json.find("saved")) answer.result.saved = saved->asBool();
+    const JsonValue* const saveProblem = json.find("saveProblem");
+    if (saveProblem && saveProblem->asString()) answer.result.saveProblem = forLog(*saveProblem->asString(), kMaxReason);
+    answer.result.added = readAdded(json.find("added"));
     const JsonValue* const settings = json.find("needsRestart");
     if (settings && settings->asArray()) {
         for (const auto& setting : *settings->asArray()) {
@@ -83,14 +94,14 @@ std::optional<ReloadAnswer> findResult(const PropertyText& text, const std::stri
 }
 
 /// Sends the request, with the key read again if the driver refuses the first one. "" if it took it.
-std::string send(const ReloadSources& sources, const std::string& id) {
+std::string send(const ReloadSources& sources, const std::string& id, const JsonValue& request) {
     for (int i = 0; i < 2; ++i) {
         std::string problem;
         const auto key = sources.readKey(&problem);
         if (!key) return "the driver's key can't be read: " + problem;
         // Any other file must not go to Core Audio
         if (!Control::isKey(*key)) return "the driver's key file doesn't have a key";
-        switch (sources.write(Control::makeRequest(*key, id, Control::kReloadCommand))) {
+        switch (sources.write(Control::makeRequest(*key, id, request))) {
             case RequestAnswer::Taken: return "";
             case RequestAnswer::Failed: return "Core Audio didn't pass the request on";
             case RequestAnswer::WrongKey: break;
@@ -105,17 +116,34 @@ std::string countText(size_t count, const char* one, const char* more) {
 
 }  // namespace
 
+std::string whyNoCommand(const PropertyText& info, const std::string& command) {
+    if (info.state == PropertyText::State::Missing) return "the driver isn't loaded, or is too old to reload";
+    if (info.state == PropertyText::State::Failed) return "Core Audio gives no answer about the driver";
+    const auto json = JsonValue::parse(info.text);
+    const JsonValue* const major = json ? json->find("protocolMajor") : nullptr;
+    if (!major || !major->asInt64()) return "what the driver says can't be read";
+    if (*major->asInt64() != Control::kProtocolMajor) return "the driver and this aes67ctl are of different versions";
+    // An older driver, or one without a key
+    return hasCommand(*json, command) ? "" : "the driver takes no changes while it runs";
+}
+
 ReloadAnswer reloadStreams(const ReloadSources& sources) {
-    if (const std::string why = whyNoReload(sources.read(Control::kInfoPropertySelector)); !why.empty()) {
+    const std::string command = Control::kReloadCommand;
+    return askDriver(sources, command, JsonValue::object().add("command", JsonValue::string(command)));
+}
+
+ReloadAnswer askDriver(const ReloadSources& sources, const std::string& command, const JsonValue& request) {
+    if (const std::string why = whyNoCommand(sources.read(Control::kInfoPropertySelector), command); !why.empty()) {
         return failed(State::Unavailable, why);
     }
     const std::string id = sources.newID();
-    if (const std::string why = send(sources, id); !why.empty()) return failed(State::Unavailable, why);
+    if (const std::string why = send(sources, id, request); !why.empty()) return failed(State::Unavailable, why);
     for (int i = 0; i < kLooks; ++i) {
         if (i > 0) sources.sleep(kLookAgainAfter);
         if (const auto answer = findResult(sources.read(Control::kRequestsPropertySelector), id)) return *answer;
     }
-    return failed(State::NoAnswer, "the driver gave no result within 10 s, so it isn't known whether it read the file");
+    return failed(State::NoAnswer, std::string("the driver gave no result within 10 s, so it isn't known whether it ") +
+                                       (command == Control::kReloadCommand ? "read the file" : "made the change"));
 }
 
 std::vector<std::string> reloadLines(const Control::CommandResult& result) {

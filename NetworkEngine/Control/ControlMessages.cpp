@@ -258,6 +258,9 @@ std::string toText(const DriverStatus& status) {
     JsonValue json = JsonValue::object();
     json.add("madeAtMs", JsonValue::number(status.madeAtMs)).add("clock", toJSON(status.clock));
     if (status.ptp) json.add("ptp", toJSON(*status.ptp));
+    if (status.outputLatencySamples) {
+        json.add("outputLatencySamples", JsonValue::number(uint64_t{*status.outputLatencySamples}));
+    }
     json.add("streams", toJSON(status.streams));
     return compact(json);
 }
@@ -269,6 +272,16 @@ std::string toText(const StreamList& list) {
 }
 
 std::string safeReason(const std::string& text) { return safeText(text, kMaxReasonBytes); }
+std::string safeName(const std::string& text) { return safeText(text); }
+
+bool isUtf8(std::string_view text) {
+    while (!text.empty()) {
+        const size_t length = characterLength(text);
+        if (length == 0) return false;
+        text.remove_prefix(length);
+    }
+    return true;
+}
 
 std::string toText(const StreamDescriptions& descriptions) {
     JsonValue json = JsonValue::array();

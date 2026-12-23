@@ -6,6 +6,9 @@
 
 #pragma once
 
+#include "Refusal.h"
+#include "../Json.h"
+#include "../../Shared/Types.h"
 #include <cstddef>
 #include <cstdint>
 #include <deque>
@@ -41,6 +44,18 @@ bool isKey(std::string_view text);
 /// answer a request that it can't queue without reading the JSON.
 /// @param id 1 to kMaxRequestIDBytes letters, digits and hyphens, another one for each request
 std::string makeRequest(std::string_view key, std::string_view id, std::string_view command);
+/// The same for a command with fields of its own (ChangeRequests.h).
+std::string makeRequest(std::string_view key, std::string_view id, const JsonValue& command);
+
+/// A stream that "add" made. The names and the numbers are those of "aesl".
+struct AddedStream {
+    StreamID id;
+    std::string name;
+    std::string group;
+    uint16_t port{0};
+    uint16_t firstDeviceChannel{0};  ///< from 0
+    uint16_t channels{0};
+};
 
 /// What a command did.
 struct CommandResult {
@@ -52,13 +67,21 @@ struct CommandResult {
         size_t unreadable{0};  ///< how many of those are entries that can't be read
     };
     bool applied{false};
-    std::string reason;                     ///< why it wasn't applied, in words for the user
+    std::string code;                       ///< why it wasn't applied, one of RefusalCode or ""
+    std::string reason;                     ///< the same in words for the user
+    /// Whether streams.json has the change, after "add" and "remove". Without
+    /// that the streams are changed only until the next reload or restart.
+    std::optional<bool> saved;
+    std::string saveProblem;                ///< why it isn't saved, in words for the user
+    std::vector<AddedStream> added;
     std::vector<std::string> needsRestart;  ///< settings that changed and wait for a restart of Core Audio
     std::optional<Streams> streams;
 
-    static CommandResult refused(std::string why) {
+    static CommandResult refused(std::string why) { return refused(Refusal{"", std::move(why)}); }
+    static CommandResult refused(Refusal refusal) {
         CommandResult result;
-        result.reason = std::move(why);
+        result.code = std::move(refusal.code);
+        result.reason = std::move(refusal.reason);
         return result;
     }
 };

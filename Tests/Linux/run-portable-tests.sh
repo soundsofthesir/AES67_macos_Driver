@@ -110,9 +110,16 @@ run TestControlMessages Tests/TestControlMessages.cpp NetworkEngine/Control/Cont
                         NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp \
                         NetworkEngine/NetworkUtils.cpp NetworkEngine/StreamChannelMapper.cpp \
                         Driver/SDPParser.cpp Shared/Types.cpp
+run TestChangeRequests  Tests/TestChangeRequests.cpp NetworkEngine/Control/ChangeRequests.cpp \
+                        NetworkEngine/Control/ControlRequests.cpp NetworkEngine/Control/ControlMessages.cpp \
+                        NetworkEngine/Json.cpp Shared/Types.cpp
 EXTRA_DEFS=()
 run TestControlRequests Tests/TestControlRequests.cpp NetworkEngine/Control/ControlRequests.cpp \
                         NetworkEngine/Control/ControlMessages.cpp NetworkEngine/Json.cpp Shared/Types.cpp
+run TestNewStreams      Tests/TestNewStreams.cpp NetworkEngine/NewStreams.cpp NetworkEngine/ChannelAllocator.cpp \
+                        NetworkEngine/StreamSetup.cpp NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp \
+                        NetworkEngine/NetworkUtils.cpp NetworkEngine/StreamChannelMapper.cpp \
+                        NetworkEngine/PTP/PtpSettings.cpp Driver/SDPParser.cpp Shared/Types.cpp
 run TestStreamSetup     Tests/TestStreamSetup.cpp NetworkEngine/StreamSetup.cpp NetworkEngine/Json.cpp \
                         NetworkEngine/StreamConfig.cpp NetworkEngine/NetworkUtils.cpp \
                         NetworkEngine/StreamChannelMapper.cpp NetworkEngine/PTP/PtpSettings.cpp \
@@ -140,7 +147,8 @@ run TestAes67ctlStatus Tests/TestAes67ctlStatus.cpp \
                         Shared/Types.cpp
 EXTRA_DEFS=()
 run TestAes67ctlReload Tests/TestAes67ctlReload.cpp \
-                        Tools/aes67ctl/LiveStatus.cpp Tools/aes67ctl/Reload.cpp \
+                        Tools/aes67ctl/DriverChange.cpp Tools/aes67ctl/LiveStatus.cpp Tools/aes67ctl/Reload.cpp \
+                        NetworkEngine/ChannelAllocator.cpp NetworkEngine/Control/ChangeRequests.cpp \
                         NetworkEngine/Control/ControlMessages.cpp NetworkEngine/Control/ControlRequests.cpp \
                         NetworkEngine/StreamSetup.cpp NetworkEngine/Json.cpp NetworkEngine/StreamConfig.cpp \
                         NetworkEngine/NetworkUtils.cpp NetworkEngine/StreamChannelMapper.cpp \
@@ -218,6 +226,7 @@ compile TestPtpTimeReceiver Tests/TestPtpTimeReceiver.cpp NetworkEngine/PTP/PtpS
 compile TestPtpClockSource Tests/TestPtpClockSource.cpp NetworkEngine/Clock/PtpClockSource.cpp
 # Its test, TestCriticalPathRegressions, needs Core Audio and libASPL
 compile StreamManager   NetworkEngine/StreamManager.cpp NetworkEngine/StreamManagerReload.cpp \
+                        NetworkEngine/StreamManagerChange.cpp \
                         NetworkEngine/RTP/RtcpReporter.cpp \
                         NetworkEngine/Discovery/SAPAnnouncer.cpp
 EXTRA_DEFS=()

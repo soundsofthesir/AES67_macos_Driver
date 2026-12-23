@@ -19,8 +19,9 @@ struct KeyAccess {
     mode_t directoryMode;
     mode_t fileMode;
 };
-/// Only root and the driver. Group 0 is wheel.
-inline constexpr KeyAccess kKeyAccess{0, 0700, 0600};
+/// The driver, root and the Mac's administrators, but not guests or standard
+/// users. Group 80 is admin.
+inline constexpr KeyAccess kKeyAccess{80, 0750, 0640};
 
 /// The directory for the key: "control" next to the streams.json that
 /// AES67_CONFIG_PATH names, if that is set, otherwise the one the installer makes.

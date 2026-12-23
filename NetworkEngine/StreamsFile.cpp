@@ -54,7 +54,9 @@ bool StreamsFile::save(const std::function<Contents()>& copyStreams) {
         // From before the file is read until it is replaced (#515). The first
         // save makes the directory; saveConfig() reports it if that fails
         config_.ensureConfigDirectoryExists();
-        const ConfigLock lock(config_.getConfigPath(), lockWait_);
+        std::unique_ptr<ConfigLock> held = std::exchange(lockForSave_, nullptr);
+        if (!held) held = std::make_unique<ConfigLock>(config_.getConfigPath(), lockWait_);
+        const ConfigLock& lock = *held;
         // Save without it too: not saving would lose the change for certain,
         // and any local user can hold the lock
         const bool locked = lock.state() == ConfigLock::State::Held;
@@ -94,6 +96,31 @@ bool StreamsFile::changedSinceUse() const {
     if (!heldText_) return true;
     const auto text = config_.readText();
     return !text || *text != *heldText_;
+}
+
+std::unique_ptr<ConfigLock> StreamsFile::lockToChange(Control::Refusal* refusal) const {
+    const auto refuse = [refusal](const char* code, std::string reason) {
+        *refusal = {code, std::move(reason)};
+        return nullptr;
+    };
+    // Without its directory there is no lock, and the save makes it
+    auto lock = std::make_unique<ConfigLock>(config_.getConfigPath(), lockWait_);
+    if (lock->state() == ConfigLock::State::Busy) {
+        return refuse(Control::RefusalCode::kFileBusy, "Another program is changing streams.json. Try again");
+    }
+    const auto text = config_.readText();
+    if (!text) return refuse(Control::RefusalCode::kFileNotReplaceable, "streams.json can't be read");
+    if (const auto why = StreamConfigManager::whyNotReplace(*text)) {
+        return refuse(Control::RefusalCode::kFileNotReplaceable,
+                      "streams.json " + *why + ", so no change can be saved in it");
+    }
+    // Also a file that was repaired after a load that couldn't use it
+    if (!heldText_ || *text != *heldText_) {
+        return refuse(Control::RefusalCode::kFileChanged,
+                      "streams.json was changed, and the driver hasn't read it since. Have it read the file first, "
+                      "for example with \"sudo aes67ctl reload\"");
+    }
+    return lock;
 }
 
 bool StreamsFile::saveFailed(const std::string& problem) {

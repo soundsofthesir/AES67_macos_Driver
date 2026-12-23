@@ -336,11 +336,14 @@ target_compile_features(TestAes67ctlStatus PRIVATE cxx_std_17)
 target_compile_definitions(TestAes67ctlStatus PRIVATE
     "AES67_CONTROL_MESSAGES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/ControlMessages\"")
 
-# Test: how aes67ctl asks the driver for a reload (#27)
+# Test: how aes67ctl asks the driver for a reload and other changes (#27)
 add_executable(TestAes67ctlReload
     TestAes67ctlReload.cpp
+    ../Tools/aes67ctl/DriverChange.cpp
     ../Tools/aes67ctl/LiveStatus.cpp
     ../Tools/aes67ctl/Reload.cpp
+    ../NetworkEngine/ChannelAllocator.cpp
+    ../NetworkEngine/Control/ChangeRequests.cpp
     ../NetworkEngine/Control/ControlMessages.cpp
     ../NetworkEngine/Control/ControlRequests.cpp
     ../NetworkEngine/StreamSetup.cpp
@@ -562,6 +565,31 @@ target_link_libraries(TestReload PRIVATE
     "-framework AudioToolbox"
 )
 
+# Test: streams that a request adds to a running device or removes (#27)
+add_executable(TestChanges
+    TestChanges.cpp
+    ${DRIVER_TEST_SOURCES}
+)
+
+target_include_directories(TestChanges PRIVATE
+    ${CMAKE_SOURCE_DIR}
+    ${ASPL_INCLUDE_DIR}
+)
+
+target_compile_features(TestChanges PRIVATE cxx_std_17)
+
+# To hold the streams lock while the test writes, and to fail a start
+target_compile_definitions(TestChanges PRIVATE
+    AES67_STREAM_MANAGER_TEST_HOOK
+    "AES67_CONTROL_MESSAGES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/ControlMessages\"")
+
+target_link_libraries(TestChanges PRIVATE
+    ${ASPL_LIBRARY}
+    "-framework CoreAudio"
+    "-framework CoreFoundation"
+    "-framework AudioToolbox"
+)
+
 # What ControlRequests.cpp needs
 set(CONTROL_REQUEST_SOURCES
     ../NetworkEngine/Control/ControlRequests.cpp
@@ -581,6 +609,43 @@ target_include_directories(TestControlRequests PRIVATE
 )
 
 target_compile_features(TestControlRequests PRIVATE cxx_std_17)
+
+# Test: the text of "add" and "remove", and of their results (#27)
+add_executable(TestChangeRequests
+    TestChangeRequests.cpp
+    ../NetworkEngine/Control/ChangeRequests.cpp
+    ${CONTROL_REQUEST_SOURCES}
+)
+
+target_include_directories(TestChangeRequests PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestChangeRequests PRIVATE cxx_std_17)
+
+target_compile_definitions(TestChangeRequests PRIVATE
+    "AES67_CONTROL_MESSAGES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/ControlMessages\"")
+
+# Test: the streams that "add" makes, and why it can't (#27)
+add_executable(TestNewStreams
+    TestNewStreams.cpp
+    ../NetworkEngine/NewStreams.cpp
+    ../NetworkEngine/ChannelAllocator.cpp
+    ../NetworkEngine/StreamSetup.cpp
+    ../NetworkEngine/StreamConfig.cpp
+    ../NetworkEngine/NetworkUtils.cpp
+    ../NetworkEngine/StreamChannelMapper.cpp
+    ../NetworkEngine/PTP/PtpSettings.cpp
+    ../NetworkEngine/Json.cpp
+    ../Driver/SDPParser.cpp
+    ../Shared/Types.cpp
+)
+
+target_include_directories(TestNewStreams PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestNewStreams PRIVATE cxx_std_17)
 
 # Test: the key file and the directories that get none (#27)
 add_executable(TestControlKey
@@ -1102,6 +1167,9 @@ add_test(NAME ControlChannel COMMAND TestControlChannel)
 add_test(NAME ControlKey COMMAND TestControlKey)
 add_test(NAME ControlRequests COMMAND TestControlRequests)
 add_test(NAME Reload COMMAND TestReload)
+add_test(NAME Changes COMMAND TestChanges)
+add_test(NAME ChangeRequests COMMAND TestChangeRequests)
+add_test(NAME NewStreams COMMAND TestNewStreams)
 add_test(NAME SDPParser COMMAND TestSDPParser)
 add_test(NAME ChannelMapper COMMAND TestChannelMapper)
 add_test(NAME RTPReceiverPackets COMMAND TestRTPReceiverPackets)
@@ -1192,12 +1260,13 @@ endif()
 #   TestStreamRecovery           239.69.94.x                 17000-17299
 #   TestControlChannel           239.69.93.x                 18000-18299           9875 (lo0)
 #   TestReload                   239.69.92.x                 14000-14299           9875 (lo0)
+#   TestChanges                  239.69.91.x, 239.69.1.x     13000-13299           9875 (lo0)
 #   TestPtpTimeReceiver                                                    31319
 #   TestPtpClockSource                                                     31329
 #   TestSAPAnnouncer                                                               19885
 #
-# TestHalExceptions, TestControlChannel and TestReload run the whole device, which
-# announces its send streams over SAP on the real port, 9875. They do so on lo0 only, so no
+# TestHalExceptions, TestControlChannel, TestReload and TestChanges run the whole device,
+# which announces its send streams over SAP on the real port, 9875. They do so on lo0 only, so no
 # other host hears it.
 #
 # Two copies of one binary can run at once, from two ctest runs in two
@@ -1235,6 +1304,7 @@ set(AES67_NETWORK_TESTS
     HalExceptions
     ControlChannel
     Reload
+    Changes
     SAPAnnouncer
     Aes67ctl
     PtpTimeReceiver

@@ -1,0 +1,47 @@
+//
+// NewStreams.h
+// AES67 macOS Driver
+// Turns the request "add" (#27) into the streams to add
+//
+
+#pragma once
+
+#include "Control/ChangeRequests.h"
+#include "StreamConfig.h"
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace AES67 {
+
+/// What planStreams() has to know of the Mac.
+struct AddSite {
+    uint32_t deviceRate{48000};
+    /// The IPv4 address of the request's interface for a stream to `destination`,
+    /// "" without one. Only for "auto" does it depend on the destination
+    std::function<std::string(const std::string& destination)> addressFor;
+};
+
+/// The streams that `request` adds beside `existing`, all streams that run or
+/// are saved, or why it can't: one receive stream as its sender describes it,
+/// or the parts of a send stream (Setup::sendParts()). It touches nothing.
+///
+/// Streams that aren't loaded hold their channels, address and port too, as
+/// for aes67ctl: the driver never puts a new stream in the place of one that
+/// is there. Where the request leaves it to the driver, the stream goes on the
+/// first free channels in a row. A send stream goes to addresses that no
+/// stream here has, on any port or in either direction.
+std::variant<std::vector<PersistedStreamConfig>, Control::Refusal> planStreams(
+    const Control::AddRequest& request, const std::vector<SavedStreamEntry>& existing, const AddSite& site);
+
+/// The first of `count` multicast addresses in a row that no stream in
+/// `existing` has, "" if there are none. They are in 239.69.0.0/16, the only
+/// range that Dante devices take AES67 streams from unless they are set to
+/// another. The third number is the last of `interfaceAddress`, so that Macs
+/// on one network start in different places. What other devices send isn't known here.
+std::string freeSendGroup(const std::vector<SavedStreamEntry>& existing, uint32_t count,
+                          const std::string& interfaceAddress);
+
+} // namespace AES67

@@ -18,11 +18,13 @@ add_executable(aes67ctl
     KeepAlive.cpp
     LiveStatus.cpp
     Reload.cpp
+    DriverChange.cpp
     StatusReport.cpp
     SendSdp.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/Control/ControlKey.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/Control/ControlMessages.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/Control/ControlRequests.cpp
+    ${CMAKE_SOURCE_DIR}/NetworkEngine/Control/ChangeRequests.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/SendDescription.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/StreamSetup.cpp
     ${CMAKE_SOURCE_DIR}/NetworkEngine/Discovery/SAPListener.cpp
