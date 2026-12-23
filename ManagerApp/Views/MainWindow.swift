@@ -16,6 +16,12 @@ struct MainWindow: View {
             if let problem = changes.saveProblem {
                 FaultBar(text: localized("Not saved"), detail: problem)
             }
+            if changes.isMacSoundLost {
+                FaultBar(text: localized("No stream carries the Mac's sound"),
+                         detail: changes.sound.isRefused ? localized("The Mac's sound output didn't change") : nil,
+                         button: changes.sound.state.earlierName.map { localized("Use %@", $0) },
+                         action: changes.sound.takeBack)
+            }
             content.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: Self.smallestSize.width, minHeight: Self.smallestSize.height)
@@ -203,20 +209,26 @@ private struct SettingsButton: View {
 private struct FaultBar: View {
     let text: String
     let detail: String?
+    var button: String?
+    var action: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                FaultText(text: text).fontWeight(.semibold).fixedSize()
-                if let detail { Text(detail).fixedSize(horizontal: false, vertical: true) }
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    FaultText(text: text).fontWeight(.semibold).fixedSize()
+                    if let detail { Text(detail).fixedSize(horizontal: false, vertical: true) }
+                }
+                .accessibilityElement(children: .combine)
                 Spacer(minLength: 0)
+                if let button { Button(button, action: action).lineLimit(1) }
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .accessibilityElement(children: .combine)
+            .padding(.vertical, button == nil ? 10 : 6)
             Divider()
         }
         .onAppear { announce([text, detail].compactMap { $0 }.joined(separator: " ")) }
+        .onChange(of: detail) { if let new = $0 { announce(new) } }
     }
 }
 

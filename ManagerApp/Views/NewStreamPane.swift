@@ -85,7 +85,7 @@ struct NewStreamPane: View {
                         .labelsHidden()
                         .frame(width: 180)
                         .focusPlace(.address, changes)
-                    if plan.address == nil { FaultText(text: localized("Not a multicast address")) }
+                    if let problem = plan.addressProblem { FaultText(text: problem) }
                 }
             } else {
                 HStack(spacing: 8) {

@@ -17,6 +17,10 @@ func testSending(messagesFolder: String) {
     testMoveStates()
     testStartSending()
     testMacSound()
+    testSoundOfOthers()
+    testSoundWords()
+    testTypedAddress()
+    testNoAnswerToSending()
     testMoving()
     testOldStates()
     testOldOffer()
@@ -85,6 +89,7 @@ private func testPlan() {
     expectTrue(first.warnings == [quiet], "the Mac's sound goes there")
     expectTrue(plan([], latency: 47).warnings == [stops, quiet], "packets longer than the output latency")
     expectTrue(plan([], sound: .apps).warnings.isEmpty, "only apps that choose the device")
+    expectTrue(!plan([], channels: 1).offersMacSound && plan([], channels: 1).warnings.isEmpty, "one channel is only the left side")
     expectTrue(plan([], isMacSoundHere: true).warnings.isEmpty, "the sound goes there already")
 
     let next = plan(Situation.running)  // outputs 1-10
@@ -128,10 +133,18 @@ private final class FakeSound: SoundOutput {
     var driverDevice: AudioObjectID? = 9
     var devices: [AudioObjectID: String] = [1: "Speakers", 2: "Headphones", 9: "AES67"]
     var takes = true
+    /// Tells the app of a change that somebody else made
+    var changed: () -> Void = {}
+    func listen(on queue: DispatchQueue, _ changed: @escaping () -> Void) { self.changed = { queue.sync(execute: changed) } }
+    func name(of device: AudioObjectID) -> String? { devices[device].map { "Mac " + $0 } }
     func uid(of device: AudioObjectID) -> String? { devices[device] }
     func device(withUID uid: String) -> AudioObjectID? { devices.first { $0.value == uid }?.key }
+    var onUse: () -> Void = {}
+    /// Whether `current` stays as it was at first
+    var takesLater = false
     func use(_ device: AudioObjectID) -> Bool {
-        if takes { current = device }
+        onUse()
+        if takes && !takesLater { current = device }
         return takes
     }
 }
@@ -201,47 +214,228 @@ private func testStartSending() {
 private func testMacSound() {
     withSettings { settings in
         let output = FakeSound()
-        let sound = MacSound(output: output, settings: settings)
-        sound.takeBack()
-        expectTrue(output.current == 1, "nothing to take back")
-        expectTrue(sound.send() && sound.isSent && settings.earlierSoundOutput == "Speakers", "sent")
+        let sound = MacSound(output: output, settings: settings, settleTime: 0)
+        expectTrue(sound.takeBack() && output.current == 1, "nothing to take back")
+        output.onUse = { expectTrue(settings.earlierSoundOutput == "Speakers", "saved before the change") }
+        expectTrue(sound.send() && output.current == 9, "sent")
+        output.onUse = {}
+        expectTrue(sound.look() == SoundState(isHere: true, isFromApp: true, earlierName: "Mac Speakers"), "from the app")
         expectTrue(sound.send() && settings.earlierSoundOutput == "Speakers", "sent already")
-        sound.takeBack()
-        expectTrue(output.current == 1 && settings.earlierSoundOutput == nil, "taken back")
+        output.takes = false
+        expectTrue(!sound.takeBack() && settings.earlierSoundOutput == "Speakers", "macOS refuses: it stays saved")
+        output.takes = true
+        expectTrue(sound.takeBack() && output.current == 1 && settings.earlierSoundOutput == nil, "taken back")
 
+        output.takes = false
+        expectTrue(!sound.send() && settings.earlierSoundOutput == nil, "macOS refuses AES67 Device")
+        output.takes = true
         _ = sound.send()
         output.current = 2
-        sound.takeBack()
-        expectTrue(output.current == 2 && settings.earlierSoundOutput == nil, "the user's own choice stays")
+        expectTrue(sound.look() == SoundState() && settings.earlierSoundOutput == nil, "the user chooses another one")
         output.current = 9
-        sound.takeBack()
-        expectTrue(output.current == 9, "also when that was AES67 Device")
+        expectTrue(sound.takeBack() && output.current == 9, "and AES67 Device: the app leaves that alone")
 
         output.current = 1
         _ = sound.send()
         output.devices[1] = nil
-        sound.takeBack()
-        expectTrue(output.current == 9, "the earlier output has gone")
+        expectTrue(sound.takeBack() && output.current == 9 && settings.earlierSoundOutput == "Speakers", "unplugged")
+        expectTrue(sound.look() == SoundState(isHere: true, isFromApp: true), "without a name")
+        output.devices[1] = "Speakers"
+        expectTrue(sound.look().earlierName == "Mac Speakers", "plugged in again")
         output.driverDevice = nil
         output.current = 2
-        expectTrue(!sound.send() && !sound.isSent, "no driver")
+        expectTrue(!sound.send() && !sound.look().isHere && settings.earlierSoundOutput == "Speakers",
+                   "the driver has gone: macOS chose, not the user")
     }
     withSettings { settings in
         let output = FakeSound()
-        let first = listed(Situation.playback, addedID)
-        let second = listed(Situation.stems)
-        let window = TestWindow([first, second], settings: settings, sound: output)
-        _ = MacSound(output: output, settings: settings).send()
-        window.target.results = [goneResult, goneResult]
-        window.target.onTaken = { window.take($0 == 1 ? [first] : []) }
-        window.changes.remove(second)
-        window.waitForDriver()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
-        expectTrue(output.current == 9, "outputs 1 and 2 are still sent")
-        window.changes.remove(first)
-        window.waitForDriver()
-        waitUntil("the Mac plays on its speakers again") { output.current == 1 }
+        output.takesLater = true
+        let sound = MacSound(output: output, settings: settings, settleTime: 60)
+        expectTrue(sound.send() && output.current == 1 && sound.look().isHere && settings.earlierSoundOutput == "Speakers",
+                   "macOS can need a moment")
     }
+}
+
+/// A window whose Mac sends its sound with `streams`
+private func soundWindow(_ settings: AppSettings, _ streams: [StreamReading]) -> (TestWindow, FakeSound) {
+    let output = FakeSound()
+    _ = MacSound(output: output, settings: settings, settleTime: 0).send()
+    let window = TestWindow(streams, settings: settings, sound: output)
+    waitUntil("the sound goes to AES67 Device") { window.changes.sound.state.isFromApp }
+    return (window, output)
+}
+
+private func letItRun() { RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }
+
+private let playback = listed(Situation.playback, addedID)  // outputs 1-2
+private let stems = listed(Situation.stems)
+
+/// Only the user's own Remove or Move starts the sound elsewhere
+private func testSoundOfOthers() {
+    withSettings { settings in
+        let (window, output) = soundWindow(settings, [playback, stems])
+        window.target.results = [goneResult, goneResult]
+        window.target.onTaken = { window.take($0 == 1 ? [playback] : []) }
+        window.changes.remove(stems)
+        window.waitForDriver()
+        letItRun()
+        expectTrue(output.current == 9 && !window.changes.isMacSoundLost, "outputs 1 and 2 are still sent")
+        window.changes.remove(playback)
+        window.waitForDriver()
+        waitUntil("the Mac plays on its speakers again") { output.current == 1 && !window.changes.sound.isTakingBack }
+        expectTrue(!window.changes.isMacSoundLost && settings.earlierSoundOutput == nil, "nothing is left to do")
+    }
+    withSettings { settings in
+        let (window, output) = soundWindow(settings, [playback, stems, Situation.stageBox])
+        let box = listed(Situation.stageBox, removedID)
+        let changes = window.changes
+        window.take([stems, box])
+        letItRun()
+        expectTrue(output.current == 9 && changes.isMacSoundLost, "somebody else removes it: only words")
+        window.target.results = [goneResult]
+        window.target.onTaken = { _ in window.take([stems]) }
+        changes.remove(box)
+        window.waitForDriver()
+        letItRun()
+        expectTrue(output.current == 9 && changes.isMacSoundLost, "nor when another stream goes")
+
+        output.takes = false
+        changes.sound.takeBack()
+        waitUntil("macOS refuses") { changes.sound.isRefused }
+        expectTrue(changes.isMacSoundLost && changes.sound.state.earlierName == "Mac Speakers", "another try")
+        output.devices[1] = nil
+        output.changed()
+        waitUntil("no button without the output") { changes.sound.state.earlierName == nil }
+        expectTrue(changes.isMacSoundLost && !changes.sound.isRefused, "it still says so")
+        output.devices[1] = "Speakers"
+        output.changed()
+        waitUntil("the button comes again") { changes.sound.state.earlierName == "Mac Speakers" }
+        output.takes = true
+        changes.sound.takeBack()
+        waitUntil("the user's own click") { output.current == 1 && !changes.isMacSoundLost }
+    }
+    withSettings { settings in
+        let (window, output) = soundWindow(settings, [playback])
+        output.current = 2
+        output.changed()
+        waitUntil("the user chooses headphones") { !window.changes.sound.state.isHere }
+        output.current = 9
+        output.changed()
+        waitUntil("and AES67 Device") { window.changes.sound.state.isHere }
+        expectTrue(settings.earlierSoundOutput == nil && window.changes.soundWarning(removing: playback) == nil, "forgotten")
+        window.take([])
+        letItRun()
+        expectTrue(!window.changes.isMacSoundLost, "the user's own choice")
+    }
+    withSettings { settings in
+        settings.earlierSoundOutput = "Speakers"
+        let output = FakeSound()
+        output.current = 9
+        let late = TestWindow([stems], settings: settings, sound: output)
+        waitUntil("it went while the app was closed") { late.changes.isMacSoundLost }
+        late.model.take(.noDriver(isInstalled: true), at: situationTime)
+        expectTrue(!late.changes.isMacSoundLost, "without a list nobody knows")
+        output.current = 2
+        let other = TestWindow([stems], settings: settings, sound: output)
+        waitUntil("a look at the start") { settings.earlierSoundOutput == nil }
+        expectTrue(!other.changes.isMacSoundLost, "another output")
+    }
+}
+
+/// What the question says before
+private func testSoundWords() {
+    let words = "The Mac's sound goes back to Mac Speakers."
+    withSettings { settings in
+        let (window, output) = soundWindow(settings, [playback, stems])
+        let changes = window.changes
+        expectEqual(changes.soundWarning(removing: playback) ?? "nil", words, "removed")
+        expectTrue(changes.soundWarning(removing: stems) == nil, "another stream")
+        changes.askWhere(toMove: playback)
+        expectTrue(changes.soundWarning(moving: playback) == nil, "where it is")
+        changes.typedChannel = "2"
+        expectTrue(changes.soundWarning(moving: playback) == nil, "still on output 2")
+        changes.typedChannel = "21"
+        expectEqual(changes.soundWarning(moving: playback) ?? "nil", words, "away from outputs 1 and 2")
+
+        output.devices[1] = nil
+        output.changed()
+        waitUntil("unplugged") { changes.sound.state.earlierName == nil }
+        expectTrue(changes.soundWarning(moving: playback) == nil, "not when it won't happen")
+        output.devices[1] = "Speakers"
+        output.changed()
+        waitUntil("plugged in") { changes.sound.state.earlierName != nil }
+        window.target.results = [goneResult]
+        changes.move(playback, to: 21)
+        window.waitForDriver()
+        letItRun()
+        expectTrue(output.current == 9, "not while the list has it on outputs 1 and 2")
+        let moved = listed(reading("Playback", .send, first: 21, count: 2), addedID)
+        window.target.results = [goneResult]
+        window.target.onTaken = { _ in window.take([moved, stems]) }
+        changes.move(playback, to: 21)
+        waitUntil("the Mac's sound goes back") { output.current == 1 }
+    }
+    withSettings { settings in
+        let (window, _) = soundWindow(settings, [playback, listed(Situation.playback)])
+        expectTrue(window.changes.soundWarning(removing: playback) == nil, "another stream has outputs 1 and 2 too")
+    }
+    withSettings { settings in
+        let output = FakeSound()
+        let window = TestWindow([], settings: settings, sound: output)
+        window.changes.show(.newStream)
+        expectEqual(window.changes.newStreamPlan.warnings.joined(), "The Mac's speakers go quiet.", "on the speakers")
+        output.current = 9
+        window.take([])
+        waitUntil("with each status") { window.changes.newStreamPlan.warnings.isEmpty }
+        output.current = 1
+        window.take([Situation.stageBox])
+        waitUntil("also back again") { !window.changes.newStreamPlan.warnings.isEmpty }
+    }
+}
+
+private func testTypedAddress() {
+    let other = FoundStream(id: "x", name: "FOH Mix", address: "239.69.20.2", port: 5004)
+    let used = plan([], typed: "239.69.20.2", found: [other])
+    expectTrue(used.addressProblem == "239.69.20.2 used by FOH Mix" && !used.canStart, "found on the network")
+    expectEqual(plan([], channels: 16, typed: "239.69.20.1", found: [other]).addressProblem ?? "nil",
+                "239.69.20.2 used by FOH Mix", "the second part's address")
+    expectTrue(plan([], channels: 8, typed: "239.69.20.1", found: [other]).canStart, "one part ends before it")
+    let own = reading("Own", first: 1, count: 2, address: "239.69.20.3")
+    expectEqual(plan([own], typed: "239.69.20.3").addressProblem ?? "nil", "239.69.20.3 used by Own", "this driver's")
+    expectEqual(plan([], channels: 16, typed: "239.255.255.255").addressProblem ?? "nil", "Not a multicast address",
+                "no address for the second part")
+    expectTrue(plan([], channels: 16, typed: "239.69.20.255:5010").address
+        == StreamAddress(address: "239.69.20.255", port: 5010), "the parts go on in the next range")
+}
+
+private func testNoAnswerToSending() {
+    let window = TestWindow([Situation.stageBox])
+    let changes = window.changes
+    let new = listed(reading("Studio Mac", .send, first: 1, count: 2, address: "239.69.20.1"), addedID)
+    changes.show(.newStream)
+    window.target.results = [nil, nil, nil, nil, nil]
+    changes.startSending()
+    window.waitForDriver()
+    expectEqual(changes.reason(at: .newStream) ?? "nil", "No answer from the driver. The stream wasn't added", "not there")
+    window.target.onTaken = { _ in window.take([Situation.stageBox, new]) }
+    changes.startSending()
+    window.waitForDriver()
+    expectTrue(changes.refusal == nil && window.model.selectedStream?.id == new.id, "it is there, and shows")
+
+    let place = ChangePlace.stream(new.id)
+    changes.askWhere(toMove: new)
+    changes.move(new, to: 21)
+    window.waitForDriver()
+    expectEqual(changes.reason(at: place) ?? "nil", "No answer from the driver. The stream hasn't moved", "not moved")
+    window.target.onTaken = { _ in window.take([Situation.stageBox]) }
+    changes.move(new, to: 21)
+    window.waitForDriver()
+    expectEqual(changes.reasonOfGoneStream ?? "nil", "No answer from the driver. The stream is no longer there", "gone")
+    let moved = listed(reading("Studio Mac", .send, first: 21, count: 2, address: "239.69.20.1"), addedID)
+    window.target.onTaken = { _ in window.take([Situation.stageBox, moved]) }
+    changes.move(new, to: 21)
+    window.waitForDriver()
+    expectTrue(changes.refusal == nil && changes.movedStream == nil, "moved")
 }
 
 private func testMoving() {
@@ -256,10 +450,15 @@ private func testMoving() {
     expectTrue(changes.movedStream == nil && changes.focus == .change && window.target.requests.isEmpty, "cancelled")
 
     changes.askWhere(toMove: stream)
+    expectEqual(changes.typedChannel, "9", "where it is")
+    changes.typedChannel = " 17"
+    expectTrue(changes.moveState(of: stream) == .free(DeviceChannels(first: 17, count: 2)!), "as typed")
+    changes.typedChannel = "17"
     window.target.results = [refusedResult("In use"), goneResult]
     changes.move(stream, to: 17)
     window.waitForDriver()
     expectTrue(changes.movedStream == stream.id && changes.reason(at: .stream(stream.id)) == "In use", "refused")
+    expectEqual(changes.typedChannel, "17", "what the user typed stays")
     changes.move(stream, to: 21)
     window.waitForDriver()
     expectTrue(window.target.requests.last?[2].contains("\"deviceChannelStart\": 20") == true, "counted from 0")
@@ -310,6 +509,13 @@ private func testOldFile() throws {
         try withOldFile(wrong) { expectTrue(readOldStreams($0).isEmpty, "no streams in it") }
     }
     expectTrue(readOldStreams(URL(fileURLWithPath: "/nonexistent")).isEmpty, "no file")
+    let pipe = FileManager.default.temporaryDirectory.appendingPathComponent("aes67-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: pipe) }
+    expectTrue(mkfifo(pipe.path, 0o600) == 0 && readOldStreams(pipe).isEmpty, "nobody waits for a pipe")
+    let many = (0..<200).map { oldStream("S\($0)", $0 == 0 ? "send" : "receive", address: $0 == 1 ? "no" : "239.5.5.5") }
+    try withOldFile("{\"streams\": [\(many.joined(separator: ", "))]}") {
+        expectTrue(readOldStreams($0).count == 128 && readOldStreams($0).last?.id == 128, "the first 128 that can be used")
+    }
 }
 
 private func old(_ id: Int, _ direction: StreamDirection? = nil, address: String = "239.5.5.5", channels: Int = 2,
@@ -364,6 +570,14 @@ private func testOldOffer() {
         let left = TestWindow([Situation.stageBox], settings: settings, old: streams)
         left.changes.show(.network)
         expectTrue(settings.hasOfferedOldStreams, "also done when the user goes elsewhere")
+    }
+    withSettings { settings in
+        let menu = TestWindow([Situation.stageBox], settings: settings, old: streams)
+        menu.model.select(Situation.stageBox.id)
+        waitUntil("a stream chosen in the menu ends the offer too") { settings.hasOfferedOldStreams }
+        let odd = old(3, .receive, rate: 48000.5)
+        menu.changes.add(odd, .receive)
+        expectEqual(menu.changes.reason(at: .old(3)) ?? "nil", "This stream can't be added", "never without a word")
     }
     withSettings { settings in
         let known = TestWindow([reading("A", first: 1, count: 2, address: "239.5.5.5")], settings: settings,

@@ -28,12 +28,11 @@ final class StreamChanges: ObservableObject {
     @Published private(set) var saveProblem: String?
     /// The stream that Remove asks about
     @Published private(set) var askedStream: String?
-    /// The stream that gets other channels
+    /// The stream that gets other channels, and its new first one as typed
     @Published private(set) var movedStream: String?
+    @Published var typedChannel = ""
     /// The form for a new send stream
     @Published var form = NewStreamForm(name: "")
-    /// Whether AES67 Device is the Mac's sound output, when the form opened
-    @Published private(set) var isMacSoundHere = false
     /// The streams of an earlier version, once the window offers them
     @Published private(set) var oldStreams: [OldStream] = []
     @Published private(set) var hasNoNetwork = false
@@ -42,12 +41,9 @@ final class StreamChanges: ObservableObject {
 
     let search: NetworkSearch
     let model: ManagerModel
+    let sound: SoundSteps
     private let changer: DriverChanger
     private let settings: AppSettings
-    private let macSound: MacSound?
-    private static let soundQueueName = "com.aes67.manager.sound"
-    // Core Audio can take a while: only on this queue
-    private let soundQueue = DispatchQueue(label: StreamChanges.soundQueueName, qos: .userInitiated)
     private let macName: () -> String
     private let localAddresses: () -> [LocalAddress]
     private let readOld: () -> [OldStream]
@@ -66,13 +62,15 @@ final class StreamChanges: ObservableObject {
         self.changer = changer
         self.search = search
         self.settings = settings
-        self.macSound = macSound
+        sound = SoundSteps(macSound)
         self.macName = macName
         readOld = oldStreams
         self.localAddresses = localAddresses
         // objectWillChange comes before the change
         model.objectWillChange.receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.update() }.store(in: &subscriptions)
+        // The views that watch this show the sound too
+        sound.objectWillChange.sink { [weak self] in self?.objectWillChange.send() }.store(in: &subscriptions)
     }
 
     // MARK: - Steps
@@ -110,11 +108,6 @@ final class StreamChanges: ObservableObject {
         let local = localAddresses()
         let interface = chosenInterface(model.data, local: local.map(\.interface))
         ownAddress = local.first { $0.interface == interface }?.address
-        guard let macSound else { return }
-        soundQueue.async { [weak self] in
-            let isHere = macSound.isSent
-            DispatchQueue.main.async { self?.isMacSoundHere = isHere }
-        }
     }
 
     /// Shows the address as a field, with the one that the app chose
@@ -126,12 +119,14 @@ final class StreamChanges: ObservableObject {
     func askWhere(toMove stream: StreamReading) {
         forgetQuestions()
         movedStream = stream.id
+        typedChannel = stream.channels.map { "\($0.first)" } ?? ""
         focus = .firstChannel
     }
 
     func cancelMove() {
         movedStream = nil
         refusal = nil
+        unanswered = nil
         focus = .change
     }
 
@@ -175,7 +170,7 @@ final class StreamChanges: ObservableObject {
                                         sampleRate: deviceRate, channels: channels)
         // Without a rate that an SDP can have
         guard let sdp = sdpText(for: entry) else {
-            refusal = Refusal(place: .other, reason: localized("No answer from the driver"))
+            refusal = Refusal(place: .other, reason: localized("This stream can't be added"))
             return
         }
         add(sdp: sdp)
@@ -184,11 +179,12 @@ final class StreamChanges: ObservableObject {
     func remove(_ stream: StreamReading) {
         // The window has no button for one without
         guard let id = stream.driverID else { return }
+        let hasEarlierSound = soundOutput(without: stream) != nil
         change(at: .stream(stream.id), { _ in .remove([id]) }, done: { [self] _ in
             askedStream = nil
             if model.selectedStream == nil { model.pane = .network }
             focus = .heading
-            takeSoundBack()
+            if hasEarlierSound, model.data?.streams.carryMacSound == false { sound.takeBack() }
         })
     }
 
@@ -200,22 +196,32 @@ final class StreamChanges: ObservableObject {
                                    address: address, firstOutput: outputs.first)
         change(at: .newStream, send(stream), done: { [self] added in
             showAdded(added)
-            if plan.usesMacSound { sendMacSound(shownAt: added.first) }
+            guard plan.usesMacSound else { return }
+            sound.send { [weak self] in
+                guard let self, let stream = added.first else { return }
+                self.refusal = Refusal(place: .stream(stream.uuidString),
+                                       reason: localized("The Mac's sound output didn't change"))
+            }
         })
     }
 
     /// `first` counts from 1
     func move(_ stream: StreamReading, to first: Int) {
         guard let id = stream.driverID else { return }
+        let channels = DeviceChannels(first: first, count: stream.channels?.count ?? 1)
+        let hasEarlierSound = soundOutput(without: stream, movedTo: channels) != nil
         change(at: .stream(stream.id), { _ in .move(id, first: first) }, done: { [self] _ in
             movedStream = nil
             focus = .change
-            takeSoundBack()
+            if hasEarlierSound, model.data?.streams.carryMacSound == false { sound.takeBack() }
         })
     }
 
     func add(_ stream: OldStream, _ direction: StreamDirection) {
-        guard let request = request(for: stream, direction) else { return }
+        guard let request = request(for: stream, direction) else {
+            refusal = Refusal(place: .old(stream.id), reason: localized("This stream can't be added"))
+            return
+        }
         change(at: .old(stream.id), request, done: { [self] _ in
             let next = oldStreams.drop { $0.id != stream.id }.first { directions(toAdd: $0) != [] }
                 ?? oldStreams.first { directions(toAdd: $0) != [] }
@@ -238,28 +244,6 @@ final class StreamChanges: ObservableObject {
     private func send(_ stream: NewSendStream) -> ([String]) -> StreamChange? {
         let data = model.data
         return { local in chosenInterface(data, local: local).map { .send(stream, interface: $0) } }
-    }
-
-    /// Makes AES67 Device the Mac's sound output
-    private func sendMacSound(shownAt stream: UUID?) {
-        guard let macSound else { return }
-        soundQueue.async { [weak self] in
-            guard !macSound.send() else { return }
-            DispatchQueue.main.async {
-                guard let self, let stream else { return }
-                self.refusal = Refusal(place: .stream(stream.uuidString),
-                                       reason: localized("The Mac's sound output didn't change"))
-            }
-        }
-    }
-
-    /// The Mac's sound plays on outputs 1 and 2. Once no stream has those, the
-    /// Mac would be silent, so it gets its earlier output again.
-    private func takeSoundBack() {
-        guard let macSound, let streams = model.data?.streams else { return }
-        let isSent = streams.contains { $0.entry.direction == .send && ($0.channels?.first ?? 3) <= 2 }
-        guard !isSent else { return }
-        soundQueue.async { macSound.takeBack() }
     }
 
     private func showAdded(_ added: [UUID]) {
@@ -371,13 +355,18 @@ extension StreamChanges {
 
     var newStreamPlan: NewStreamPlan {
         NewStreamPlan(form, data: model.data, found: search.streams, ownAddress: ownAddress,
-                      isMacSoundHere: isMacSoundHere)
+                      isMacSoundHere: sound.state.isHere)
     }
 
     private func update() {
         lookAgain()
         if model.tab != .streams { forgetQuestions() }
         if model.canChange && model.isWindowVisible && model.tab == .streams { offerOldStreams() }
+        // The menu can also show a stream instead of them
+        if !oldStreams.isEmpty && model.pane != .oldStreams && !settings.hasOfferedOldStreams {
+            settings.hasOfferedOldStreams = true
+        }
+        if model.shownPane == .newStream { sound.look() }
         updateSearch()
     }
 

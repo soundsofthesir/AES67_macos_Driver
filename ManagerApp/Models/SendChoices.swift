@@ -57,6 +57,8 @@ struct NewStreamPlan: Equatable {
     let usesMacSound: Bool
     /// Nil if none is free, or the typed one can't be used
     let address: StreamAddress?
+    /// Why the typed one can't be used
+    let addressProblem: String?
     /// Before the change: each as a sentence
     let warnings: [String]
 
@@ -67,11 +69,15 @@ struct NewStreamPlan: Equatable {
         let streams = data?.streams ?? []
         outputs = firstFreeChannel(form.channels, .send, among: streams)
             .flatMap { DeviceChannels(first: $0, count: form.channels) }
-        offersMacSound = outputs?.first == 1
+        offersMacSound = outputs?.first == 1 && form.channels >= 2
         usesMacSound = offersMacSound && form.sound == .mac
         if let typed = form.typedAddress {
-            address = StreamAddress(typed).flatMap { $0.isMulticast ? $0 : nil }
+            let parts = StreamAddress(typed)?.inARow(sendStreamCount(form.channels)) ?? []
+            addressProblem = parts.isEmpty ? localized("Not a multicast address")
+                : userOfAddress(parts, among: streams, found: found)
+            address = addressProblem == nil ? parts.first : nil
         } else {
+            addressProblem = nil
             let taken = Set(streams.compactMap(\.entry.address) + found.compactMap(\.address))
             address = freeSendAddress(count: sendStreamCount(form.channels), ownAddress: ownAddress, taken: taken)
                 .map { StreamAddress(address: $0, port: StreamAddress.usualPort) }
@@ -80,6 +86,31 @@ struct NewStreamPlan: Equatable {
                         ? localized("Sound stops for a moment.") : nil,
                     usesMacSound && !isMacSoundHere ? localized("The Mac's speakers go quiet.") : nil].compactMap { $0 }
     }
+}
+
+private extension StreamAddress {
+    /// The addresses of `count` streams, as the driver gives them to the parts
+    /// of one. Empty if one of them isn't multicast.
+    func inARow(_ count: Int) -> [StreamAddress] {
+        var first = in_addr()
+        guard inet_pton(AF_INET, address, &first) == 1 else { return [] }
+        let all = (0..<count).map { part in
+            let number = UInt32(bigEndian: first.s_addr) &+ UInt32(part)
+            let bytes = [24, 16, 8, 0].map { "\(number >> $0 & 0xff)" }
+            return StreamAddress(address: bytes.joined(separator: "."), port: port)
+        }
+        return all.allSatisfy(\.isMulticast) ? all : []
+    }
+}
+
+/// "239.69.20.2 used by FOH Mix", for the first of `addresses` that is in use
+private func userOfAddress(_ addresses: [StreamAddress], among streams: [StreamReading],
+                           found: [FoundStream]) -> String? {
+    for address in addresses.map(\.address) {
+        let name = streams.first { $0.entry.address == address }?.name ?? found.first { $0.address == address }?.name
+        if let name { return localized("%1$@ used by %2$@", address, name) }
+    }
+    return nil
 }
 
 /// Longer packets than the device's output latency make the driver raise that,
@@ -137,8 +168,9 @@ enum MoveState: Equatable {
 }
 
 extension StreamChanges {
-    func moveState(of stream: StreamReading, first: Int?) -> MoveState {
-        MoveState(first: first, stream: stream, among: model.data?.streams ?? [])
+    func moveState(of stream: StreamReading) -> MoveState {
+        MoveState(first: Int(typedChannel.trimmingCharacters(in: .whitespaces)), stream: stream,
+                  among: model.data?.streams ?? [])
     }
 
     /// A send stream that isn't loaded can start on its new channels, as its

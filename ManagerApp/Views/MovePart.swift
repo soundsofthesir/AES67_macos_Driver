@@ -5,36 +5,26 @@ struct MovePart: View {
     let stream: StreamReading
     let direction: StreamDirection
     @ObservedObject var changes: StreamChanges
-    @State private var first: String
-
-    init(stream: StreamReading, direction: StreamDirection, changes: StreamChanges) {
-        self.stream = stream
-        self.direction = direction
-        self.changes = changes
-        _first = State(initialValue: Self.text(stream))
-    }
 
     var body: some View {
         if changes.movedStream == stream.id {
             VStack(alignment: .leading, spacing: 8) {
                 form
                 if let warning = changes.warningOfMove(stream) { Text(warning) }
+                if let warning = changes.soundWarning(moving: stream) { Text(warning) }
             }
         } else {
-            Button(changeTitle) {
-                first = Self.text(stream)
-                changes.askWhere(toMove: stream)
-            }
-            .disabled(changes.isChanging)
-            .focusPlace(.change, changes)
+            Button(changeTitle) { changes.askWhere(toMove: stream) }
+                .disabled(changes.isChanging)
+                .focusPlace(.change, changes)
         }
     }
 
     private var form: some View {
-        let state = changes.moveState(of: stream, first: Int(first.trimmingCharacters(in: .whitespaces)))
+        let state = changes.moveState(of: stream)
         return HStack(spacing: 8) {
             Text(fieldTitle).accessibilityHidden(true)
-            TextField(fieldTitle, text: $first)
+            TextField(fieldTitle, text: $changes.typedChannel)
                 .labelsHidden()
                 .frame(width: 56)
                 .focusPlace(.firstChannel, changes)
@@ -54,8 +44,6 @@ struct MovePart: View {
             .lineLimit(2)
         }
     }
-
-    private static func text(_ stream: StreamReading) -> String { stream.channels.map { "\($0.first)" } ?? "" }
 
     private func move(_ state: MoveState) {
         if case .free(let channels) = state { changes.move(stream, to: channels.first) }

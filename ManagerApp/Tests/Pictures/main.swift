@@ -3,6 +3,7 @@
 // and keeps no settings. Run it with Tests/pictures.sh.
 
 import AppKit
+import CoreAudio
 import SwiftUI
 
 guard #available(macOS 14, *), CommandLine.arguments.count >= 3,
@@ -176,16 +177,41 @@ final class PictureTarget: ChangeTarget {
     func localInterfaces() -> [String] { ["en0"] }
 }
 
+/// A Mac that sends its sound to AES67 Device, and had this output before
+final class PictureSound: SoundOutput {
+    private let earlier: String?
+    init(earlier: String?) { self.earlier = earlier }
+    var current: AudioObjectID? { 9 }
+    var driverDevice: AudioObjectID? { 9 }
+    func uid(of device: AudioObjectID) -> String? { nil }
+    func name(of device: AudioObjectID) -> String? { earlier }
+    func device(withUID uid: String) -> AudioObjectID? { earlier == nil ? nil : 1 }
+    func use(_ device: AudioObjectID) -> Bool { false }
+    func listen(on queue: DispatchQueue, _ changed: @escaping () -> Void) {}
+}
+
+/// Settings that leave no file
+final class PictureDefaults: UserDefaults {
+    override func object(forKey name: String) -> Any? { nil }
+    override func bool(forKey name: String) -> Bool { false }
+    override func string(forKey name: String) -> String? { "earlier" }
+    override func set(_ value: Any?, forKey name: String) {}
+}
+
 /// The window's steps, with a search that has found `lines`
 func changing(_ model: ManagerModel, finds lines: [String] = [], ends: SearchEnd? = nil, old: [OldStream] = [],
-              result: String = "\"applied\": false", steps: (StreamChanges) -> Void = { _ in }) -> StreamChanges {
+              result: String = "\"applied\": false", sound: PictureSound? = nil,
+              steps: (StreamChanges) -> Void = { _ in }) -> StreamChanges {
     let search = NetworkSearch(start: { _, line, ended in
         lines.forEach { line(Data($0.utf8)) }
         if let ends { DispatchQueue.main.async { ended(ends) } }
         return {}
     }, pause: 1000, retryPause: 1000)
+    let settings = AppSettings(defaults: sound == nil ? nil : PictureDefaults())
     let changes = StreamChanges(model: model, changer: DriverChanger(target: PictureTarget(result: result)),
-                                search: search, macName: { "Studio Mac" }, oldStreams: { old },
+                                search: search, settings: settings,
+                                macSound: sound.map { MacSound(output: $0, settings: settings) },
+                                macName: { "Studio Mac" }, oldStreams: { old },
                                 localAddresses: { [("en0", "10.46.70.1")] })
     model.setVisible(UUID(), true)
     settle()
@@ -205,6 +231,8 @@ let onTheNetwork = [
     foundLine("Stage Box 9-16", "239.69.12.17", 8, "10.46.70.20"),
     foundLine("Broadcast Return", "239.69.14.2", 2, "10.46.70.44"),
     foundLine("Video Wall", "239.69.15.1", 2, "10.46.70.52", rate: 96000),
+    "{\"stream\": {\"name\": \"B\u{FFFD}hne links\", \"address\": \"239.69.16.1\", \"port\": 5004, \"channels\": 2, "
+        + "\"sampleRate\": 48000, \"sender\": \"10.46.70.53\", \"problem\": \"its description isn't valid UTF-8 text\"}}",
     "{\"silent\": {\"name\": \"FOH-Console\", \"addresses\": [\"10.46.70.60\"]}}",
     "{\"unreadable\": {\"name\": \"Monitor desk, stage left, wedge 3 and side fill\", \"sender\": \"10.46.70.61\", "
         + "\"problem\": \"its description can't be read: its line a=ptime:fast\"}}"
@@ -221,11 +249,12 @@ func drawSending() {
                                        ("-advanced", true, CGSize(width: 900, height: 560)),
                                        ("-smallest", true, MainWindow.smallestSize)] {
         func window(_ name: String, _ streams: [StreamReading], selected: StreamReading? = nil, latency: Int = 48,
-                    result: String = "\"applied\": false", old: [OldStream] = [], _ steps: (StreamChanges) -> Void) {
+                    result: String = "\"applied\": false", old: [OldStream] = [], finds: [String] = [],
+                    sound: PictureSound? = nil, _ steps: (StreamChanges) -> Void) {
             var data = now(streams)
             data.status?.outputLatencySamples = latency
             let shown = model(.connected(data), selected: selected?.id, isAdvanced: isAdvanced)
-            drawWindow(name + suffix, shown, changing(shown, old: old, result: result, steps: steps), size: size)
+            drawWindow(name + suffix, shown, changing(shown, finds: finds, old: old, result: result, sound: sound, steps: steps), size: size)
         }
         window("50-new-stream", Array(streams[0...1]), latency: 0) { $0.show(.newStream) }
         window("51-new-stream-later", streams) {
@@ -242,9 +271,26 @@ func drawSending() {
         let refused = "\"applied\": false, \"reason\": \"Outputs 21 to 28 are in use by \\\"Wall\\\"\""
         window("54-change-outputs-refused", streams, selected: streams[3], result: refused) {
             $0.askWhere(toMove: streams[3])
+            $0.typedChannel = "21"
             $0.move(streams[3], to: 21)
         }
         window("55-earlier-version", streams, latency: 0, old: earlierStreams) { _ in }
+        let speakers = PictureSound(earlier: "MacBook Pro Speakers")
+        window("56-sound-lost", Array(streams[0...1]), sound: speakers) { _ in }
+        window("57-sound-lost-unplugged", Array(streams[0...1]), sound: PictureSound(earlier: nil)) { _ in }
+        window("58-sound-lost-refused", Array(streams[0...1]), sound: speakers) { $0.sound.takeBack() }
+        window("59-remove-mac-sound", streams, selected: streams[2], sound: speakers) {
+            $0.ask(aboutRemoving: streams[2])
+        }
+        window("60-move-mac-sound", streams, selected: streams[2], sound: speakers) {
+            $0.askWhere(toMove: streams[2])
+            $0.typedChannel = "21"
+        }
+        window("61-address-taken", streams, finds: [foundLine("FOH Mix", "239.69.20.2", 2, "10.46.70.31")]) {
+            $0.show(.newStream)
+            $0.form.channels = 16
+            $0.form.typedAddress = "239.69.20.1"
+        }
     }
 }
 

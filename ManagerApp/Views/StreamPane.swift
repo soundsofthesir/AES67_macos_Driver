@@ -60,13 +60,16 @@ struct StreamPane: View {
     /// Asks once, as the sound stops
     @ViewBuilder private var removePart: some View {
         if changes.askedStream == stream.id {
-            HStack(spacing: 8) {
-                Text(localized("Remove %@?", stream.name)).fixedSize(horizontal: false, vertical: true)
-                Button("Keep") { changes.keep() }
-                    .keyboardShortcut(.cancelAction)
-                    .focusPlace(.keep, changes)
-                Button("Remove", role: .destructive) { changes.remove(stream) }
-                    .foregroundColor(.fault)
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text(localized("Remove %@?", stream.name)).fixedSize(horizontal: false, vertical: true)
+                    Button("Keep") { changes.keep() }
+                        .keyboardShortcut(.cancelAction)
+                        .focusPlace(.keep, changes)
+                    Button("Remove", role: .destructive) { changes.remove(stream) }
+                        .foregroundColor(.fault)
+                }
+                if let warning = changes.soundWarning(removing: stream) { Text(warning) }
             }
             .disabled(changes.isChanging)
         } else {

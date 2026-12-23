@@ -56,7 +56,7 @@ func driverText(_ property: DriverProperty, of device: AudioObjectID) -> DriverA
     return .text(text)
 }
 
-private func readText(_ selector: AudioObjectPropertySelector, of object: AudioObjectID) -> String? {
+func readText(_ selector: AudioObjectPropertySelector, of object: AudioObjectID) -> String? {
     var address = globalAddress(selector)
     var value: Unmanaged<CFString>?
     var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)

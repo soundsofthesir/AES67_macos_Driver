@@ -72,6 +72,9 @@
 "%1$@ kHz, this Mac runs at %2$@ kHz" = "%1$@ kHz, this Mac runs at %2$@ kHz";
 "Not enough free inputs" = "Not enough free inputs";
 
+// MacSound.swift
+"The Mac's sound goes back to %@." = "The Mac's sound goes back to %@.";
+
 // OldStreams.swift
 "Not a multicast address" = "Not a multicast address";
 "Not enough free outputs" = "Not enough free outputs";
@@ -108,6 +111,7 @@
 
 // StreamChanges.swift
 "The Mac's sound output didn't change" = "The Mac's sound output didn't change";
+"This stream can't be added" = "This stream can't be added";
 
 // StreamText.swift
 "No packets for %@" = "No packets for %@";
@@ -171,6 +175,8 @@
 "Restart Core Audio" = "Restart Core Audio";
 "Sound stops for a moment" = "Sound stops for a moment";
 "Not saved" = "Not saved";
+"No stream carries the Mac's sound" = "No stream carries the Mac's sound";
+"Use %@" = "Use %@";
 
 // ManagerCommands.swift
 "Sample Rate" = "Sample Rate";

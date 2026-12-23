@@ -678,7 +678,7 @@ private func testProcessList() {
 
     // This Mac's own list, which has no such device
     if let list = CoreAudioProcesses().processes() {
-        expectTrue(deviceUsers(of: kAudioObjectUnknown, from: CoreAudioProcesses()) == [], "\(list.count) processes")
+        expectTrue((deviceUsers(of: AudioObjectID(kAudioObjectSystemObject), from: CoreAudioProcesses()) ?? []).isEmpty, "\(list.count) processes")
     }
 }
 

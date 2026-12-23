@@ -267,7 +267,7 @@ final class TestWindow {
                                     started(interface, line)
                                     return {}
                                 }), settings: settings,
-                                macSound: sound.map { MacSound(output: $0, settings: settings) },
+                                macSound: sound.map { MacSound(output: $0, settings: settings, settleTime: 0) },
                                 macName: { "Studio Mac" }, oldStreams: { old }, localAddresses: { [("en5", "192.168.1.20")] })
         started = { [unowned self] in
             searched.append($0)

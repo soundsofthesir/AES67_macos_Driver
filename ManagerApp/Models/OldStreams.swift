@@ -74,6 +74,8 @@ extension StreamChanges {
 }
 
 private let largestOldFile = 1 << 20
+/// As many as a driver can have channels for
+private let mostOldStreams = 128
 
 /// The old app's own file
 let oldStreamsFile = FileManager.default.homeDirectoryForCurrentUser
@@ -81,10 +83,9 @@ let oldStreamsFile = FileManager.default.homeDirectoryForCurrentUser
 
 /// Empty if there is no such file, or it can't be read
 func readOldStreams(_ file: URL = oldStreamsFile) -> [OldStream] {
-    guard let handle = try? FileHandle(forReadingFrom: file),
-          let data = try? handle.read(upToCount: largestOldFile + 1), data.count <= largestOldFile,
+    guard let data = readPlainFile(file.path, limit: largestOldFile),
           let saved = try? JSONDecoder().decode(OldFile.self, from: data) else { return [] }
-    return saved.streams.enumerated().compactMap { index, stream in
+    let streams = saved.streams.enumerated().lazy.compactMap { index, stream -> OldStream? in
         guard let stream = stream.value,
               let address = StreamAddress("\(stream.multicastIP.trimmingCharacters(in: .whitespacesAndNewlines))"
                                               + ":\(stream.port)") else { return nil }
@@ -94,6 +95,7 @@ func readOldStreams(_ file: URL = oldStreamsFile) -> [OldStream] {
             encoding: singleLine(stream.encoding), sampleRate: stream.sampleRate, channels: stream.numChannels,
             packetTimeMs: stream.packetTimeMs))
     }
+    return Array(streams.prefix(mostOldStreams))
 }
 
 private struct OldFile: Decodable {
