@@ -130,7 +130,7 @@ s=s[:i]+'''int main(int, char** argv) {
         }
     }
     for (const Scenario& s : scenarios()) {
-        const bool chosen = (only.empty() && s.name.rfind("H ", 0) != 0 && s.name.rfind("L ", 0) != 0 && s.name.rfind("B ", 0) != 0) || std::any_of(only.begin(), only.end(), [&s](const std::string& o) {
+        const bool chosen = (only.empty() && s.name.rfind("H ", 0) != 0 && s.name.rfind("L ", 0) != 0 && s.name.rfind("B ", 0) != 0 && s.name.rfind("N ", 0) != 0) || std::any_of(only.begin(), only.end(), [&s](const std::string& o) {
             if (o[0] == '=') return s.name == o.substr(1);
             return o[0] == '^' ? s.name.rfind(o.substr(1), 0) == 0 : s.name.find(o) != std::string::npos;
         });

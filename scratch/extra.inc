@@ -259,6 +259,17 @@
                 add(n, hz, [&](Scenario& s) { s.network.delayReqCleanFirst = first; s.network.delayReqCleanEvery = every; s.network.delayReqQueueFloorNs = q * 1000; s.network.jitterNs = q * 1000 + 500e3; });
             }
         }
+        // One low reply after a rate change just after a gap, while the old rate may be kept
+        for (const double hz : {0.5, 1.0, 2.0}) for (const double gap : {40.0, 55.0}) for (const double since : {3.0, 14.0, 24.0})
+            for (const double ppm : {-10.0, -5.0, -2.0, 5.0}) for (const double lowUs : {200.0, 400.0, 600.0}) for (const double after : {4.25, 12.25, 24.25}) {
+                char n[140];
+                std::snprintf(n, sizeof n, "N gap %g s, %+g ppm %g s later, a reply %g us low %g s after that, %g/s", gap, ppm, since, lowUs, after, hz);
+                add(n, hz, [&](Scenario& s) {
+                    s.network.bursts = {kEventSeconds - since - gap, 1e6, gap, D};
+                    rate(ppm)(s);
+                    s.noisyDelayResps = {kEventSeconds + after, 1e9, 1, -lowUs * 1000, -lowUs * 1000};
+                });
+            }
         add("Q quiet", 0.5);
         add("Q quiet", 2);
         add("Q 1 in 64 unqueued", 1, [](Scenario& s) { s.network.cleanFraction = 1.0 / 64; });
