@@ -83,6 +83,7 @@ DriverStatus sampleStatus() {
     ptp.pathDelayReport = std::string("being measured, ") + kGrandmaster + " answers Delay_Req";
     ptp.networkInterface = "en0";
     status.ptp = ptp;
+    status.outputLatencySamples = 48;
 
     ReceiveCounters received;
     received.packetsReceived = 360000;
@@ -108,7 +109,7 @@ DriverStatus sampleStatus() {
 void testSampleFiles() {
     std::cout << "Each message has exactly the text of its sample file" << std::endl;
     DriverInfo info;
-    info.commands = {"reload", "add"};
+    info.commands = {"reload", "add", "remove"};
     info.loadID = "0f8fad5b-d9cb-469f-a165-70867728950e";
     checkSample("aesi", toText(info));
 

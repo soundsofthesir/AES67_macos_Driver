@@ -17,6 +17,7 @@
 "pathDelayReport": "being measured, 00-1D-C1-FF-FE-D1-7B-F3 answers Delay_Req",
 "networkInterface": "en0"
 },
+"outputLatencySamples": 48,
 "streams": [
 {
 "id": "11111111-2222-3333-4444-555555555555",

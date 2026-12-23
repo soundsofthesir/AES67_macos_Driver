@@ -16,9 +16,10 @@
 ///   aes67ctl version
 ///
 /// The driver reads streams.json when coreaudiod loads it and at a reload, and
-/// ptp.json only when it loads. So commands that change the streams have the
-/// driver reload them at the end, and those that change ptp.json restart
-/// coreaudiod. With a driver that can't reload they all restart it.
+/// ptp.json only when it loads. So `add` and `remove` have the driver make the
+/// change itself if it can (DriverChange.h). Other commands that change the
+/// streams write the file and have the driver reload it, and those that change
+/// ptp.json restart coreaudiod. With a driver that can't reload they all restart it.
 /// --no-restart does neither, to batch several changes.
 
 #include "Args.h"
@@ -46,6 +47,7 @@
 #include <cstring>
 #include <cstdio>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <iterator>
 #include <memory>
@@ -141,10 +143,11 @@ that differs and comes later isn't seen; leave out G to compare all it hears.
 If it finds descriptions that differ, it lists them and adds nothing.
 It then makes the same check as browse.
 
-After a change to the streams, add, remove and setup have the driver reload
-streams.json. Streams that didn't change play on. They restart Core Audio,
-which interrupts all sound, only if that isn't enough: after a change to PTP,
-or with a driver that can't reload. With --no-restart they do neither. Run
+add and remove have the driver change its streams, or change streams.json and
+have the driver reload it, as setup does. Streams that didn't change play on.
+They restart Core Audio, which interrupts all sound, only if that isn't enough:
+after a change to PTP, or with a driver that can't reload. With --no-restart
+they only write the file. Run
 reload after the last change, or restart if you changed PTP. reload also
 applies streams you edited in the file, and names changed settings that need
 a restart.
@@ -339,23 +342,75 @@ enum class PtpStep {
     Changed,  ///< the command wrote another ptp.json, which needs a restart
 };
 
-/// Has the driver use the files a command saved: with a reload, or with a
-/// restart if that isn't enough. False with a message on failure.
-bool applyChange(const std::vector<SavedStreamEntry>& entries, PtpStep ptp = PtpStep::None) {
-    if (ptp == PtpStep::Changed) return restartAndWait();
-    warnOfLongerPackets(entries);
-    const ReloadAnswer answer = reloadDriver();
-    if (answer.state != ReloadAnswer::State::Applied) {
-        const bool isKnown = answer.state != ReloadAnswer::State::NoAnswer;
-        std::cout << "reload   " << (isKnown ? "not possible: " : "") << answer.problem << std::endl;
-        return restartAndWait();
-    }
+/// Prints what the driver did, and restarts Core Audio if that isn't enough.
+/// False with a message on failure.
+bool finishChange(const ReloadAnswer& answer, PtpStep ptp = PtpStep::None) {
     if (const std::string why = whyRestartToo(answer.result, ptp == PtpStep::Kept); !why.empty()) {
         std::cout << "reload   not enough: " << why << std::endl;
         return restartAndWait();
     }
     printReload(answer, std::cout, std::cerr);
     return true;
+}
+
+/// Has the driver use the files a command saved: with a reload, or with a
+/// restart if that isn't enough. False with a message on failure.
+bool applyChange(const std::vector<SavedStreamEntry>& entries, PtpStep ptp = PtpStep::None, bool warns = true) {
+    if (ptp == PtpStep::Changed) return restartAndWait();
+    if (warns) warnOfLongerPackets(entries);
+    const ReloadAnswer answer = reloadDriver();
+    if (answer.state != ReloadAnswer::State::Applied) {
+        const bool isKnown = answer.state != ReloadAnswer::State::NoAnswer;
+        std::cout << "reload   " << (isKnown ? "not possible: " : "") << answer.problem << std::endl;
+        return restartAndWait();
+    }
+    return finishChange(answer, ptp);
+}
+
+/// A change that `add` or `remove` has worked out on streams.json.
+struct StreamsChange {
+    std::vector<SavedStreamEntry> before;
+    std::vector<SavedStreamEntry> after;
+    std::function<void()> print;  ///< says what was done
+};
+
+/// Works the change out on the streams in the file. nullopt, with a message, if
+/// it can't be made. `mayBeDone`: the driver was asked for it already, and
+/// didn't say whether it did it.
+using ChangeMaker = std::function<std::optional<StreamsChange>(std::vector<SavedStreamEntry> saved, bool mayBeDone)>;
+
+/// Makes the change and has the driver use it, unless `applies` is false. The
+/// driver makes it itself if it can. Otherwise, or if it refuses, this writes
+/// the file and applyChange() does the rest: that also takes a file that was
+/// edited by hand, a stream that replaces another and a rate that needs a restart.
+int changeStreams(const ChangeMaker& make, bool applies) {
+    auto revision = applies ? driverListRevision() : std::nullopt;
+    bool mayBeDone = false;
+    bool warned = false;
+    while (true) {
+        auto lock = lockStreams();
+        if (!lock) return kFailed;
+        auto saved = loadStreamsToChange();
+        if (!saved) return kFailed;
+        const auto change = make(std::move(*saved), mayBeDone);
+        if (!change) return kFailed;
+        if (const auto command = revision ? commandFor(change->before, change->after, *revision) : std::nullopt) {
+            revision.reset();  // asked once
+            lock.reset();      // the driver takes it to save
+            warnOfLongerPackets(change->after);
+            warned = true;
+            const ReloadAnswer answer = changeDriver(*command);
+            mayBeDone = answer.state == ReloadAnswer::State::NoAnswer;
+            // One that the driver couldn't save is written below
+            if (answer.state != ReloadAnswer::State::Applied || !answer.result.saved.value_or(false)) continue;
+            change->print();
+            return finishChange(answer) ? kOk : kFailed;
+        }
+        if (!saveStreams(change->after, *lock)) return kFailed;
+        lock.reset();
+        change->print();
+        return !applies || applyChange(change->after, PtpStep::None, !warned) ? kOk : kFailed;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -940,36 +995,35 @@ int addAnnounced(const Args& args) {
     // Said once it is added, not a reason to refuse: the sender or PTP may
     // only be off for now. Before the file is read, as the check takes a while
     const auto problems = playProblems(found->sdp, lookAtThisMac(name), countOn(address));
-    auto lock = lockStreams();
-    if (!lock) return kFailed;
-    // Again after the wait: another change may have been saved meanwhile
-    auto entries = loadStreamsToChange();
-    if (!entries) return kFailed;
-    Setup::StreamRequest request = baseRequest(Setup::Direction::Receive, found->sdp.connectionAddress, name);
-    request.port = found->sdp.port;
-    request.channels = found->sdp.numChannels;
-    if (firstChannel > 0) {
-        request.firstDeviceChannel = static_cast<uint16_t>(firstChannel - 1);
-    } else {
-        const auto free = Setup::firstFreeChannel(*entries, request);
-        if (!free) {
-            std::cerr << "no " << request.channels << " free device inputs in a row" << std::endl;
-            return kFailed;
+    // The file is read again after the wait: another change may have been saved meanwhile
+    const auto make = [&](std::vector<SavedStreamEntry> saved, bool) -> std::optional<StreamsChange> {
+        Setup::StreamRequest request = baseRequest(Setup::Direction::Receive, found->sdp.connectionAddress, name);
+        request.port = found->sdp.port;
+        request.channels = found->sdp.numChannels;
+        if (firstChannel > 0) {
+            request.firstDeviceChannel = static_cast<uint16_t>(firstChannel - 1);
+        } else {
+            const auto free = Setup::firstFreeChannel(saved, request);
+            if (!free) {
+                std::cerr << "no " << request.channels << " free device inputs in a row" << std::endl;
+                return std::nullopt;
+            }
+            request.firstDeviceChannel = *free;
         }
-        request.firstDeviceChannel = *free;
-    }
-    const auto stream = Setup::buildAnnouncedReceive(found->sdp, name, request.firstDeviceChannel, &error);
-    const auto result = stream ? Setup::addStream(*entries, *stream, &error, interfaceFor) : std::nullopt;
-    if (!result) {
-        std::cerr << forLog(found->sdp.connectionAddress, 128) << ": " << error << std::endl;
-        return kFailed;
-    }
-    if (!keepsStreamsPlaying(*entries, *result) || !saveStreams(*result, *lock)) return kFailed;
-    lock.reset();
-    printAdded(request, *entries, *result);
-    printOwnSound(*result, {request});
-    std::cout << playText(problems) << std::flush;
-    return args.has("--no-restart") || applyChange(*result) ? kOk : kFailed;
+        const auto stream = Setup::buildAnnouncedReceive(found->sdp, name, request.firstDeviceChannel, &error);
+        const auto result = stream ? Setup::addStream(saved, *stream, &error, interfaceFor) : std::nullopt;
+        if (!result) {
+            std::cerr << forLog(found->sdp.connectionAddress, 128) << ": " << error << std::endl;
+            return std::nullopt;
+        }
+        if (!keepsStreamsPlaying(saved, *result)) return std::nullopt;
+        return StreamsChange{saved, *result, [=] {
+            printAdded(request, saved, *result);
+            printOwnSound(*result, {request});
+            std::cout << playText(problems) << std::flush;
+        }};
+    };
+    return changeStreams(make, !args.has("--no-restart"));
 }
 
 int browseCommand(const Args& args) {
@@ -1017,34 +1071,32 @@ int add(const Args& args) {
     request.name = args.value("--name", request.name);
     if (needsRoot()) return kFailed;
 
-    auto lock = lockStreams();
-    if (!lock) return kFailed;
-    const auto saved = loadStreamsToChange();
-    if (!saved) return kFailed;
-    auto entries = saved;
-    if (args.value("--first-channel").empty()) {
-        const auto free = Setup::firstFreeChannel(*entries, request);
-        if (!free) {
-            std::cerr << "no " << request.channels << " free device "
-                      << (direction == Setup::Direction::Send ? "outputs" : "inputs") << " in a row" << std::endl;
-            return kFailed;
+    const auto make = [&](std::vector<SavedStreamEntry> saved, bool) -> std::optional<StreamsChange> {
+        if (args.value("--first-channel").empty()) {
+            const auto free = Setup::firstFreeChannel(saved, request);
+            if (!free) {
+                std::cerr << "no " << request.channels << " free device "
+                          << (direction == Setup::Direction::Send ? "outputs" : "inputs") << " in a row" << std::endl;
+                return std::nullopt;
+            }
+            request.firstDeviceChannel = *free;
         }
-        request.firstDeviceChannel = *free;
-    }
-    // A send replaces every part of the stream it was split into by setup
-    std::vector<Setup::StreamRequest> added;
-    const bool ok = direction == Setup::Direction::Send ? addSendTo(*entries, request, added)
-                                                        : addTo(*entries, request, added);
-    if (!ok || !keepsStreamsPlaying(*saved, *entries)) return kFailed;
-    if (const std::string clash = Setup::rateClash(*entries, request.sampleRate); !clash.empty()) {
-        std::cerr << request.group << ": " << clash << ". Nothing was changed" << std::endl;
-        return kFailed;
-    }
-    if (!saveStreams(*entries, *lock)) return kFailed;
-    lock.reset();
-    for (const auto& part : added) printAdded(part, *saved, *entries);
-    printOwnSound(*entries, added);
-    return args.has("--no-restart") || applyChange(*entries) ? kOk : kFailed;
+        // A send replaces every part of the stream it was split into by setup
+        auto entries = saved;
+        std::vector<Setup::StreamRequest> added;
+        const bool ok = direction == Setup::Direction::Send ? addSendTo(entries, request, added)
+                                                            : addTo(entries, request, added);
+        if (!ok || !keepsStreamsPlaying(saved, entries)) return std::nullopt;
+        if (const std::string clash = Setup::rateClash(entries, request.sampleRate); !clash.empty()) {
+            std::cerr << request.group << ": " << clash << ". Nothing was changed" << std::endl;
+            return std::nullopt;
+        }
+        return StreamsChange{saved, entries, [=] {
+            for (const auto& part : added) printAdded(part, saved, entries);
+            printOwnSound(entries, added);
+        }};
+    };
+    return changeStreams(make, !args.has("--no-restart"));
 }
 
 int remove(const Args& args) {
@@ -1054,21 +1106,22 @@ int remove(const Args& args) {
     }
     if (!checkGroups(args.positional)) return kUsage;
     if (needsRoot()) return kFailed;
-    auto lock = lockStreams();
-    if (!lock) return kFailed;
-    auto entries = loadStreamsToChange();
-    if (!entries) return kFailed;
     size_t removed = 0;
-    const auto left = Setup::removeStreams(*entries, args.positional[0], &removed);
-    if (removed == 0) {
-        std::cerr << "no stream on " << args.positional[0] << std::endl;
-        return kFailed;
-    }
-    if (!saveStreams(left, *lock)) return kFailed;
-    lock.reset();
-    std::cout << "removed  " << removed << (removed == 1 ? " stream" : " streams") << std::endl;
+    std::vector<SavedStreamEntry> left;
+    const auto make = [&](std::vector<SavedStreamEntry> saved, bool mayBeDone) -> std::optional<StreamsChange> {
+        size_t found = 0;
+        left = Setup::removeStreams(saved, args.positional[0], &found);
+        if (found == 0 && !mayBeDone) {
+            std::cerr << "no stream on " << args.positional[0] << std::endl;
+            return std::nullopt;
+        }
+        if (found > 0) removed = found;
+        return StreamsChange{saved, left, [&removed] {
+            std::cout << "removed  " << removed << (removed == 1 ? " stream" : " streams") << std::endl;
+        }};
+    };
     const bool applies = !args.has("--no-restart");
-    if (applies && !applyChange(left)) return kFailed;
+    if (const int code = changeStreams(make, applies); code != kOk) return code;
     const std::string silent = silentOutputText(left, driverState().isDefaultOutput.value_or(false), applies);
     if (!silent.empty()) std::cout << "output   " << silent << std::endl;
     return kOk;

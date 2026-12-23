@@ -8,11 +8,14 @@
 #pragma once
 
 #include "ConfigLock.h"
+#include "Control/Refusal.h"
 #include "StreamConfig.h"
 #include <chrono>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace AES67 {
@@ -64,6 +67,15 @@ public:
     /// the file. True too if it can't be read, and before the first load or save.
     bool changedSinceUse() const;
 
+    /// Whether a change can be saved, asked before anything is changed. If so,
+    /// it returns the lock on the file, for saveWith(). No other program that
+    /// takes the lock changes the file until then. If not, there is no lock,
+    /// and `refusal` says why. Waits up to `lockWait` for another program.
+    std::unique_ptr<ConfigLock> lockToChange(Control::Refusal* refusal) const;
+
+    /// Has the next save use this lock instead of one of its own.
+    void saveWith(std::unique_ptr<ConfigLock> lock) { lockForSave_ = std::move(lock); }
+
     /// How the last save ended. A load doesn't change it.
     const SaveResult& lastSave() const { return lastSave_; }
 
@@ -80,6 +92,7 @@ private:
     bool isOurs_{false};
     std::optional<std::string> heldText_;  // what it held then; nullopt if that isn't known
     SaveResult lastSave_;
+    std::unique_ptr<ConfigLock> lockForSave_;
 };
 
 } // namespace AES67

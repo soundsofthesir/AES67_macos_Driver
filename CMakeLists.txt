@@ -172,6 +172,9 @@ set(NETWORK_SOURCES
     NetworkEngine/StreamAnnouncer.cpp
     NetworkEngine/StreamManager.cpp
     NetworkEngine/StreamManagerReload.cpp
+    NetworkEngine/StreamManagerChange.cpp
+    NetworkEngine/NewStreams.cpp
+    NetworkEngine/StreamSetup.cpp
     NetworkEngine/SendDescription.cpp
     NetworkEngine/StreamsFile.cpp
     NetworkEngine/StreamConfig.cpp
@@ -179,6 +182,7 @@ set(NETWORK_SOURCES
     NetworkEngine/Control/ControlKey.cpp
     NetworkEngine/Control/ControlMessages.cpp
     NetworkEngine/Control/ControlRequests.cpp
+    NetworkEngine/Control/ChangeRequests.cpp
     NetworkEngine/RTP/SimpleRTP.cpp
     NetworkEngine/RTP/RtpPacket.cpp
     NetworkEngine/RTP/RTPReceiver.cpp

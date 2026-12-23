@@ -43,15 +43,35 @@ bool isKey(std::string_view text) {
 }
 
 std::string makeRequest(std::string_view key, std::string_view id, std::string_view command) {
+    return makeRequest(key, id, JsonValue::object().add("command", JsonValue::string(std::string(command))));
+}
+
+std::string makeRequest(std::string_view key, std::string_view id, const JsonValue& command) {
     std::string text(key);
     text.append("\n").append(id).append("\n");
-    return text + JsonValue::object().add("command", JsonValue::string(std::string(command))).dump(0);
+    return text + command.dump(0);
 }
 
 std::string toText(const std::string& id, const CommandResult& result) {
     JsonValue json = JsonValue::object();
     json.add("id", JsonValue::string(id)).add("applied", JsonValue::boolean(result.applied));
+    if (!result.code.empty()) json.add("code", JsonValue::string(result.code));
     if (!result.reason.empty()) json.add("reason", JsonValue::string(safeReason(result.reason)));
+    if (result.saved) json.add("saved", JsonValue::boolean(*result.saved));
+    if (!result.saveProblem.empty()) json.add("saveProblem", JsonValue::string(safeReason(result.saveProblem)));
+    if (!result.added.empty()) {
+        JsonValue added = JsonValue::array();
+        for (const auto& stream : result.added) {
+            added.push(JsonValue::object()
+                           .add("streamID", JsonValue::string(stream.id.toString()))
+                           .add("sessionName", JsonValue::string(safeName(stream.name)))
+                           .add("connectionAddress", JsonValue::string(stream.group))
+                           .add("port", JsonValue::number(int{stream.port}))
+                           .add("deviceChannelStart", JsonValue::number(int{stream.firstDeviceChannel}))
+                           .add("numChannels", JsonValue::number(int{stream.channels})));
+        }
+        json.add("added", std::move(added));
+    }
     if (result.streams) {
         const auto count = [](size_t value) { return JsonValue::number(static_cast<uint64_t>(value)); };
         json.add("streams", JsonValue::object()

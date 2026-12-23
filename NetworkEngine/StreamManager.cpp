@@ -338,28 +338,25 @@ StreamID StreamManager::addReceiveStream(const SDPSession& announced, std::optio
 
 bool StreamManager::removeStream(const StreamID& id) {
     StreamsEditLock lock(*this);
+    if (!eraseStream(id)) return false;
+    channels_.reserveKeptChannels(keptEntries_);
+    autoSaveIfEnabled();
+    return true;
+}
 
-    auto it = streams_.find(id);
-    if (it == streams_.end()) {
-        // A saved stream that isn't running: remove it from the file
-        const auto kept = std::find_if(keptEntries_.begin(), keptEntries_.end(),
-                                       [&](const KeptStream& kept) { return savedStreamID(kept.entry) == id; });
-        if (id.isNull() || kept == keptEntries_.end()) {
-            return false;
-        }
-        channels_.releaseKeptChannels(*kept);
-        keptEntries_.erase(kept);
-        channels_.reserveKeptChannels(keptEntries_);
-        autoSaveIfEnabled();
+bool StreamManager::eraseStream(const StreamID& id) {
+    // NOTE: Caller must hold streamsMutex_ lock, and reserve the kept entries' channels afterwards
+    const auto it = streams_.find(id);
+    if (it != streams_.end()) {
+        stopAndErase(it);
         return true;
     }
-
-    stopAndErase(it);
-    channels_.reserveKeptChannels(keptEntries_);
-
-    // Auto-save configuration
-    autoSaveIfEnabled();
-
+    // A saved stream that isn't running: remove it from the file
+    const auto kept = std::find_if(keptEntries_.begin(), keptEntries_.end(),
+                                   [&](const KeptStream& entry) { return savedStreamID(entry.entry) == id; });
+    if (id.isNull() || kept == keptEntries_.end()) return false;
+    channels_.releaseKeptChannels(*kept);
+    keptEntries_.erase(kept);
     return true;
 }
 

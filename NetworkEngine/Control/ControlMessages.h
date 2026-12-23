@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -40,7 +41,8 @@ inline constexpr int kProtocolMajor = 1;
 /// 1 added ReceiveCounters::smallestMarginMs. 2 added "aesd" and, in "aess",
 /// PtpStatus::networkInterface and domainWithClock, StreamStatus's
 /// networkInterface, runningForMs and nextTryInMs, and
-/// ReceiveCounters::wrongFormat.
+/// ReceiveCounters::wrongFormat, the commands "add" and "remove", and
+/// DriverStatus::outputLatencySamples.
 inline constexpr int kProtocolMinor = 2;
 
 /// The AES67 device's custom Core Audio properties that hold the messages, each a CFString.
@@ -171,6 +173,10 @@ struct DriverStatus {
     uint64_t madeAtMs{0};  ///< when it was made, in ms since 1970
     ClockStatus clock;
     std::optional<PtpStatus> ptp;  ///< none while PTP is off
+    /// What the device tells apps about its output, from the longest packets it
+    /// sends. The driver raises it for a new send stream with longer ones, and
+    /// the device's sound can then stop for a moment.
+    std::optional<uint32_t> outputLatencySamples;
     std::vector<StreamStatus> streams;
 };
 
@@ -216,5 +222,10 @@ std::string toText(const StreamDescriptions& descriptions);
 
 /// `text` as a message may hold it, cut to kMaxReasonBytes.
 std::string safeReason(const std::string& text);
+/// The same for a name, cut to kMaxTextBytes.
+std::string safeName(const std::string& text);
+
+/// Whether all of `text` is valid UTF-8.
+bool isUtf8(std::string_view text);
 
 } // namespace AES67::Control

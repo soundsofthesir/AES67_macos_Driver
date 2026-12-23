@@ -57,9 +57,10 @@ public:
     struct Commands {
         std::string key;                 ///< that requests must have, and none runs without one
         std::vector<std::string> names;  ///< for "aesi"
-        /// Runs a request, given its JSON, on the control thread with no lock
-        /// held. It may take long and wait for locks, as Sources may.
-        std::function<CommandResult(const std::string& json)> run;
+        /// Runs a request, given its JSON and the revision of the list as it is
+        /// now, on the control thread with no lock held. It may take long and
+        /// wait for locks, as Sources may.
+        std::function<CommandResult(const std::string& json, uint64_t revision)> run;
         std::function<void()> resultsChanged;  ///< from the control thread and from request()
     };
 
@@ -203,7 +204,14 @@ private:
     void runRequests() {
         while (const auto request = requests_.next()) {
             CommandResult result = CommandResult::refused("The driver failed, and may have done only a part of this");
-            runGuarded("Control channel request", [&] { result = commands_.run(request->json); });
+            // The list may have changed since the last text, and the request goes by its revision
+            if (refresh(true)) {
+                runGuarded("Control channel request", [&] { result = commands_.run(request->json, revision_); });
+            } else {
+                runGuarded("Control channel request", [&] {
+                    result = CommandResult::refused("The driver can't read its streams now. Try again");
+                });
+            }
             // First the texts, so that who sees the result finds its changes in them
             if (!refresh(true)) listMayHaveChanged();
             runGuarded("Control channel request", [&] { requests_.finish(request->id, result); });

@@ -1,0 +1,14 @@
+{
+"command": "add",
+"revision": 7,
+"direction": "send",
+"networkInterface": "en0",
+"deviceChannelStart": 8,
+"sessionName": "Mac to desk",
+"numChannels": 12,
+"connectionAddress": "239.69.20.1",
+"port": 5004,
+"ptime": 0.125,
+"sampleRate": 48000,
+"ttl": 32
+}

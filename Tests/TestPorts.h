@@ -150,6 +150,7 @@ struct PortRow {
     int stride;
     int limit;
 };
+inline constexpr PortRow kChangesRtpRow{"TestChanges RTP", 13000, 13299, kRtpLaneStride, 14000};
 inline constexpr PortRow kReloadRtpRow{"TestReload RTP", 14000, 14299, kRtpLaneStride, 15000};
 inline constexpr PortRow kIntegrationAudioPathRtpRow{"TestIntegrationAudioPath RTP", 15000, 15299, kRtpLaneStride, 16000};
 inline constexpr PortRow kLoadTestRtpRow{"LoadTest RTP", 16000, 16299, kRtpLaneStride, 17000};
@@ -165,7 +166,7 @@ inline constexpr PortRow kPtpRow{"PTP", 31319, 31348, kPtpLaneStride, kLaneLockP
 inline constexpr PortRow kPortRows[] = {kIntegrationAudioPathRtpRow, kLoadTestRtpRow,     kSapRow,
                                         kClockRecoveryRtpRow,        kHalExceptionsRtpRow, kTxMediaClockRtpRow,
                                         kCriticalPathRtpRow,         kPtpRow,             kStreamRecoveryRtpRow,
-                                        kControlChannelRtpRow,       kReloadRtpRow};
+                                        kControlChannelRtpRow,       kReloadRtpRow,        kChangesRtpRow};
 
 /// A lane-0 port from a row, moved to this process's lane. A port outside
 /// the row would land in another row's lanes, so the test stops there.

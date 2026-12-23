@@ -77,29 +77,6 @@ std::optional<uint32_t> hostAddress(const std::string& text) {
     return ntohl(addr.s_addr);
 }
 
-std::string addressText(uint32_t host) {
-    in_addr addr{};
-    addr.s_addr = htonl(host);
-    char text[INET_ADDRSTRLEN] = {};
-    inet_ntop(AF_INET, &addr, text, sizeof(text));
-    return text;
-}
-
-std::string rawGroup(const SavedStreamEntry& entry) {
-    if (entry.config) return entry.config->sdp.connectionAddress;
-    const JsonValue* sdp = entry.raw.find("sdp");
-    const JsonValue* address = sdp ? sdp->find("connectionAddress") : nullptr;
-    const std::string* text = address ? address->asString() : nullptr;
-    return text ? *text : "";
-}
-
-std::optional<uint64_t> rawPort(const SavedStreamEntry& entry) {
-    if (entry.config) return entry.config->sdp.port;
-    const JsonValue* sdp = entry.raw.find("sdp");
-    const JsonValue* port = sdp ? sdp->find("port") : nullptr;
-    return port ? port->asUInt64() : std::nullopt;
-}
-
 const JsonValue* rawSdp(const SavedStreamEntry& entry, std::string_view key) {
     const JsonValue* sdp = entry.raw.find("sdp");
     return sdp ? sdp->find(key) : nullptr;
@@ -175,8 +152,8 @@ std::optional<SplitKey> splitKeyOf(const SavedStreamEntry& entry) {
         if (!last || *last <= *first || *last >= *first + kMaxStreamChannels) return std::nullopt;
     }
     const uint32_t index = (*first - 1) / kMaxStreamChannels;
-    const auto address = hostAddress(rawGroup(entry));
-    const auto port = rawPort(entry);
+    const auto address = hostAddress(groupOf(entry));
+    const auto port = portOf(entry);
     const auto id = rawSessionID(entry);
     if (!address || !port || !id || *id == 0 || (*address & 0xFFu) < index) return std::nullopt;
     const auto firstID = firstPartSessionID(*id, index);
@@ -212,7 +189,7 @@ std::vector<std::optional<size_t>> splitsOf(const std::vector<SavedStreamEntry>&
 /// or send onto
 std::string clashAt(const std::vector<SavedStreamEntry>& entries, const StreamRequest& part) {
     for (const auto& entry : entries) {
-        if (rawGroup(entry) != part.group || rawPort(entry) != std::optional<uint64_t>(part.port)) continue;
+        if (groupOf(entry) != part.group || portOf(entry) != std::optional<uint64_t>(part.port)) continue;
         const std::string where = part.group + ":" + std::to_string(part.port);
         if (!entry.config) return where + " has an entry that can't be read";
         const char* kind = directionOf(entry) == Direction::Send ? "send" : "receive";
@@ -369,6 +346,29 @@ std::optional<std::string> acceptedPtpText(const JsonValue& settings, std::strin
 
 }  // namespace
 
+std::string addressText(uint32_t host) {
+    in_addr addr{};
+    addr.s_addr = htonl(host);
+    char text[INET_ADDRSTRLEN] = {};
+    inet_ntop(AF_INET, &addr, text, sizeof(text));
+    return text;
+}
+
+std::string groupOf(const SavedStreamEntry& entry) {
+    if (entry.config) return entry.config->sdp.connectionAddress;
+    const JsonValue* sdp = entry.raw.find("sdp");
+    const JsonValue* address = sdp ? sdp->find("connectionAddress") : nullptr;
+    const std::string* text = address ? address->asString() : nullptr;
+    return text ? *text : "";
+}
+
+std::optional<uint64_t> portOf(const SavedStreamEntry& entry) {
+    if (entry.config) return entry.config->sdp.port;
+    const JsonValue* sdp = entry.raw.find("sdp");
+    const JsonValue* port = sdp ? sdp->find("port") : nullptr;
+    return port ? port->asUInt64() : std::nullopt;
+}
+
 bool isMulticastIPv4(const std::string& text) {
     in_addr addr{};
     if (inet_pton(AF_INET, text.c_str(), &addr) != 1) return false;
@@ -449,6 +449,11 @@ std::optional<PersistedStreamConfig> buildAnnouncedReceive(const SDPSession& ann
         fail(error, "its address " + forLog(announced.connectionAddress, 64) + " is not IPv4 multicast");
         return std::nullopt;
     }
+    return buildReceive(announced, networkInterface, firstDeviceChannel, error);
+}
+
+std::optional<PersistedStreamConfig> buildReceive(const SDPSession& announced, const std::string& networkInterface,
+                                                  uint16_t firstDeviceChannel, std::string* error) {
     if (networkInterface.empty()) {
         fail(error, "an interface is required");
         return std::nullopt;
@@ -666,7 +671,7 @@ std::vector<SavedStreamEntry> removeStreams(const std::vector<SavedStreamEntry>&
     const auto splits = splitsOf(existing);
     std::vector<bool> drop(existing.size(), false);
     for (size_t i = 0; i < existing.size(); ++i) {
-        if (rawGroup(existing[i]) != group) continue;
+        if (groupOf(existing[i]) != group) continue;
         drop[i] = true;
         if (!splits[i]) continue;
         for (size_t j = 0; j < existing.size(); ++j) {

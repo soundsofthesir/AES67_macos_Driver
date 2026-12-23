@@ -189,11 +189,11 @@ LiveAnswer cannotUse(const std::string& why) { return {std::nullopt, why + kUses
 
 }  // namespace
 
-bool hasReload(const JsonValue& info) {
+bool hasCommand(const JsonValue& info, const std::string& name) {
     const JsonValue* const commands = info.find("commands");
     if (!commands || !commands->asArray()) return false;
-    return std::any_of(commands->asArray()->begin(), commands->asArray()->end(), [](const JsonValue& command) {
-        return command.asString() && *command.asString() == Control::kReloadCommand;
+    return std::any_of(commands->asArray()->begin(), commands->asArray()->end(), [&name](const JsonValue& command) {
+        return command.asString() && *command.asString() == name;
     });
 }
 
@@ -226,7 +226,7 @@ LiveAnswer readLiveStatus(const LiveSources& sources) {
         if (listText.state != State::Read) return cannotUse(noAnswer);
         auto list = parseList(listText.text);
         if (!list) return cannotUse(damaged);
-        const bool canReload = hasReload(*JsonValue::parse(info.text));
+        const bool canReload = hasCommand(*JsonValue::parse(info.text), Control::kReloadCommand);
         return {LiveStatus{std::move(*status), std::move(*list), canReload}, ""};
     }
     return cannotUse("its status is old, and it makes no new one");

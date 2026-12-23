@@ -198,7 +198,7 @@ RequestAnswer writeRequest(const std::string& request) {
     return status == kAudioDevicePermissionsError ? RequestAnswer::WrongKey : RequestAnswer::Failed;
 }
 
-/// The driver's key file, which only root can read. Never through a link.
+/// The driver's key file, which administrators and root can read. Never through a link.
 std::optional<std::string> readKeyFile(std::string* problem) {
     std::string text;
     const int error = readFileUpTo(Control::keyDirectory() + "/" + Control::kKeyFileName, Control::kKeyCharacters, text,
@@ -249,8 +249,7 @@ LiveAnswer liveStatus() {
     return readLiveStatus(sources);
 }
 
-ReloadAnswer reloadDriver() {
-    if (!usingSystemPaths()) return {ReloadAnswer::State::Unavailable, "the driver doesn't use these files", {}};
+static ReloadSources driverSources() {
     ReloadSources sources;
     sources.read = readMessageInTime;
     sources.readKey = readKeyFile;
@@ -259,7 +258,21 @@ ReloadAnswer reloadDriver() {
     };
     sources.newID = [] { return StreamID::generate().toString(); };
     sources.sleep = [](std::chrono::milliseconds time) { std::this_thread::sleep_for(time); };
-    return reloadStreams(sources);
+    return sources;
+}
+
+ReloadAnswer reloadDriver() {
+    if (!usingSystemPaths()) return {ReloadAnswer::State::Unavailable, "the driver doesn't use these files", {}};
+    return reloadStreams(driverSources());
+}
+
+std::optional<uint64_t> driverListRevision() {
+    if (!usingSystemPaths() || hangs) return std::nullopt;
+    return listRevision(driverSources());
+}
+
+ReloadAnswer changeDriver(const DriverCommand& command) {
+    return askDriver(driverSources(), command.name, command.request);
 }
 
 std::optional<OutputLatency> outputLatency() {
