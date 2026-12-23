@@ -65,6 +65,15 @@
 "%1$@ kHz, this Mac runs at %2$@ kHz" = "%1$@ kHz, this Mac runs at %2$@ kHz";
 "Not enough free inputs" = "Not enough free inputs";
 
+// OldStreams.swift
+"Not a multicast address" = "Not a multicast address";
+"Not enough free outputs" = "Not enough free outputs";
+
+// SendChoices.swift
+"Sound stops for a moment." = "Sound stops for a moment.";
+"The Mac's speakers go quiet." = "The Mac's speakers go quiet.";
+"%1$@ used by %2$@" = "%1$@ used by %2$@";
+
 // Stats.swift
 "%1$@ (+%2$@)" = "%1$@ (+%2$@)";
 "Mbit/s" = "Mbit/s";
@@ -89,6 +98,9 @@
 "Errors" = "Errors";
 "Faults" = "Faults";
 "Since" = "Since";
+
+// StreamChanges.swift
+"The Mac's sound output didn't change" = "The Mac's sound output didn't change";
 
 // StreamText.swift
 "No packets for %@" = "No packets for %@";
@@ -164,6 +176,16 @@
 "Recording" = "Recording";
 "Playing" = "Playing";
 
+// MovePart.swift
+"Change input" = "Change input";
+"Change inputs" = "Change inputs";
+"Change output" = "Change output";
+"Change outputs" = "Change outputs";
+"First input" = "First input";
+"First output" = "First output";
+"Move" = "Move";
+"Cancel" = "Cancel";
+
 // NetworkPane.swift
 "On the network" = "On the network";
 "Searching, up to 40 s" = "Searching, up to 40 s";
@@ -173,6 +195,24 @@
 "The search failed" = "The search failed";
 "Add" = "Add";
 "Add %@" = "Add %@";
+
+// NewStreamPane.swift
+"New stream" = "New stream";
+"Name" = "Name";
+"Sent as %lld streams" = "Sent as %lld streams";
+"Sound" = "Sound";
+"All Mac sound" = "All Mac sound";
+"Only apps that use AES67 Device" = "Only apps that use AES67 Device";
+"No free address" = "No free address";
+"Change" = "Change";
+"Change address" = "Change address";
+"Start sending" = "Start sending";
+
+// OldStreamsPane.swift
+"From an earlier version" = "From an earlier version";
+"Receive %@" = "Receive %@";
+"Send %@" = "Send %@";
+"Done" = "Done";
 
 // OtherStreamPane.swift
 "Add by" = "Add by";
@@ -192,6 +232,7 @@
 "Recording: %@" = "Recording: %@";
 "Playing: %@" = "Playing: %@";
 "Add a receive stream" = "Add a receive stream";
+"Add a send stream" = "Add a send stream";
 
 // StatsTables.swift
 "How long before its playout time the latest packet of the last second arrived" = "How long before its playout time the latest packet of the last second arrived";

@@ -3,13 +3,14 @@ import Foundation
 
 /// A place in the window that gets the keyboard and VoiceOver after a step
 enum FocusPlace: Hashable {
-    case heading, otherStream, remove, keep
+    case heading, otherStream, remove, keep, address, change, firstChannel, done
     case add(String)
+    case old(Int, StreamDirection)
 }
 
 /// Where a refusal is shown
 enum ChangePlace: Equatable {
-    case found(String), other, stream(String)
+    case found(String), other, stream(String), newStream, old(Int)
 }
 
 struct Refusal: Equatable {
@@ -27,6 +28,14 @@ final class StreamChanges: ObservableObject {
     @Published private(set) var saveProblem: String?
     /// The stream that Remove asks about
     @Published private(set) var askedStream: String?
+    /// The stream that gets other channels
+    @Published private(set) var movedStream: String?
+    /// The form for a new send stream
+    @Published var form = NewStreamForm(name: "")
+    /// Whether AES67 Device is the Mac's sound output, when the form opened
+    @Published private(set) var isMacSoundHere = false
+    /// The streams of an earlier version, once the window offers them
+    @Published private(set) var oldStreams: [OldStream] = []
     /// The stream that `use` replaces. The window shows it until the new one is there.
     @Published private(set) var replacedStream: StreamReading?
     @Published private(set) var hasNoNetwork = false
@@ -34,31 +43,50 @@ final class StreamChanges: ObservableObject {
     @Published var focus: FocusPlace?
 
     let search: NetworkSearch
-    private let model: ManagerModel
+    let model: ManagerModel
     private let changer: DriverChanger
+    private let settings: AppSettings
+    private let macSound: MacSound?
+    private static let soundQueueName = "com.aes67.manager.sound"
+    // Core Audio can take a while: only on this queue
+    private let soundQueue = DispatchQueue(label: StreamChanges.soundQueueName, qos: .userInitiated)
+    private let macName: () -> String
+    private let localAddresses: () -> [LocalAddress]
+    private let readOld: () -> [OldStream]
+    private var hasReadOld = false
+    /// This Mac's address on the network of a new send stream
+    private var ownAddress: String?
     private var subscriptions: Set<AnyCancellable> = []
 
     init(model: ManagerModel, changer: DriverChanger = DriverChanger(), search: NetworkSearch = NetworkSearch(),
-         localInterfaces: @escaping () -> [String] = { localNetworkInterfaces() }) {
+         settings: AppSettings = AppSettings(defaults: nil), macSound: MacSound? = nil,
+         macName: @escaping () -> String = { "" }, oldStreams: @escaping () -> [OldStream] = { [] },
+         localAddresses: @escaping () -> [LocalAddress] = { localNetworkAddresses() }) {
         self.model = model
         self.changer = changer
         self.search = search
+        self.settings = settings
+        self.macSound = macSound
+        self.macName = macName
+        readOld = oldStreams
+        self.localAddresses = localAddresses
         // objectWillChange comes before the change
         model.objectWillChange.receive(on: DispatchQueue.main)
-            .sink { [weak self] in self?.updateSearch(localInterfaces) }.store(in: &subscriptions)
+            .sink { [weak self] in self?.update() }.store(in: &subscriptions)
     }
 
     // MARK: - Steps
 
     func show(_ pane: StreamsPane) {
         forgetQuestions()
+        if pane == .newStream { openForm() }
         model.tab = .streams
         model.pane = pane
         focus = .heading
     }
 
     func ask(aboutRemoving stream: StreamReading) {
-        refusal = nil
+        forgetQuestions()
         askedStream = stream.id
         focus = .keep
     }
@@ -71,7 +99,56 @@ final class StreamChanges: ObservableObject {
     /// Of a stream that the user leaves
     func forgetQuestions() {
         if askedStream != nil { askedStream = nil }
+        if movedStream != nil { movedStream = nil }
         if refusal != nil { refusal = nil }
+        if model.pane == .oldStreams { settings.hasOfferedOldStreams = true }
+    }
+
+    private func openForm() {
+        form = NewStreamForm(name: usableStreamName(macName()))
+        let local = localAddresses()
+        let interface = chosenInterface(model.data, local: local.map(\.interface))
+        ownAddress = local.first { $0.interface == interface }?.address
+        guard let macSound else { return }
+        soundQueue.async { [weak self] in
+            let isHere = macSound.isSent
+            DispatchQueue.main.async { self?.isMacSoundHere = isHere }
+        }
+    }
+
+    /// Shows the address as a field, with the one that the app chose
+    func typeAddress() {
+        form.typedAddress = newStreamPlan.address?.address ?? ""
+        focus = .address
+    }
+
+    func askWhere(toMove stream: StreamReading) {
+        forgetQuestions()
+        movedStream = stream.id
+        focus = .firstChannel
+    }
+
+    func cancelMove() {
+        movedStream = nil
+        refusal = nil
+        focus = .change
+    }
+
+    /// The user has seen them all
+    func closeOldStreams() { show(.stream) }
+
+    /// Once, if the driver doesn't have them all. They stay in their file.
+    private func offerOldStreams() {
+        guard !hasReadOld, !settings.hasOfferedOldStreams, let streams = model.data?.streams else { return }
+        hasReadOld = true
+        let old = readOld()
+        guard old.contains(where: { $0.current(among: streams) == nil }) else {
+            // Not later either, when the user has removed one of them
+            if !old.isEmpty { settings.hasOfferedOldStreams = true }
+            return
+        }
+        oldStreams = old
+        show(.oldStreams)
     }
 
     // MARK: - Changes
@@ -104,6 +181,7 @@ final class StreamChanges: ObservableObject {
             askedStream = nil
             if model.selectedStream == nil { model.pane = .network }
             focus = .heading
+            takeSoundBack()
         })
     }
 
@@ -113,7 +191,7 @@ final class StreamChanges: ObservableObject {
     func use(_ found: FoundStream, for stream: StreamReading) {
         guard let id = stream.driverID, let sdp = found.sdp, let channels = found.channels else { return }
         let first = stream.channels.flatMap { DeviceChannels(first: $0.first, count: channels) }
-            .flatMap { areFree($0, among: model.data?.streams ?? [], except: stream.id) ? $0.first : nil }
+            .flatMap { areFree($0, .receive, among: model.data?.streams ?? [], except: stream.id) ? $0.first : nil }
         let place = ChangePlace.stream(stream.id)
         change(at: place, { _ in .remove([id]) }, done: { [self] _ in
             replacedStream = stream
@@ -135,6 +213,76 @@ final class StreamChanges: ObservableObject {
             // It has another ID now
             if let id = added.first { refusal = Refusal(place: .stream(id.uuidString), reason: reason) }
         })
+    }
+
+    func startSending() {
+        let plan = newStreamPlan
+        guard let outputs = plan.outputs, let address = plan.address else { return }
+        let name = usableStreamName(form.name)
+        let stream = NewSendStream(name: name.isEmpty ? address.address : name, channels: outputs.count,
+                                   address: address, firstOutput: outputs.first)
+        change(at: .newStream, send(stream), done: { [self] added in
+            showAdded(added)
+            if plan.usesMacSound { sendMacSound(shownAt: added.first) }
+        })
+    }
+
+    /// `first` counts from 1
+    func move(_ stream: StreamReading, to first: Int) {
+        guard let id = stream.driverID else { return }
+        change(at: .stream(stream.id), { _ in .move(id, first: first) }, done: { [self] _ in
+            movedStream = nil
+            focus = .change
+            takeSoundBack()
+        })
+    }
+
+    func add(_ stream: OldStream, _ direction: StreamDirection) {
+        guard let request = request(for: stream, direction) else { return }
+        change(at: .old(stream.id), request, done: { [self] _ in
+            let next = oldStreams.drop { $0.id != stream.id }.first { directions(toAdd: $0) != [] }
+                ?? oldStreams.first { directions(toAdd: $0) != [] }
+            focus = next.flatMap { old in directions(toAdd: old).first.map { .old(old.id, $0) } } ?? .done
+        })
+    }
+
+    private func request(for stream: OldStream, _ direction: StreamDirection) -> (([String]) -> StreamChange?)? {
+        let entry = stream.entry
+        switch direction {
+        case .receive: return sdpText(for: entry).map { receive($0) }
+        case .send:
+            guard let address = entry.address, let port = entry.port, let channels = entry.channels else { return nil }
+            return send(NewSendStream(name: stream.name, channels: channels,
+                                      address: StreamAddress(address: address, port: port),
+                                      packetTimeMs: entry.packetTimeMs))
+        }
+    }
+
+    private func send(_ stream: NewSendStream) -> ([String]) -> StreamChange? {
+        let data = model.data
+        return { local in chosenInterface(data, local: local).map { .send(stream, interface: $0) } }
+    }
+
+    /// Makes AES67 Device the Mac's sound output
+    private func sendMacSound(shownAt stream: UUID?) {
+        guard let macSound else { return }
+        soundQueue.async { [weak self] in
+            guard !macSound.send() else { return }
+            DispatchQueue.main.async {
+                guard let self, let stream else { return }
+                self.refusal = Refusal(place: .stream(stream.uuidString),
+                                       reason: localized("The Mac's sound output didn't change"))
+            }
+        }
+    }
+
+    /// The Mac's sound plays on outputs 1 and 2. Once no stream has those, the
+    /// Mac would be silent, so it gets its earlier output again.
+    private func takeSoundBack() {
+        guard let macSound, let streams = model.data?.streams else { return }
+        let isSent = streams.contains { $0.entry.direction == .send && ($0.channels?.first ?? 3) <= 2 }
+        guard !isSent else { return }
+        soundQueue.async { macSound.takeBack() }
     }
 
     private func showAdded(_ added: [UUID]) {
@@ -170,9 +318,11 @@ final class StreamChanges: ObservableObject {
             }
         }
     }
+}
 
-    // MARK: - What the views show
+// MARK: - What the views show
 
+extension StreamChanges {
     /// The stream in the main part of the window
     var shownStream: StreamReading? { replacedStream ?? model.selectedStream }
 
@@ -214,10 +364,21 @@ final class StreamChanges: ObservableObject {
         return found
     }
 
-    /// Searches only while the window shows something of it
-    private func updateSearch(_ localInterfaces: @escaping () -> [String]) {
+    var newStreamPlan: NewStreamPlan {
+        NewStreamPlan(form, data: model.data, found: search.streams, ownAddress: ownAddress,
+                      isMacSoundHere: isMacSoundHere)
+    }
+
+    private func update() {
         if model.tab != .streams { forgetQuestions() }
-        let isShown = model.shownPane == .network
+        if model.canChange && model.isWindowVisible && model.tab == .streams { offerOldStreams() }
+        updateSearch()
+    }
+
+    /// Searches only while the window shows something of it. A new send stream
+    /// must not get the address of another device's.
+    private func updateSearch() {
+        let isShown = model.shownPane == .network || model.shownPane == .newStream
             || model.shownPane == .stream && model.selectedStream?.needsSearch == true
         guard model.canChange, model.isWindowVisible, model.tab == .streams, isShown else {
             search.search(on: nil)
@@ -225,15 +386,11 @@ final class StreamChanges: ObservableObject {
         }
         // Without a status the interfaces in use aren't known, only for a moment
         guard let data = model.data, data.status != nil else { return }
-        let interface = chosenInterface(data, local: []) ?? chosenInterface(data, local: localInterfaces())
+        let interface = chosenInterface(data, local: [])
+            ?? chosenInterface(data, local: localAddresses().map(\.interface))
         if hasNoNetwork != (interface == nil) { hasNoNetwork = interface == nil }
         search.search(on: interface)
     }
-}
-
-extension StreamReading {
-    /// The ID that a request can name. Nil for an entry without one of its own.
-    var driverID: UUID? { UUID(uuidString: id) }
 }
 
 private extension StreamReading {

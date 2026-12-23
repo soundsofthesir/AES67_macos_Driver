@@ -1,14 +1,16 @@
 import Foundation
 
-/// The first of `count` free inputs in a row, counted from 1. The inputs of
+/// The first of `count` free channels in a row, counted from 1. Those of
 /// `except` count as free.
-func firstFreeInput(_ count: Int, among streams: [StreamReading], except: String? = nil) -> Int? {
-    channelBlocks(streams.filter { $0.id != except }, direction: .receive)
+func firstFreeChannel(_ count: Int, _ direction: StreamDirection, among streams: [StreamReading],
+                      except: String? = nil) -> Int? {
+    channelBlocks(streams.filter { $0.id != except }, direction: direction)
         .first { $0.streamID == nil && $0.channels.count >= count }?.channels.first
 }
 
-func areFree(_ channels: DeviceChannels, among streams: [StreamReading], except: String?) -> Bool {
-    channelBlocks(streams.filter { $0.id != except }, direction: .receive).contains {
+func areFree(_ channels: DeviceChannels, _ direction: StreamDirection, among streams: [StreamReading],
+             except: String?) -> Bool {
+    channelBlocks(streams.filter { $0.id != except }, direction: direction).contains {
         $0.streamID == nil && $0.channels.first <= channels.first && $0.channels.last >= channels.last
     }
 }
@@ -93,6 +95,10 @@ struct StreamAddress: Equatable {
               (1...65535).contains(port) else { return nil }
         self.init(address: String(first), port: port)
     }
+}
+
+extension StreamAddress {
+    var isMulticast: Bool { DriverMessage.Entry(address: address).isMulticast }
 }
 
 /// An SDP for a stream without one. `entry` has at least an address and channels.

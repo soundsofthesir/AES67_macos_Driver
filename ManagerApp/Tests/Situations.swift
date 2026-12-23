@@ -64,10 +64,13 @@ let noNetwork = ptp(.acquiring, isReceiving: false, grandmaster: nil, offset: ni
 func driverData(_ streams: [StreamReading], ptp: DriverMessage.Ptp? = ptp(), at time: Date = situationTime,
                 source: DriverMessage.Clock.Source = .ptp, isStable: Bool = true,
                 loadSeenAt: Date? = nil, protocolMinor: Int = 1, users: [DeviceUser]? = nil,
-                ptpInterface: String? = nil, commands: [String] = []) -> DriverData {
+                ptpInterface: String? = nil, commands: [String] = [],
+                outputLatencySamples: Int = 48) -> DriverData {
     let clock = DriverMessage.Clock(source: source, sampleRate: 48000, stable: isStable, domain: 0)
-    let status = DriverMessage.Status(madeAtMs: madeAt(time), clock: clock, ptp: ptp,
+    var status = DriverMessage.Status(madeAtMs: madeAt(time), clock: clock, ptp: ptp,
                                       streams: streams.compactMap(\.status))
+    // Since the driver takes changes
+    if !commands.isEmpty { status.outputLatencySamples = outputLatencySamples }
     let info = DriverMessage.Info(protocolMajor: 1, protocolMinor: protocolMinor, commands: commands, loadID: "1")
     var data = DriverData(version: "0.1.0 build 25 (abc1234)", info: info, status: status, streams: streams,
                           loadSeenAt: loadSeenAt, ptpInterface: ptpInterface)

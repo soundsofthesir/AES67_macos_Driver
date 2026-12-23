@@ -53,6 +53,9 @@ SOURCES=(
   Models/StreamChanges.swift
   Models/DeviceControl.swift
   Models/LaunchAtLogin.swift
+  Models/MacSound.swift
+  Models/OldStreams.swift
+  Models/SendChoices.swift
   Views/Parts.swift
   Views/Sidebar.swift
   Views/StreamPane.swift
@@ -67,6 +70,9 @@ SOURCES=(
   Views/SettingsView.swift
   Views/SystemChecksView.swift
   Views/ManagerCommands.swift
+  Views/MovePart.swift
+  Views/NewStreamPane.swift
+  Views/OldStreamsPane.swift
   AES67ManagerApp.swift
 )
 

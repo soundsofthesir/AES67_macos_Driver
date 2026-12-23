@@ -8,6 +8,7 @@ struct StreamPane: View {
     /// To copy. Nil without one.
     let sdp: String?
     let canChange: Bool
+    let canMove: Bool
     @ObservedObject var changes: StreamChanges
     @ObservedObject var search: NetworkSearch
 
@@ -23,7 +24,12 @@ struct StreamPane: View {
                 }
                 if let fault = stream.fault { faultPart(fault) }
                 if let channels = stream.channels, let direction = stream.entry.direction {
-                    ChannelTable(channels: channels, direction: direction)
+                    VStack(alignment: .leading, spacing: 12) {
+                        ChannelTable(channels: channels, direction: direction)
+                        if canMove && stream.driverID != nil {
+                            MovePart(stream: stream, direction: direction, changes: changes)
+                        }
+                    }
                 }
                 if !facts.isEmpty { FactList(facts: facts) }
                 if let reason = changes.reason(at: .stream(stream.id)) ?? changes.reasonOfGoneStream {

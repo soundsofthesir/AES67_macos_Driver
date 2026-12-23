@@ -3,12 +3,6 @@
 
 import Foundation
 
-private func waitUntil(_ name: String, _ condition: () -> Bool) {
-    let deadline = Date().addingTimeInterval(10)
-    while !condition() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.002)) }
-    expectTrue(condition(), name)
-}
-
 func testSearch(messagesFolder: String) {
     do {
         try testSearchLines(messagesFolder)

@@ -1371,7 +1371,10 @@ if(APPLE)
         ${MANAGER_APP_DIR}/Models/DriverChanger.swift
         ${MANAGER_APP_DIR}/Models/ReceiveChoices.swift
         ${MANAGER_APP_DIR}/Models/FoundStream.swift
+        ${MANAGER_APP_DIR}/Models/MacSound.swift
         ${MANAGER_APP_DIR}/Models/NetworkSearch.swift
+        ${MANAGER_APP_DIR}/Models/OldStreams.swift
+        ${MANAGER_APP_DIR}/Models/SendChoices.swift
         ${MANAGER_APP_DIR}/Models/StreamChanges.swift
         ${MANAGER_APP_DIR}/Tests/Situations.swift
         ${MANAGER_APP_DIR}/Tests/WindowTests.swift
@@ -1379,6 +1382,7 @@ if(APPLE)
         ${MANAGER_APP_DIR}/Tests/ModelTests.swift
         ${MANAGER_APP_DIR}/Tests/DriverTests.swift
         ${MANAGER_APP_DIR}/Tests/ChangeTests.swift
+        ${MANAGER_APP_DIR}/Tests/SendTests.swift
         ${MANAGER_APP_DIR}/Tests/SearchTests.swift
         ${MANAGER_APP_DIR}/Tests/main.swift)
     add_custom_command(

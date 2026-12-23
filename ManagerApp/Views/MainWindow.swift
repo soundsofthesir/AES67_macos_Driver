@@ -61,7 +61,7 @@ private struct StreamsView: View {
         // tab. A NavigationSplitView moves it to the right of the sidebar.
         HSplitView {
             Sidebar(groups: model.groups, apps: model.apps, selection: selection,
-                    add: model.canChange ? { changes.show(.network) } : nil,
+                    add: model.canChange ? { changes.show($0 == .receive ? .network : .newStream) } : nil,
                     needsAdministrator: model.needsAdministrator)
                 .frame(minWidth: 216, maxWidth: 360, maxHeight: .infinity)
             pane
@@ -82,11 +82,13 @@ private struct StreamsView: View {
         switch changes.replacedStream == nil ? model.shownPane : .stream {
         case .network: NetworkPane(changes: changes, search: changes.search, isAdvanced: model.isAdvanced)
         case .other: OtherStreamPane(changes: changes)
+        case .newStream: NewStreamPane(changes: changes, search: changes.search)
+        case .oldStreams: OldStreamsPane(changes: changes, isAdvanced: model.isAdvanced)
         case .stream:
             if let stream = changes.shownStream {
                 StreamPane(stream: stream, streams: model.data?.streams ?? [],
                            lastFault: model.faults.last(of: stream.id), isAdvanced: model.isAdvanced,
-                           sdp: model.selectedSDP, canChange: model.canChange, changes: changes,
+                           sdp: model.selectedSDP, canChange: model.canChange, canMove: model.canMove, changes: changes,
                            search: changes.search)
                     .id(stream.id)  // another stream starts at the top
             }

@@ -38,6 +38,9 @@ enum DriverMessage {
         let ptp: Ptp?
         /// The streams the driver has loaded. The others are only in the list.
         let streams: [StreamStatus]
+        /// The latency that the device reports for its outputs, in samples. Nil
+        /// from a driver before `add`.
+        var outputLatencySamples: Int?
     }
 
     struct Clock: Decodable, Equatable {

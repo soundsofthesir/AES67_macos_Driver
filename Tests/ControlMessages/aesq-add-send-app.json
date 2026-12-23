@@ -1,0 +1,12 @@
+{
+"command": "add",
+"revision": 7,
+"direction": "send",
+"networkInterface": "en0",
+"deviceChannelStart": 8,
+"sessionName": "Studio Mac",
+"numChannels": 16,
+"connectionAddress": "239.69.20.1",
+"port": 5004,
+"ttl": 32
+}

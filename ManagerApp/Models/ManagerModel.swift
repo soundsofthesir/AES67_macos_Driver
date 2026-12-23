@@ -12,6 +12,10 @@ enum StreamsPane {
     case network
     /// An SDP or an address, to add a stream that isn't announced
     case other
+    /// The form for a new send stream
+    case newStream
+    /// The streams of an earlier version
+    case oldStreams
 }
 
 /// What the window and the menu bar item show. It collects the driver's
@@ -248,6 +252,7 @@ final class ManagerModel: ObservableObject {
     var shownPane: StreamsPane { pane == .stream && selectedStream == nil ? .network : pane }
     /// Whether the window can add and remove streams
     var canChange: Bool { data?.canChange ?? false }
+    var canMove: Bool { data?.canMove ?? false }
     /// Whether another user could
     var needsAdministrator: Bool { data.map { $0.takesChanges && !$0.hasKey } ?? false }
     var isWindowVisible: Bool { !visibleViews.isEmpty }

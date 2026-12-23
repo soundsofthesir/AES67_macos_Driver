@@ -217,13 +217,6 @@ private func testDescriptionReads() {
     expectNoReads("nobody looks")
 }
 
-/// For what comes from another queue, however busy the Mac is
-private func waitUntil(_ name: String, _ condition: () -> Bool) {
-    let deadline = Date().addingTimeInterval(10)
-    while !condition() && Date() < deadline { run(0.005) }
-    expectTrue(condition(), name)
-}
-
 private func run(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
 /// The last view closes: the next reading comes only half a minute later

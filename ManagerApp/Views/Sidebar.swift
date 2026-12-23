@@ -4,15 +4,16 @@ struct Sidebar: View {
     let groups: StreamGroups
     let apps: AppsInUse
     @Binding var selection: String?
-    /// To add a receive stream. Nil if this user or the driver can't.
-    let add: (() -> Void)?
+    /// To add a stream. Nil if this user or the driver can't.
+    let add: ((StreamDirection) -> Void)?
     let needsAdministrator: Bool
 
     var body: some View {
         List(selection: $selection) {
-            section(localized("Receive"), groups.receive, note: receiveNote, add: add)
+            section(localized("Receive"), groups.receive, note: receiveNote, direction: .receive)
             section(localized("Send"), groups.send,
-                    note: apps.playing.isEmpty ? nil : localized("Playing: %@", apps.playing.joined(separator: ", ")))
+                    note: apps.playing.isEmpty ? nil : localized("Playing: %@", apps.playing.joined(separator: ", ")),
+                    direction: .send)
             section(localized("Other"), groups.other)
             if needsAdministrator { AdministratorsLine().padding(.top, 12) }
         }
@@ -28,8 +29,8 @@ struct Sidebar: View {
 
     @ViewBuilder
     private func section(_ title: String, _ streams: [StreamReading], note: String? = nil,
-                         add: (() -> Void)? = nil) -> some View {
-        if !streams.isEmpty || add != nil {
+                         direction: StreamDirection? = nil) -> some View {
+        if !streams.isEmpty || add != nil && direction != nil {
             Section {
                 if let note, !streams.isEmpty {
                     Text(note)
@@ -42,11 +43,12 @@ struct Sidebar: View {
             } header: {
                 HStack {
                     Text(title).font(.headline).foregroundColor(.primary)
-                    if let add {
+                    if let add, let direction {
                         Spacer()
-                        Button("Add", action: add)
+                        Button("Add") { add(direction) }
                             .foregroundColor(.primary)
-                            .accessibilityLabel("Add a receive stream")
+                            .accessibilityLabel(direction == .receive ? localized("Add a receive stream")
+                                                    : localized("Add a send stream"))
                             .padding(.trailing, 8)
                     }
                 }

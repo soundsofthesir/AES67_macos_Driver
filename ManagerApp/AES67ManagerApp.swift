@@ -14,14 +14,17 @@ struct AES67ManagerApp: App {
     @StateObject private var device = DeviceControl()
 
     init() {
+        let settings = AppSettings(defaults: .standard)
         let model = ManagerModel(
             monitor: DriverMonitor(),
-            settings: AppSettings(defaults: .standard),
+            settings: settings,
             interfaceNames: networkInterfaceNames,
             appNames: namesOfApps,
             appVersion: appVersion)
         _model = StateObject(wrappedValue: model)
-        _changes = StateObject(wrappedValue: StreamChanges(model: model))
+        _changes = StateObject(wrappedValue: StreamChanges(
+            model: model, settings: settings, macSound: MacSound(settings: settings), macName: computerName,
+            oldStreams: { readOldStreams() }))
     }
 
     var body: some Scene {

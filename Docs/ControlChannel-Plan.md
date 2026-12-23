@@ -309,8 +309,12 @@ Where the steps stand on 23 December 2026:
 - **Step 9, first part,** adds receive streams and removes streams in the Manager app. `ManagerApp/Models/StreamChanges.swift` has the steps of the window, `DriverChanger.swift` sends the requests, and `DriverRequests.swift` has their text. It reads the key for each change and never keeps it. A user without access to the key sees the streams and no buttons.
   - **Streams on the network** come from `aes67ctl browse --json`, which the app runs while its window shows the list. So the app has no second set of parsers, the search ends by itself if the app goes, and macOS counts the search as the app's for Local Network privacy. Nobody has tried that privacy question with the installed app yet.
   - **Another number of channels** than a stream is set up for: the app removes the stream and adds it as it is announced now, because `add` replaces nothing. If the driver refuses the new one, the app adds the old one again.
-  - **Still to do:** new send streams, other channels for a stream, and the offer of the streams in `config.json`.
-- **Can start now:** steps 8b and 10. The rest of step 9 comes after step 8b. No step waits for a [decision](#decisions) any more.
+- **Step 9, second part,** adds send streams, gives a stream other channels, and offers the streams that an earlier Manager app kept in `config.json`. `ManagerApp/Models/SendChoices.swift` has the choices, `OldStreams.swift` reads the old file and never writes it, and `MacSound.swift` sets the Mac's sound output.
+  - **The address** is in 239.69.0.0/16, as the driver chooses it. The app also leaves out what the search has found, so the search runs while the form is open. It can't leave out an address before its sender has announced it.
+  - **"All Mac sound"** makes AES67 Device the Mac's sound output once, after the driver has added the stream. The app remembers the earlier output. It sets that one again when no stream has outputs 1 and 2 any more, unless the user has chosen another output since. The choice is there only if the new stream gets output 1.
+  - **"Sound stops for a moment."** shows before a change if a new stream's packets are longer than `outputLatencySamples`.
+  - **The old streams** show once, each with its own button. The first versions didn't save a direction, so those have a button for each.
+- **Can start now:** steps 8b and 10. The app shows "Change inputs" once the driver has step 8b. No step waits for a [decision](#decisions) any more.
 
 macOS 26 was not tested, but the versions before and after it gave the same answers. If reads give old values there (item 8), step 2 changes. If writes fail there (items 1, 2 and 4) or other clients see them (item 9), step 6 changes.
 

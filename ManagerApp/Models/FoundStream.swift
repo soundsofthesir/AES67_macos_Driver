@@ -87,18 +87,21 @@ enum FoundState: Equatable {
     case unusable(String)
 }
 
+func wrongRateText(_ rate: Double, deviceRate: Double) -> String {
+    localized("%1$@ kHz, this Mac runs at %2$@ kHz", kilohertzText(rate), kilohertzText(deviceRate))
+}
+
 extension FoundStream {
     /// `deviceRate` is nil if it isn't known
     func state(among streams: [StreamReading], deviceRate: Double?) -> FoundState {
         if let own = streams.first(where: { isSame(as: $0, .receive) }) { return .received(own.channels) }
         if let sampleRate, let deviceRate, abs(sampleRate - deviceRate) >= 1 {
-            return .unusable(localized("%1$@ kHz, this Mac runs at %2$@ kHz", kilohertzText(sampleRate),
-                                       kilohertzText(deviceRate)))
+            return .unusable(wrongRateText(sampleRate, deviceRate: deviceRate))
         }
         if let problem { return .unusable(problem) }
         guard sdp != nil, let channels else { return .unusable("") }
-        return firstFreeInput(channels, among: streams) == nil ? .unusable(localized("Not enough free inputs"))
-            : .canBeAdded
+        return firstFreeChannel(channels, .receive, among: streams) == nil
+            ? .unusable(localized("Not enough free inputs")) : .canBeAdded
     }
 
     func isSame(as stream: StreamReading, _ direction: StreamDirection) -> Bool {

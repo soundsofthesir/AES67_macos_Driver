@@ -35,7 +35,7 @@ func now(_ streams: [StreamReading], ptp clock: DriverMessage.Ptp? = ptp(), at t
     var clock = clock
     if clock?.receiving == true { clock?.networkInterface = "en0" }
     var data = driverData(streams, ptp: clock, at: time, protocolMinor: 2, users: users, ptpInterface: "en0",
-                          commands: ["add", "remove"])
+                          commands: ["add", "remove", "remap"])
     data.descriptions = Dictionary(uniqueKeysWithValues: streams
         .filter { $0.entry.direction == .send && $0.activity == .playing }
         .compactMap { stream in stream.status.map { ($0.id, "v=0") } })
@@ -177,7 +177,7 @@ final class PictureTarget: ChangeTarget {
 }
 
 /// The window's steps, with a search that has found `lines`
-func changing(_ model: ManagerModel, finds lines: [String] = [], ends: SearchEnd? = nil,
+func changing(_ model: ManagerModel, finds lines: [String] = [], ends: SearchEnd? = nil, old: [OldStream] = [],
               result: String = "\"applied\": false", steps: (StreamChanges) -> Void = { _ in }) -> StreamChanges {
     let search = NetworkSearch(start: { _, line, ended in
         lines.forEach { line(Data($0.utf8)) }
@@ -185,7 +185,8 @@ func changing(_ model: ManagerModel, finds lines: [String] = [], ends: SearchEnd
         return {}
     }, pause: 1000, retryPause: 1000)
     let changes = StreamChanges(model: model, changer: DriverChanger(target: PictureTarget(result: result)),
-                                search: search, localInterfaces: { ["en0"] })
+                                search: search, macName: { "Studio Mac" }, oldStreams: { old },
+                                localAddresses: { [("en0", "10.46.70.1")] })
     model.setVisible(UUID(), true)
     settle()
     steps(changes)
@@ -211,6 +212,53 @@ let onTheNetwork = [
 
 let artistSDP = "v=0\no=- 18446744073709551999 1 IN IP4 10.46.70.60\ns=Artist 1-8\nc=IN IP4 239.69.20.1/32\nt=0 0\n"
     + "m=audio 5004 RTP/AVP 98\na=rtpmap:98 L24/48000/8\na=ptime:1"
+
+/// The panes for new send streams, other channels and an earlier version's streams
+@available(macOS 14, *)
+func drawSending() {
+    let streams = Situation.runningNow.map { listed($0) }
+    for (suffix, isAdvanced, size) in [("", false, CGSize(width: 900, height: 560)),
+                                       ("-advanced", true, CGSize(width: 900, height: 560)),
+                                       ("-smallest", true, MainWindow.smallestSize)] {
+        func window(_ name: String, _ streams: [StreamReading], selected: StreamReading? = nil, latency: Int = 48,
+                    result: String = "\"applied\": false", old: [OldStream] = [], _ steps: (StreamChanges) -> Void) {
+            var data = now(streams)
+            data.status?.outputLatencySamples = latency
+            let shown = model(.connected(data), selected: selected?.id, isAdvanced: isAdvanced)
+            drawWindow(name + suffix, shown, changing(shown, old: old, result: result, steps: steps), size: size)
+        }
+        window("50-new-stream", Array(streams[0...1]), latency: 0) { $0.show(.newStream) }
+        window("51-new-stream-later", streams) {
+            $0.show(.newStream)
+            $0.form.channels = 16
+            $0.typeAddress()
+        }
+        window("52-new-stream-problems", streams + [reading("Wall", .send, first: 11, count: 110)]) {
+            $0.show(.newStream)
+            $0.form.channels = 16
+            $0.form.typedAddress = "10.46.70.1"
+        }
+        window("53-change-inputs", streams, selected: streams[1]) { $0.askWhere(toMove: streams[1]) }
+        let refused = "\"applied\": false, \"reason\": \"Outputs 21 to 28 are in use by \\\"Wall\\\"\""
+        window("54-change-outputs-refused", streams, selected: streams[3], result: refused) {
+            $0.askWhere(toMove: streams[3])
+            $0.move(streams[3], to: 21)
+        }
+        window("55-earlier-version", streams, latency: 0, old: earlierStreams) { _ in }
+    }
+}
+
+/// One that can go either way, one to send, one that the driver has, and one with another rate
+let earlierStreams = [
+    earlier(0, "Monitor desk", nil, "239.69.30.1", 8), earlier(1, "Mac to desk", .send, "239.69.30.2", 2),
+    earlier(2, "FOH Mix", .receive, "239.69.12.9", 2), earlier(3, "Video Wall", .receive, "239.69.30.4", 2, rate: 96000)
+]
+
+func earlier(_ id: Int, _ name: String, _ direction: StreamDirection?, _ address: String, _ channels: Int,
+             rate: Double = 48000) -> OldStream {
+    OldStream(id: id, entry: .init(name: name, direction: direction, address: address, port: 5004, payloadType: 97,
+                                   encoding: "L24", sampleRate: rate, channels: channels))
+}
 
 /// The panes that add and remove streams, each at its usual size and at the smallest one
 @available(macOS 14, *)
@@ -281,6 +329,11 @@ if #available(macOS 14, *) {
     // Only these, if asked for
     if CommandLine.arguments.contains("changes") {
         drawChanges()
+        drawSending()
+        exit(0)
+    }
+    if CommandLine.arguments.contains("sending") {
+        drawSending()
         exit(0)
     }
     let faulty = now(Situation.faultyNow)
@@ -318,4 +371,5 @@ if #available(macOS 14, *) {
     draw("23-menu-symbol", HStack(spacing: 24) { MenuBarSymbol(faultCount: 0); MenuBarSymbol(faultCount: 2) }.padding(8))
     draw("24-settings", SettingsView(model: model(.connected(running))))
     drawChanges()
+    drawSending()
 }

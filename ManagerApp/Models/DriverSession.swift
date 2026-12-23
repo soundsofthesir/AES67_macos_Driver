@@ -86,6 +86,8 @@ struct DriverData: Equatable {
     /// Whether the driver has the commands for adding and removing streams. An
     /// older one hasn't.
     var takesChanges: Bool { info.commands.contains("add") && info.commands.contains("remove") }
+    /// Whether it can give a stream other channels, and this user may have it do so
+    var canMove: Bool { info.commands.contains("remap") && hasKey }
     /// Whether this user can have it make one
     var canChange: Bool { takesChanges && hasKey }
 

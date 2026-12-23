@@ -5,12 +5,16 @@ import Foundation
 enum StreamChange: Equatable {
     /// The driver takes the first free inputs without `firstInput`, which counts from 1
     case receive(sdp: String, interface: String, firstInput: Int?)
+    case send(NewSendStream, interface: String)
     case remove([UUID])
+    /// Gives a stream other channels, from `first`, which counts from 1
+    case move(UUID, first: Int)
 
     var command: String {
         switch self {
-        case .receive: return "add"
+        case .receive, .send: return "add"
         case .remove: return "remove"
+        case .move: return "remap"
         }
     }
 
@@ -22,12 +26,32 @@ enum StreamChange: Equatable {
             fields += [("direction", jsonText("receive")), ("networkInterface", jsonText(interface))]
             if let firstInput { fields.append(("deviceChannelStart", "\(firstInput - 1)")) }
             fields.append(("sdp", jsonText(sdp)))
+        case .send(let stream, let interface):
+            fields += [("direction", jsonText("send")), ("networkInterface", jsonText(interface))]
+            if let first = stream.firstOutput { fields.append(("deviceChannelStart", "\(first - 1)")) }
+            fields += [("sessionName", jsonText(stream.name)), ("numChannels", "\(stream.channels)"),
+                       ("connectionAddress", jsonText(stream.address.address)), ("port", "\(stream.address.port)")]
+            if let time = stream.packetTimeMs { fields.append(("ptime", String(format: "%g", time))) }
+            fields.append(("ttl", "32"))
+        case .move(let id, let first):
+            fields += [("streamID", jsonText(id.uuidString.lowercased())), ("deviceChannelStart", "\(first - 1)")]
         case .remove(let ids):
             let list = ids.map { jsonText($0.uuidString.lowercased()) }.joined(separator: ", ")
             fields.append(("streamIDs", "[\(list)]"))
         }
         return "{\n" + fields.map { "\"\($0.0)\": \($0.1)" }.joined(separator: ",\n") + "\n}"
     }
+}
+
+/// The driver takes the device's rate, and makes a stream for each 8 channels
+struct NewSendStream: Equatable {
+    let name: String
+    let channels: Int
+    let address: StreamAddress
+    /// Counted from 1. The driver takes the first free ones without it.
+    var firstOutput: Int?
+    /// The driver takes the standard one for the rate without it
+    var packetTimeMs: Double?
 }
 
 /// `text` as JSON has it, in quotes
@@ -69,4 +93,9 @@ extension DriverMessage {
     struct AddedStream: Decodable, Equatable {
         let streamID: UUID
     }
+}
+
+extension StreamReading {
+    /// The ID that a request can name. Nil for an entry without one of its own.
+    var driverID: UUID? { UUID(uuidString: id) }
 }

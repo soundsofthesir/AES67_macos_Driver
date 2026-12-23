@@ -4,10 +4,11 @@
 import Foundation
 
 private let key = String(repeating: "0123456789abcdef", count: 4)
-private let added = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
-private let removed = UUID(uuidString: "BBBBBBBB-CCCC-DDDD-EEEE-FFFFFFFFFFFF")!
+let addedID = UUID(uuidString: "11111111-2222-3333-4444-555555555555")!
+let removedID = UUID(uuidString: "BBBBBBBB-CCCC-DDDD-EEEE-FFFFFFFFFFFF")!
 
-private func waitUntil(_ name: String, _ condition: () -> Bool) {
+/// For what comes from another queue, however busy the Mac is
+func waitUntil(_ name: String, _ condition: () -> Bool) {
     let deadline = Date().addingTimeInterval(10)
     while !condition() && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.002)) }
     expectTrue(condition(), name)
@@ -15,7 +16,7 @@ private func waitUntil(_ name: String, _ condition: () -> Bool) {
 
 /// Stands in for the driver. It is used on the changer's queue, and read here
 /// while nothing is sent.
-private final class FakeTarget: ChangeTarget {
+final class FakeTarget: ChangeTarget {
     var keys: [String?] = [key]
     var answers: [RequestAnswer] = []
     /// The result of each request in turn, without its ID. None gives no answer.
@@ -53,9 +54,9 @@ private final class FakeTarget: ChangeTarget {
     func localInterfaces() -> [String] { interfaces }
 }
 
-private let applied = "\"applied\": true, \"saved\": true, \"added\": [{\"streamID\": \"\(added.uuidString.lowercased())\"}]"
-private let gone = "\"applied\": true, \"saved\": true"
-private func refusedResult(_ reason: String) -> String { "\"applied\": false, \"code\": \"x\", \"reason\": \"\(reason)\"" }
+let appliedResult = "\"applied\": true, \"saved\": true, \"added\": [{\"streamID\": \"\(addedID.uuidString.lowercased())\"}]"
+let goneResult = "\"applied\": true, \"saved\": true"
+func refusedResult(_ reason: String) -> String { "\"applied\": false, \"code\": \"x\", \"reason\": \"\(reason)\"" }
 
 func testChanges(messagesFolder: String) {
     do {
@@ -72,6 +73,7 @@ func testChanges(messagesFolder: String) {
     testAdding()
     testRemoving()
     testCorrection()
+    testSending(messagesFolder: messagesFolder)
 }
 
 // MARK: - Texts
@@ -85,7 +87,7 @@ private func testRequestTexts(_ folder: String) throws {
         .map { $0 + "\r\n" }.joined()
     expectEqual(StreamChange.receive(sdp: sdp, interface: "en0", firstInput: nil).json(revision: 7) + "\n",
                 try sample("aesq-add-receive"), "request to receive")
-    expectEqual(StreamChange.remove([added, removed]).json(revision: 8) + "\n", try sample("aesq-remove"),
+    expectEqual(StreamChange.remove([addedID, removedID]).json(revision: 8) + "\n", try sample("aesq-remove"),
                 "request to remove")
     let entry = DriverMessage.Entry(name: "239.69.20.1", address: "239.69.20.1", port: 5004, sampleRate: 48000,
                                     channels: 8)
@@ -98,7 +100,7 @@ private func testRequestTexts(_ folder: String) throws {
         .joined(separator: ", "),
                 "reloaded true - 0, added true true 1, added-in-parts true true 2, not-saved true false 1, "
                     + "removed true true 0, refused false - 0, no-code false - 0", "results")
-    expectTrue(results[1].added == [.init(streamID: added)], "the new stream's ID")
+    expectTrue(results[1].added == [.init(streamID: addedID)], "the new stream's ID")
     expectEqual(results[3].saveProblem ?? "nil", "Failed to replace streams.json: No space left on device", "not saved")
     expectEqual(results[5].reason ?? "nil", "The streams have changed meanwhile. Look at them again first", "refused")
 }
@@ -137,8 +139,8 @@ private func testChanger() {
         change(target)
         return target
     }
-    let good = target([applied])
-    expectTrue(outcome(good) == .applied(added: [added], saveProblem: nil), "applied")
+    let good = target([appliedResult])
+    expectTrue(outcome(good) == .applied(added: [addedID], saveProblem: nil), "applied")
     expectTrue(good.requests.count == 1 && good.requests[0][0] == key && good.keyReads == 1, "one request with the key")
     expectTrue(outcome(good) != nil && good.keyReads == 2 && good.requests[0][1] != good.requests[1][1],
                "the key is read again and the ID is a new one for each change")
@@ -152,15 +154,15 @@ private func testChanger() {
     expectTrue(outcome(silent) == .refused("No answer from the driver"), "no answer")
     expectTrue(silent.requests.count == 1 && silent.resultReads == 100, "a change without an answer isn't sent again")
 
-    let restarted = target([applied]) { $0.answers = [.wrongKey, .taken]; $0.keys = [String(key.reversed()), key] }
-    expectTrue(outcome(restarted) == .applied(added: [added], saveProblem: nil), "the driver has a new key")
+    let restarted = target([appliedResult]) { $0.answers = [.wrongKey, .taken]; $0.keys = [String(key.reversed()), key] }
+    expectTrue(outcome(restarted) == .applied(added: [addedID], saveProblem: nil), "the driver has a new key")
     expectTrue(restarted.requests.map { $0[0] } == [String(key.reversed()), key]
                    && restarted.requests[0][1] == restarted.requests[1][1], "the same request with the new key")
     let wrong = target([]) { $0.answers = [.wrongKey, .wrongKey, .taken] }
     expectTrue(outcome(wrong) == .refused("Only administrators can change streams") && wrong.requests.count == 2,
                "a key that the driver doesn't take")
     for noKey in [nil, "", "root:*:0:0"] {
-        let locked = target([applied]) { $0.keys = [noKey] }
+        let locked = target([appliedResult]) { $0.keys = [noKey] }
         expectTrue(outcome(locked) == .refused("Only administrators can change streams") && locked.requests.isEmpty,
                    "nothing is sent without a key")
     }
@@ -172,14 +174,14 @@ private func testChanger() {
 
 private func testFreeInputs() {
     let streams = Situation.running  // inputs 1-8 and 9-10, outputs 1-10
-    expectTrue(firstFreeInput(8, among: streams) == 11 && firstFreeInput(118, among: streams) == 11, "after the others")
-    expectTrue(firstFreeInput(119, among: streams) == nil && firstFreeInput(1, among: Situation.many) == nil, "too few")
-    expectTrue(firstFreeInput(128, among: []) == 1, "all of them")
+    expectTrue(firstFreeChannel(8, .receive, among: streams) == 11 && firstFreeChannel(118, .receive, among: streams) == 11, "after the others")
+    expectTrue(firstFreeChannel(119, .receive, among: streams) == nil && firstFreeChannel(1, .receive, among: Situation.many) == nil, "too few")
+    expectTrue(firstFreeChannel(128, .receive, among: []) == 1, "all of them")
     let gap = [reading("A", first: 1, count: 2), reading("B", first: 5, count: 2)]
-    expectTrue(firstFreeInput(2, among: gap) == 3 && firstFreeInput(3, among: gap) == 7, "in a gap that is large enough")
-    expectTrue(firstFreeInput(6, among: gap, except: "B") == 3, "without the stream that goes")
+    expectTrue(firstFreeChannel(2, .receive, among: gap) == 3 && firstFreeChannel(3, .receive, among: gap) == 7, "in a gap that is large enough")
+    expectTrue(firstFreeChannel(6, .receive, among: gap, except: "B") == 3, "without the stream that goes")
     let own = DeviceChannels(first: 5, count: 4)!
-    expectTrue(areFree(own, among: gap, except: "B") && !areFree(own, among: gap, except: "A"), "more on its own inputs")
+    expectTrue(areFree(own, .receive, among: gap, except: "B") && !areFree(own, .receive, among: gap, except: "A"), "more on its own inputs")
 }
 
 private func testInterfaceChoice() {
@@ -237,7 +239,7 @@ private func testAddresses() {
 // MARK: - Steps in the window
 
 /// The window with a driver that has these streams, and its search
-private final class Window {
+final class TestWindow {
     let target = FakeTarget()
     let model = ManagerModel(monitor: nil, settings: AppSettings(defaults: nil), interfaceNames: { [:] },
                              appNames: { _ in AppsInUse() }, appVersion: "1.0")
@@ -245,13 +247,16 @@ private final class Window {
     var searched: [String] = []
     private var line: (Data) -> Void = { _ in }
 
-    init(_ streams: [StreamReading], commands: [String] = ["add", "remove"]) {
+    init(_ streams: [StreamReading], commands: [String] = ["add", "remove", "remap"],
+         settings: AppSettings = AppSettings(defaults: nil), sound: SoundOutput? = nil, old: [OldStream] = []) {
         var started: (String, @escaping (Data) -> Void) -> Void = { _, _ in }
         changes = StreamChanges(model: model, changer: DriverChanger(target: target, pause: 0.0001),
                                 search: NetworkSearch(start: { interface, line, _ in
                                     started(interface, line)
                                     return {}
-                                }), localInterfaces: { ["en5"] })
+                                }), settings: settings,
+                                macSound: sound.map { MacSound(output: $0, settings: settings) },
+                                macName: { "Studio Mac" }, oldStreams: { old }, localAddresses: { [("en5", "192.168.1.20")] })
         started = { [unowned self] in
             searched.append($0)
             line = $1
@@ -261,7 +266,7 @@ private final class Window {
         RunLoop.main.run(until: Date().addingTimeInterval(0.01))
     }
 
-    func take(_ streams: [StreamReading], commands: [String] = ["add", "remove"]) {
+    func take(_ streams: [StreamReading], commands: [String] = ["add", "remove", "remap"]) {
         model.take(.connected(driverData(streams, protocolMinor: 2, commands: commands)), at: situationTime)
     }
 
@@ -276,7 +281,7 @@ private final class Window {
 }
 
 private func testAdding() {
-    let window = Window(Situation.runningNow)
+    let window = TestWindow(Situation.runningNow)
     let (changes, model) = (window.changes, window.model)
     expectTrue(window.searched.isEmpty, "no search while a stream plays")
     changes.show(.network)
@@ -290,8 +295,8 @@ private func testAdding() {
     let found = changes.foundStreams
     expectTrue(changes.state(of: found[1]) == .unusable("96 kHz, this Mac runs at 48 kHz"), "another rate")
 
-    let new = listed(reading("A", first: 11, count: 2, address: "239.1.1.1"), added)
-    window.target.results = [refusedResult("Busy"), applied]
+    let new = listed(reading("A", first: 11, count: 2, address: "239.1.1.1"), addedID)
+    window.target.results = [refusedResult("Busy"), appliedResult]
     changes.add(found[0])
     expectTrue(changes.isChanging, "changing")
     window.waitForDriver()
@@ -309,7 +314,7 @@ private func testAdding() {
 
     window.take(Situation.runningNow)
     window.target.results = ["\"applied\": true, \"saved\": false, \"saveProblem\": \"Full\", \"added\": "
-                                + "[{\"streamID\": \"\(added.uuidString)\"}]"]
+                                + "[{\"streamID\": \"\(addedID.uuidString)\"}]"]
     changes.show(.other)
     changes.add(StreamAddress(address: "239.1.1.1", port: 5004), channels: 2)
     window.waitForDriver()
@@ -317,27 +322,27 @@ private func testAdding() {
                "the new stream shows")
     expectTrue(changes.saveProblem == "Full", "not saved")
 
-    let old = Window(Situation.runningNow, commands: ["reload"])
+    let old = TestWindow(Situation.runningNow, commands: ["reload"])
     old.changes.show(.network)
     old.changes.add(found[0])
     expectTrue(!old.model.canChange && !old.changes.isChanging && old.target.requests.isEmpty, "a driver without changes")
 }
 
 private func testRemoving() {
-    let stream = listed(Situation.stageBox, removed)
-    let window = Window([stream, Situation.playback])
+    let stream = listed(Situation.stageBox, removedID)
+    let window = TestWindow([stream, Situation.playback])
     let changes = window.changes
     changes.ask(aboutRemoving: stream)
     expectTrue(changes.askedStream == stream.id && changes.focus == .keep && window.target.requests.isEmpty, "asks")
     changes.keep()
     expectTrue(changes.askedStream == nil && changes.focus == .remove, "keeps")
 
-    window.target.results = [gone]
+    window.target.results = [goneResult]
     window.target.onTaken = { _ in window.take([]) }
     changes.ask(aboutRemoving: stream)
     changes.remove(stream)
     window.waitForDriver()
-    expectTrue(window.target.requests.first?[2].contains("[\"\(removed.uuidString.lowercased())\"]") == true, "its ID")
+    expectTrue(window.target.requests.first?[2].contains("[\"\(removedID.uuidString.lowercased())\"]") == true, "its ID")
     expectTrue(changes.askedStream == nil && window.model.shownPane == .network && changes.focus == .heading,
                "the last one goes: streams to add")
     changes.remove(Situation.stageBox)
@@ -350,9 +355,9 @@ private func testRemoving() {
 
 /// "Use 2 ch"
 private func testCorrection() {
-    let wrong = listed(Situation.faultyNow[2], removed)  // 1 channel, on input 11
-    func window() -> Window {
-        let window = Window([wrong, Situation.stageBox])
+    let wrong = listed(Situation.faultyNow[2], removedID)  // 1 channel, on input 11
+    func window() -> TestWindow {
+        let window = TestWindow([wrong, Situation.stageBox])
         window.model.select(wrong.id)
         waitUntil("a search for the stream") { window.searched == ["en0"] }
         return window
@@ -366,8 +371,8 @@ private func testCorrection() {
         expectTrue(false, "a correction")
         return
     }
-    let new = listed(reading("Comms", first: 11, count: 2, address: "239.69.13.1"), added)
-    good.target.results = [gone, applied]
+    let new = listed(reading("Comms", first: 11, count: 2, address: "239.69.13.1"), addedID)
+    good.target.results = [goneResult, appliedResult]
     good.target.onTaken = { good.take($0 == 1 ? [Situation.stageBox] : [Situation.stageBox, new]) }
     good.changes.use(found, for: wrong)
     waitUntil("the stream is another one") { good.model.selectedStream?.id == new.id && !good.changes.isChanging }
@@ -378,8 +383,8 @@ private func testCorrection() {
 
     let bad = window()
     bad.find("Comms", address: "239.69.13.1", channels: 2)
-    let back = listed(wrong, added)
-    bad.target.results = [gone, refusedResult("No"), applied]
+    let back = listed(wrong, addedID)
+    bad.target.results = [goneResult, refusedResult("No"), appliedResult]
     bad.target.onTaken = { bad.take($0 < 3 ? [Situation.stageBox] : [Situation.stageBox, back]) }
     bad.changes.use(found, for: wrong)
     waitUntil("the old one is back") { bad.target.requests.count == 3 && !bad.changes.isChanging }
@@ -388,9 +393,9 @@ private func testCorrection() {
 
     let lost = window()
     lost.find("Comms", address: "239.69.13.1", channels: 2)
-    lost.target.results = [gone, refusedResult("No"), refusedResult("Never")]
+    lost.target.results = [goneResult, refusedResult("No"), refusedResult("Never")]
     lost.target.onTaken = { _ in lost.take([Situation.stageBox]) }
     lost.changes.use(found, for: wrong)
     waitUntil("three requests") { lost.target.requests.count == 3 && !lost.changes.isChanging }
-    expectTrue(lost.changes.reasonOfGoneStream == "Never" && lost.changes.replacedStream == nil, "the stream has gone")
+    expectTrue(lost.changes.reasonOfGoneStream == "Never" && lost.changes.replacedStream == nil, "the stream has goneResult")
 }
