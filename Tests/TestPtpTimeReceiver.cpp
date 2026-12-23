@@ -127,6 +127,10 @@ struct TimeReceiverTestAccess {
     }
     static Socket& event(TimeReceiver& r) { return r.event_; }
     static Socket& general(TimeReceiver& r) { return r.general_; }
+    static std::string publishedInterface(TimeReceiver& r) {
+        r.publish();
+        return r.status().networkInterface;
+    }
     static void rejoinAfterSilence(TimeReceiver& r, uint64_t nowNs) { r.rejoinAfterSilence(nowNs); }
     /// Still true after rejoinAfterSilence() only if that neither left the group nor logged the silence
     static bool rejoinDue(const TimeReceiver& r, uint64_t nowNs) { return r.silence_.rejoinDue(nowNs); }
@@ -1651,6 +1655,7 @@ void testRejoinsOnTheRoutedInterface() {
         Socket& event = Access::event(receiver);
         Socket& general = Access::general(receiver);
         CHECK(Access::groupInterface(receiver) == routed->index, "the receiver keeps its index");
+        CHECK(Access::publishedInterface(receiver) == routed->name, "and its status has its name");
         CHECK(SocketTestAccess::options(event).groupInterfaceIndex == routed->index, "the event socket has it");
         CHECK(SocketTestAccess::options(general).groupInterfaceIndex == routed->index, "and the general socket");
         CHECK(SocketTestAccess::options(event).interfaceIndex == routed->index &&
@@ -1694,6 +1699,7 @@ void testNoRejoinWithoutAnInterface() {
     TimeReceiver receiver(config);
     CHECK(Access::open(receiver, start), "opens its sockets");
     CHECK(Access::groupInterface(receiver) == 0, "with no interface known");
+    CHECK(Access::publishedInterface(receiver).empty(), "and so none in the status");
     CHECK(Access::event(receiver).inGroup() && Access::general(receiver).inGroup(), "both joined by the kernel's choice");
     for (int second = 10; second <= 100; ++second) {
         const uint64_t now = start + static_cast<uint64_t>(second) * kOneSecond;

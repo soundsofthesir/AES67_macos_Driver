@@ -41,6 +41,7 @@ private struct Samples {
     let status: String
     let noMaster: String
     let list: String
+    let descriptions: String
 
     init(folder: String) throws {
         func read(_ name: String) throws -> String {
@@ -50,6 +51,7 @@ private struct Samples {
         status = try read("aess")
         noMaster = try read("aess-no-master")
         list = try read("aesl")
+        descriptions = try read("aesd")
     }
 
     func driver() -> FakeDriver {
@@ -92,7 +94,7 @@ func testDriver(messagesFolder: String) {
 
 private func testSampleMessages(_ samples: Samples) throws {
     let info = try DriverMessage.decode(DriverMessage.Info.self, from: samples.info)
-    expectTrue(info == .init(protocolMajor: 1, protocolMinor: 1, commands: ["reload", "add"],
+    expectTrue(info == .init(protocolMajor: 1, protocolMinor: 2, commands: ["reload", "add"],
                              loadID: "0f8fad5b-d9cb-469f-a165-70867728950e"), "aesi")
 
     let status = try DriverMessage.decode(DriverMessage.Status.self, from: samples.status)
@@ -101,15 +103,20 @@ private func testSampleMessages(_ samples: Samples) throws {
     expectTrue(status.ptp == .init(state: .locked, domain: 0, receiving: true, grandmaster: "00-1D-C1-FF-FE-D1-7B-F3",
                                    isGrandmaster: false, offsetSamples: -0.125, pathDelayNs: 1250.5,
                                    ignoredGrandmaster: nil, otherDomain: nil,
-                                   pathDelayReport: "being measured, 00-1D-C1-FF-FE-D1-7B-F3 answers Delay_Req"),
+                                   pathDelayReport: "being measured, 00-1D-C1-FF-FE-D1-7B-F3 answers Delay_Req",
+                                   networkInterface: "en0"),
                "PTP")
+    expectTrue(status.usedBy == [501, 7332], "apps that use the device")
+    expectTrue(status.streams.map(\.networkInterface) == ["en0", nil, nil], "interface of each stream")
+    expectTrue(status.streams.map(\.runningForMs) == [360_500, nil, nil], "how long each stream runs")
+    expectTrue(status.streams.map(\.nextTryInMs) == [nil, 29500, nil], "when each is tried again")
     expectTrue(status.streams.map(\.state) == [.running, .startFailed, .waitingForIO], "states")
     expectTrue(status.streams.first?.id == UUID(uuidString: firstID) && status.streams.first?.connected == true,
                "first stream")
     expectTrue(status.streams.first?.counters == .receive(.init(
         packetsReceived: 360_000, packetsLost: 3, malformedPackets: 1, outOfOrderPackets: 2,
         bytesReceived: 103_680_000, lateDrops: 4, earlyDrops: 5, foreignDrops: 6, missedPlayout: 7, reanchors: 8,
-        lastPacketAgeMs: 1, smallestMarginMs: 2.375)), "receive counters")
+        lastPacketAgeMs: 1, smallestMarginMs: 2.375, wrongFormat: .init(payloadType: 97, payloadBytes: 576))), "receive counters")
     expectTrue(status.streams[1].counters == .send(.init(packetsSent: 48000, sendErrors: 2, bytesSent: 6_912_000,
                                                          packetsSkipped: 9)), "send counters")
     expectTrue(status.streams[2].counters == .receive(.init()), "counters of a waiting stream")
@@ -118,6 +125,13 @@ private func testSampleMessages(_ samples: Samples) throws {
     expectTrue(noMaster.clock.source == .internal && noMaster.ptp?.state == .acquiring, "no master")
     expectTrue(noMaster.ptp?.ignoredGrandmaster?.hasSuffix("not in expectedGrandmasters") == true &&
                    noMaster.ptp?.otherDomain?.hasPrefix("no master on domain 0") == true, "sentences")
+    expectTrue(noMaster.ptp?.domainWithClock == 1 && noMaster.ptp?.networkInterface == nil, "the other domain")
+    expectTrue(noMaster.usedBy == [], "no app uses the device")
+
+    let descriptions = try DriverMessage.decode(DriverMessage.Descriptions.self, from: samples.descriptions)
+    expectTrue(descriptions.descriptions.map(\.id) == [status.streams[1].id], "stream with a description")
+    expectTrue(descriptions.descriptions.first?.sdp.hasPrefix("v=0\r\no=- 1 3975552000 IN IP4 192.168.1.20\r\n") == true
+                   && descriptions.descriptions.first?.sdp.hasSuffix("a=recvonly\r\n") == true, "SDP with its line ends")
 
     let list = try DriverMessage.decode(DriverMessage.StreamList.self, from: samples.list)
     expectTrue(list.revision == 7 && list.streams.map(\.readable) == [true, true, true, false], "list")
@@ -141,6 +155,7 @@ private func testOtherMessages(_ samples: Samples) throws {
         fails(DriverMessage.Info.self, text, "aesi is \(text)")
         fails(DriverMessage.Status.self, text, "aess is \(text)")
         fails(DriverMessage.StreamList.self, text, "aesl is \(text)")
+        fails(DriverMessage.Descriptions.self, text, "aesd is \(text)")
     }
     fails(DriverMessage.Info.self, String(samples.info.dropLast(4)), "aesi cut off")
     fails(DriverMessage.Status.self, String(samples.status.prefix(samples.status.count / 2)), "aess cut off")
@@ -162,7 +177,23 @@ private func testOtherMessages(_ samples: Samples) throws {
         .replacingOccurrences(of: "\"counters\": {", with: "\"counters\": {\"new\": 1.5,"))
     expectTrue(newer.streams.map(\.state) == [.running, .startFailed, .other] && newer.ptp?.state == .other,
                "status from a newer driver")
-    // And an older one
+    // And from protocol 1.1, which has none of the later fields
+    let fields = [",\n\"networkInterface\": \"en0\"", ",\n\"runningForMs\": 360500", ",\n\"nextTryInMs\": 29500",
+                  ",\n\"wrongFormat\": {\n\"payloadType\": 97,\n\"payloadBytes\": 576\n}", ",\n\"usedBy\": [501, 7332]"]
+    let before = try DriverMessage.decode(DriverMessage.Status.self, from: fields.reduce(samples.status) { text, field in
+        expectTrue(text.contains(field), "the sample has \(field)")
+        return text.replacingOccurrences(of: field, with: "")
+    })
+    expectTrue(before.usedBy == nil && before.ptp?.networkInterface == nil && before.ptp?.state == .locked, "PTP of 1.1")
+    expectTrue(before.streams.allSatisfy { $0.networkInterface == nil && $0.runningForMs == nil && $0.nextTryInMs == nil }
+                   && before.streams.map(\.state) == [.running, .startFailed, .waitingForIO], "streams of 1.1")
+    if case .receive(let counters) = before.streams[0].counters {
+        expectTrue(counters.wrongFormat == nil && counters.smallestMarginMs == 2.375, "counters of 1.1")
+    }
+    let noNumber = try DriverMessage.decode(DriverMessage.Status.self, from: samples.noMaster
+        .replacingOccurrences(of: ",\n\"domainWithClock\": 1", with: ""))
+    expectTrue(noNumber.ptp?.domainWithClock == nil && noNumber.ptp?.otherDomain != nil, "other domain of 1.1")
+    // And from 1.0
     let older = try DriverMessage.decode(DriverMessage.Status.self, from: samples.status
         .replacingOccurrences(of: ",\n\"smallestMarginMs\": 2.375", with: ""))
     if case .receive(let counters) = older.streams[0].counters {
@@ -296,7 +327,7 @@ private func testConnections(_ samples: Samples) {
         return session.connection
     }
     let connected = data(connection { _ in })
-    expectTrue(connected?.version == version && connected?.info.protocolMinor == 1 &&
+    expectTrue(connected?.version == version && connected?.info.protocolMinor == 2 &&
                    connected?.status?.madeAtMs == sampleTime && connected?.streams.count == 4, "connected")
 
     expectTrue(connection { $0.device = nil } == .noDriver(isInstalled: true), "no driver")

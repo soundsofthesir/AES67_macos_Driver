@@ -7,6 +7,7 @@
 #include "RTPReceiver.h"
 #include "SimpleRTP.h"
 #include "StartFailure.h"
+#include "../StreamAddress.h"
 #include "../StreamTrim.h"
 #include "../Clock/ClockSourceSetting.h"
 #include "../Clock/HostTime.h"
@@ -93,12 +94,13 @@ bool RTPReceiver::start() {
     // Join on the configured interface as it is now
     unsigned interfaceIndex = 0;
     if (!NetworkInterfaceDetection::socketInterfaceIndex(networkInterface_, sdp_.connectionAddress, interfaceIndex,
-                                                         interfaceDescription_)) {
+                                                         interfaceDescription_, &joinedInterface_)) {
         startFailure_ = StartFailure::noInterface(networkInterface_);
         AES67_LOGF("RTPReceiver::start: interface %s: %s (stream=%s)", interfaceDescription_.c_str(),
                    startFailure_.c_str(), sdp_.sessionName.c_str());
         return false;
     }
+    if (isUnicastAddress(sdp_.connectionAddress)) joinedInterface_.clear();
     checkAddress();
     // The SDP's source filter names the one host this stream comes from
     in_addr sender{};

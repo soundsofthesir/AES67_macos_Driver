@@ -20,6 +20,7 @@ inline PtpStatus ptpStatusFrom(const PtpClockSource::Status& status, uint8_t dom
     if (!receiving) return result;  // `status` has what was true before the interface went
 
     const Ptp::TimeReceiver::Status& received = status.receiver;
+    if (!received.networkInterface.empty()) result.networkInterface = received.networkInterface;
     switch (received.state) {
         case Ptp::Servo::State::Acquiring: result.state = PtpState::Acquiring; break;
         case Ptp::Servo::State::Locked: result.state = PtpState::Locked; break;
@@ -42,6 +43,7 @@ inline PtpStatus ptpStatusFrom(const PtpClockSource::Status& status, uint8_t dom
     if (result.state != PtpState::Locked) result.ignoredGrandmaster = received.ignoredGrandmaster;
     if (received.otherDomain) {
         result.otherDomain = Ptp::describe(received.otherDomain, domain, received.isGrandmaster);
+        result.domainWithClock = received.otherDomain->domain;
     }
     return result;
 }

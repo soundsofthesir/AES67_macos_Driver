@@ -327,6 +327,9 @@ public:
     /// The loaded streams' states and counters, for the "aess" message.
     std::vector<Control::StreamStatus> streamStatuses() const;
 
+    /// What each send stream is announced with now, for the "aesd" message.
+    Control::StreamDescriptions streamDescriptions() const;
+
     /// Persist all current streams to disk.
     bool saveAllStreams();
 
@@ -351,7 +354,7 @@ public:
     //
     // Callbacks
     //
-    // The added, removed, status and reason callbacks run without the streams lock,
+    // The added, removed, status, reason and description callbacks run without the streams lock,
     // one at a time and in the order of the changes. Each gets a copy of the
     // stream's info from when it changed; the manager may have moved on since.
     //
@@ -409,6 +412,13 @@ public:
     /// edited streams, this covers every change to what listStreams() gives.
     void setStreamReasonCallback(StreamCallback callback) {
         setStreamCallback(streamReasonCallback_, std::move(callback));
+    }
+
+    /// Set the callback for a send stream that is announced, or announced with
+    /// another description than before. With the callbacks for edited
+    /// streams and for reasons, this covers every change to what streamDescriptions() gives.
+    void setStreamDescriptionCallback(StreamCallback callback) {
+        setStreamCallback(streamDescriptionCallback_, std::move(callback));
     }
 
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
@@ -636,6 +646,7 @@ private:
     StreamCallback streamRemovedCallback_;
     StreamCallback streamStatusCallback_;
     StreamCallback streamReasonCallback_;
+    StreamCallback streamDescriptionCallback_;
     std::deque<StreamEvent> streamEvents_;  // not delivered yet, oldest first
     bool deliveringStreamEvents_{false};    // a thread is, and takes new ones too
     std::atomic<bool> hasStreamEvents_{false};  // from the first one queued until all are delivered
