@@ -177,6 +177,8 @@ public:
     // restart, or when no master is selected outside holdover (#110).
     // Without PTP it is 0, unless "clockSource" names a receive stream: then
     // RecoveredClockSource::clockDomain() (#170).
+    // Both always give the current state. Core Audio is told of a change of
+    // the domain at once, and of stability only while no IO runs, starts or stops.
     bool GetClockIsStable() const override;
     UInt32 GetClockDomain() const override;
 
@@ -313,6 +315,16 @@ private:
         kNoticeCount = kNoticeOutputNames + kNumChannels
     };
     void SendNotice(size_t notice);
+    // Tells Core Audio that GetClockIsStable() changed, but not while ioInUse_
+    void SendClockIsStable();
+    // What Core Audio last read: at the start (StartPtp() corrects it) or at a
+    // notice. After Initialize() only the notifier's thread uses it
+    bool clockIsStableTold_{true};
+    // From before the receivers start until all of them have stopped.
+    // StreamManager::isIOActive() is already false while they stop
+    std::atomic<bool> ioInUse_{false};
+    // Stops the network side of IO, then lets Core Audio be told of the clock
+    void EndIO(const char* what);
     HalNotifier halNotifier_{kNoticeCount, [this](size_t notice) { SendNotice(notice); }};
 
     // Stream-recovered clock (step 2 phase 3): steers mediaClock_'s rate to
