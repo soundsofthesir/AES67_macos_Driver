@@ -588,16 +588,24 @@ StreamID StreamManager::createTxStream(
         return StreamID::null();
     }
 
-    // Build stream info
+    // Build stream info (same as in addStream)
     managed.info.id = id;
     managed.info.name = name;
+    managed.info.description = sdp.sessionInfo;
+    managed.info.source.ip = sdp.sourceAddress;
+    managed.info.source.port = port;
     managed.info.multicast.ip = multicastIP;
     managed.info.multicast.port = port;
+    managed.info.multicast.ttl = sdp.ttl;
     managed.info.encoding = AudioEncoding::L24;
     managed.info.sampleRate = sdp.sampleRate;
     managed.info.numChannels = numChannels;
     managed.info.payloadType = sdp.payloadType;
+    managed.info.ptime = static_cast<uint32_t>(std::llround(sdp.ptime * 1000.0));  // microseconds
+    managed.info.framecount = sdp.framecount;
+    managed.info.ptp.domain = sdp.ptpDomain;
     managed.info.isActive = true;
+    managed.info.isConnected = false;
     managed.info.startTime = std::chrono::steady_clock::now();
 
     // Store stream
