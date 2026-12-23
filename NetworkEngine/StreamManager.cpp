@@ -258,7 +258,7 @@ StreamID StreamManager::addReceiveStream(const SDPSession& announced, std::optio
     managed.saved = StreamConfigManager::createConfig(sdp, completeMapping, sdp.sessionInfo);
 
     // Create RTP receiver
-    managed.receiver = createReceiver(sdp, completeMapping, networkInterface);
+    managed.receiver = createReceiver(sdp, completeMapping, networkInterface, 0.0);
     if (!managed.receiver) {
         AES67_LOGF("StreamManager::addStream: failed to create RTP receiver for '%s'",
                    sdp.sessionName.c_str());
@@ -499,7 +499,7 @@ StreamID StreamManager::createTxStream(
     managed.saved = StreamConfigManager::createConfig(sdp, completeMapping);
 
     // Create RTP transmitter
-    managed.transmitter = createTransmitter(sdp, completeMapping, options.networkInterface, options.dscp);
+    managed.transmitter = createTransmitter(sdp, completeMapping, options.networkInterface, options.dscp, 0.0);
     if (!managed.transmitter) {
         AES67_LOGF("StreamManager::createTxStream: failed to create RTP transmitter for '%s'",
                    name.c_str());
