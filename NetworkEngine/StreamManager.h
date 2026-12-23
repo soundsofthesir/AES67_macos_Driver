@@ -13,6 +13,7 @@
 #include "RTP/RTPReceiver.h"
 #include "RTP/RtcpReporter.h"
 #include "RTP/RxContext.h"
+#include "RTP/SendFailureWatch.h"
 #include "RTP/TxContext.h"
 #include "Discovery/SAPAnnouncer.h"
 #include "NetworkMonitor.h"
@@ -210,6 +211,10 @@ public:
     /// timer: 1 s after the failure, then twice as long after each failed
     /// try, up to 30 s. A receiver is tried only while IO runs.
     uint64_t getStartRetryCount() const { return startRetries_.load(); }
+
+    /// Times a send stream was given a new socket because all its sends failed
+    /// (see SendFailureWatch).
+    uint64_t getSendReopenCount() const { return sendReopens_.load(); }
 
     /// Whether a receive stream with this ClockSourceSetting::streamKey() is loaded.
     bool hasReceiveStream(const std::string& streamKey) const;
@@ -438,6 +443,7 @@ private:
         // reports of packets that never came.
         // TX: send errors, skipped
         TroubleLog<7> troubleLog;
+        SendFailureWatch sendFailures;  // TX only
     };
 
     // Holds streamsMutex_ while streams are added, removed or moved. After
@@ -529,6 +535,10 @@ private:
     // Start again the streams whose retry is due (on the network monitor's thread)
     void retryFailedStarts();
 
+    // Open the sockets of send streams again whose every send fails (on the
+    // network monitor's thread)
+    void reopenFailingSenders();
+
     // Leave the groups that have gone silent and join them again (on the
     // network monitor's thread)
     void rejoinSilentGroups();
@@ -596,6 +606,7 @@ private:
     std::atomic<bool> ioActive_{false};
     std::atomic<uint64_t> networkRestarts_{0};
     std::atomic<uint64_t> startRetries_{0};
+    std::atomic<uint64_t> sendReopens_{0};
     GroupRejoin groupRejoin_;  // guarded by streamsMutex_
     std::atomic<uint64_t> refClockWarnings_{0};
     std::atomic<uint64_t> refClockUncheckable_{0};

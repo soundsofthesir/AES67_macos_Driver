@@ -229,6 +229,7 @@ StreamManager::StreamManager(RxContext rxContext, TxContext txContext, SAPAnnoun
         },
         [this] {
             retryFailedStarts();
+            reopenFailingSenders();
             rejoinSilentGroups();
             logTroubledStreams();
         });
@@ -1517,6 +1518,42 @@ void StreamManager::onInterfaceChanged(const std::string& networkInterface, cons
     AES67_LOGF("StreamManager: interface '%s'%s%s changed; its streams restarted",
                networkInterface.empty() ? "auto" : networkInterface.c_str(), group.empty() ? "" : " for ",
                group.c_str());
+}
+
+void StreamManager::reopenFailingSenders() {
+    std::vector<StreamID> failing;
+    {
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        const auto now = std::chrono::steady_clock::now();
+        for (auto& [id, managed] : streams_) {
+            if (!managed.transmitter || !managed.info.isActive) continue;
+            const StatisticsSnapshot stats = managed.transmitter->getStatistics();
+            if (managed.sendFailures.shouldReopen(stats.packetsSent, stats.sendErrors, now)) failing.push_back(id);
+        }
+    }
+
+    // One stream at a time under the lock, as in onInterfaceChanged()
+    for (const StreamID& id : failing) {
+        std::this_thread::sleep_for(kInterfaceRestartPause);
+        UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        auto it = streams_.find(id);
+        if (it == streams_.end() || !it->second.info.isActive) {
+            continue;  // removed meanwhile, or waiting for its next start
+        }
+        ManagedStream& managed = it->second;
+        // The same transmitter, so its SSRC, packet numbers and timeline go on
+        managed.transmitter->stop();
+        const bool started = managed.transmitter->start();
+        setStreamRunning(managed, started);
+        if (!started) {
+            announcer_.withdraw(id);
+            stopRtcp(id);
+        }
+        sendReopens_.fetch_add(1);
+        AES67_LOGF("StreamManager: every packet of '%s' failed to send; %s", managed.sdp.sessionName.c_str(),
+                   started ? "its socket was opened again" : "its socket could not be opened again; it is tried again");
+    }
 }
 
 std::optional<StatisticsSnapshot> StreamManager::getStreamStatistics(const StreamID& id) const {
