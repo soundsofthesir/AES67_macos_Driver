@@ -274,6 +274,7 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
     static const std::string kPrefix = "PTP: ";
     static const std::string kPathDelay = "path delay: ";
     static const std::string kNoMaster = "no master on domain ";
+    static const std::string kHasMaster = " has a master";  // after "domain N", with peerDelay (#623)
     static const std::string kIgnoring = "ignoring ";
     static const std::string kSending = "sending ";
     static constexpr size_t kDateTimeLength = 19;  // "2026-11-18 15:08:16"
@@ -298,6 +299,8 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
             const bool isOver = message.find("; Announces on domain ") == std::string::npos;
             log.otherDomain = isOver ? "" : message + logged;
             log.pathDelay.clear();
+        } else if (message.rfind("domain ", 0) == 0 && message.find(kHasMaster) != std::string::npos) {
+            log.otherDomain.clear();
         } else if (message.rfind(kIgnoring + "grandmaster ", 0) == 0) {
             log.ignored = message.substr(kIgnoring.size()) + logged;
         } else if (message.rfind(kSending + "as the grandmaster ", 0) == 0) {

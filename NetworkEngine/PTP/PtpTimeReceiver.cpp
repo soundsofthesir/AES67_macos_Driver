@@ -484,6 +484,11 @@ void TimeReceiver::lookAtOtherDomains(uint64_t nowNs) {
     if (otherDomains_.update(nowNs, master_.has_value())) {
         AES67_NOTICEF("PTP: %s", describe(otherDomains_.hint(), config_.domain, ownMaster_.active()).c_str());
     }
+    // Without peerDelay the next path delay line says so. With it there is none, and no new
+    // "locked" line either if the servo still holds the lock (#623)
+    if (config_.peerDelay && master_ && otherDomains_.ownMasterToLog()) {
+        AES67_NOTICEF("PTP: %s", describeOwnMaster(config_.domain).c_str());
+    }
 }
 
 void TimeReceiver::handle(const Message& message, uint64_t hostReceiveNs, uint32_t sourceAddress) {

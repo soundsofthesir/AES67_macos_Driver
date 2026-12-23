@@ -648,6 +648,12 @@ void testPtpLog() {
     }
     CHECK(parsePtpLog(hint + acquiring).otherDomain.empty(), "gone once there is a master to acquire");
     CHECK(parsePtpLog(hint + waiting).otherDomain.empty(), "gone once a path delay is measured");
+    // #623: with peerDelay there is no path delay line, and a lock that was held logs nothing new
+    const std::string hasMaster = "2026-12-15 15:00:00.123" + prefix + Ptp::describeOwnMaster(0) + "\n";
+    log = parsePtpLog(locked + hint + hasMaster);
+    CHECK(log.otherDomain.empty() && log.lock.rfind("locked", 0) == 0,
+          "gone once the domain has a master again (" << log.otherDomain << ", " << log.lock << ")");
+    CHECK(!parsePtpLog(locked + hint + hasMaster + hint).otherDomain.empty(), "and back when that one goes");
     CHECK(parsePtpLog(waiting + locked + lost).otherDomain.empty(), "a lost lock alone is not about another domain");
 
     // #419: no lock because the grandmaster isn't in expectedGrandmasters
