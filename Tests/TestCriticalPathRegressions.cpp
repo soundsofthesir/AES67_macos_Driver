@@ -609,7 +609,7 @@ void testControlsAreNotRestored() {
     device->Initialize();
 
     const AudioObjectID id = device->GetID();
-    const AudioObjectPropertyAddress address{kAudioDevicePropertyWantsControlsRestored,
+    const AudioObjectPropertyAddress address{AES67Device::kWantsControlsRestoredSelector,
                                              kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
     CHECK(device->HasProperty(id, 0, &address), "the device should have the property");
     Boolean settable = true;
