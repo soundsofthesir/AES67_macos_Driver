@@ -206,6 +206,7 @@
 "SAP discovery" = "SAP discovery";
 "Test Ports" = "Test Ports";
 "Open Firewall Settings" = "Open Firewall Settings";
+"The Firewall Settings Can't Be Opened" = "The Firewall Settings Can't Be Opened";
 "%1$@ (UDP %2$@):" = "%1$@ (UDP %2$@):";
 "PTP Diagnostic Information" = "PTP Diagnostic Information";
 "Connection Status" = "Connection Status";

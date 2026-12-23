@@ -261,7 +261,8 @@ struct PTPDiagnosticView: View {
     }
 
     private func openFirewallSettings() {
-        if let url = URL(string: firewallSettingsAddress) { NSWorkspace.shared.open(url) }
+        if let url = URL(string: firewallSettingsAddress), NSWorkspace.shared.open(url) { return }
+        driverManager.showAlert(title: localized("The Firewall Settings Can't Be Opened"), message: "")
     }
 
     private func testPorts() {
