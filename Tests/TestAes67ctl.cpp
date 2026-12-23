@@ -19,6 +19,7 @@
 #include "../Tools/aes67ctl/RunCommand.h"
 #include "../Tools/aes67ctl/SendSdp.h"
 #include "../Tools/aes67ctl/SetupPlan.h"
+#include "ArtistSdp.h"
 #include "FakeInterfaces.h"
 #include "RtspTestServer.h"
 #include <algorithm>
@@ -2501,6 +2502,40 @@ void testListedOnce() {
     CHECK(listed.isNews(first, Over::Sap), "a change over SAP is listed even if the version stayed");
 }
 
+void testLongVersions() {
+    std::cout << "Versions above 64 bits: browse and add see which is newer" << std::endl;
+    using Over = ListedStreams::Over;
+    const auto stream = [](const std::string& version, const std::string& id = TestSupport::kArtistID) {
+        DiscoveredSession session;
+        TestSupport::ArtistStream artist;
+        artist.version = version;
+        artist.id = id;
+        session.sdpText = TestSupport::artistSdp(artist);
+        session.sdp = SDPParser::parseString(session.sdpText).value_or(SDPSession{});
+        session.sourceAddress = artist.source;
+        return session;
+    };
+    const auto first = stream(TestSupport::kArtistVersion);
+    auto next = stream("246802468024680246802468024680246802469");
+    ListedStreams listed;
+    CHECK(listed.isNews(first, Over::Sap) && !listed.isNews(first, Over::Rtsp), "listed once");
+    CHECK(listed.isNews(next, Over::Nmos), "a version one higher is news, though only its last digit differs");
+    CHECK(!listed.isNews(next, Over::Nmos), "and is then the known one");
+
+    next.sdp.payloadType = 98;
+    const std::string name = first.sdp.sessionName;
+    std::string error;
+    for (const auto& offers : {std::vector<Offer>{{first, Over::Sap}, {next, Over::Rtsp}},
+                               std::vector<Offer>{{next, Over::Rtsp}, {first, Over::Sap}}}) {
+        const auto picked = pickOffer(offers, name, &error);
+        CHECK(picked && picked->session.sdp.payloadType == 98, "the newer description is added: " << error);
+    }
+    auto other = stream("246802468024680246802468024680246802469", "2357913579135791357913579135791357913");
+    other.sdp.payloadType = 98;
+    CHECK(!pickOffer({{first, Over::Sap}, {other, Over::Rtsp}}, name, &error),
+          "versions of session IDs that differ in the first digit aren't compared");
+}
+
 // "Stage" with payload type 98, as another device might describe it
 std::string stage98() {
     std::string sdp = RtspTest::sdpNamed("Stage");
@@ -2715,6 +2750,12 @@ void testDescribeSend() {
     CHECK(text == start + filter + "a=ts-refclk:localmac=00-11-22-33-44-55\r\n", "without one, got: " << text);
     text = SDPParser::generate(describeSend(saved, "auto", "192.0.2.10", std::nullopt, ""));
     CHECK(text == start, "auto has no source filter, got: " << text);
+    // Copied by hand from a received stream, whose numbers are above 64 bits
+    SDPSession copied = saved;
+    copied.sessionIDText = TestSupport::kArtistID;
+    copied.sessionVersionText = TestSupport::kArtistVersion;
+    text = SDPParser::generate(describeSend(copied, "auto", "192.0.2.10", std::nullopt, ""));
+    CHECK(text == start, "the session ID and version are this Mac's own, got: " << text);
 }
 
 void testClockLog() {
@@ -3041,6 +3082,7 @@ int main() {
     testBrowseJson();
     testAppSamples();
     testListedOnce();
+    testLongVersions();
     testPickOffer();
     testFindSession();
     testDescribeSend();

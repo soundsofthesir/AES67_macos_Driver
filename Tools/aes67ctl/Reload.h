@@ -45,7 +45,7 @@ struct ReloadAnswer {
     };
     State state{State::Unavailable};
     std::string problem;            ///< why it isn't Applied, for the user
-    Control::CommandResult result;  ///< if Applied
+    Control::CommandResult result;  ///< if Applied. Of `added`, only the ID, the address and the port
 };
 
 /// Why the driver with this "aesi" doesn't take the command, or "" if it does.

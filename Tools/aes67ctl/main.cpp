@@ -25,6 +25,7 @@
 #include "Args.h"
 #include "Browse.h"
 #include "Checks.h"
+#include "DriverChange.h"
 #include "KeepAlive.h"
 #include "PacketProbe.h"
 #include "PlayCheck.h"
@@ -368,50 +369,22 @@ bool applyChange(const std::vector<SavedStreamEntry>& entries, PtpStep ptp = Ptp
     return finishChange(answer, ptp);
 }
 
-/// A change that `add` or `remove` has worked out on streams.json.
-struct StreamsChange {
-    std::vector<SavedStreamEntry> before;
-    std::vector<SavedStreamEntry> after;
-    std::function<void()> print;  ///< says what was done
-};
-
-/// Works the change out on the streams in the file. nullopt, with a message, if
-/// it can't be made. `mayBeDone`: the driver was asked for it already, and
-/// didn't say whether it did it.
-using ChangeMaker = std::function<std::optional<StreamsChange>(std::vector<SavedStreamEntry> saved, bool mayBeDone)>;
-
-/// Makes the change and has the driver use it, unless `applies` is false. The
-/// driver makes it itself if it can. Otherwise, or if it refuses, this writes
-/// the file and applyChange() does the rest: that also takes a file that was
-/// edited by hand, a stream that replaces another and a rate that needs a restart.
-int changeStreams(const ChangeMaker& make, bool applies) {
-    auto revision = applies ? driverListRevision() : std::nullopt;
-    bool mayBeDone = false;
-    bool warned = false;
-    while (true) {
-        auto lock = lockStreams();
-        if (!lock) return kFailed;
-        auto saved = loadStreamsToChange();
-        if (!saved) return kFailed;
-        const auto change = make(std::move(*saved), mayBeDone);
-        if (!change) return kFailed;
-        if (const auto command = revision ? commandFor(change->before, change->after, *revision) : std::nullopt) {
-            revision.reset();  // asked once
-            lock.reset();      // the driver takes it to save
-            warnOfLongerPackets(change->after);
-            warned = true;
-            const ReloadAnswer answer = changeDriver(*command);
-            mayBeDone = answer.state == ReloadAnswer::State::NoAnswer;
-            // One that the driver couldn't save is written below
-            if (answer.state != ReloadAnswer::State::Applied || !answer.result.saved.value_or(false)) continue;
-            change->print();
-            return finishChange(answer) ? kOk : kFailed;
-        }
-        if (!saveStreams(change->after, *lock)) return kFailed;
-        lock.reset();
-        change->print();
-        return !applies || applyChange(change->after, PtpStep::None, !warned) ? kOk : kFailed;
-    }
+/// Makes the change on this Mac, see changeStreams(). The exit code.
+int makeChange(const ChangeMaker& make, bool applies) {
+    std::unique_ptr<ConfigLock> held;
+    ChangeSteps steps;
+    steps.revision = driverListRevision;
+    steps.lock = [&held] { return (held = lockStreams()) != nullptr; };
+    steps.unlock = [&held] { held.reset(); };
+    steps.load = loadStreamsToChange;
+    steps.save = [&held](const std::vector<SavedStreamEntry>& entries) { return saveStreams(entries, *held); };
+    steps.warn = warnOfLongerPackets;
+    steps.ask = changeDriver;
+    steps.finish = [](const ReloadAnswer& answer) { return finishChange(answer); };
+    steps.apply = [](const std::vector<SavedStreamEntry>& entries, bool warns) {
+        return applyChange(entries, PtpStep::None, warns);
+    };
+    return changeStreams(make, applies, steps, std::cout) ? kOk : kFailed;
 }
 
 // ---------------------------------------------------------------------------
@@ -1024,7 +997,7 @@ int addAnnounced(const Args& args) {
             std::cout << playText(problems) << std::flush;
         }};
     };
-    return changeStreams(make, !args.has("--no-restart"));
+    return makeChange(make, !args.has("--no-restart"));
 }
 
 int browseCommand(const Args& args) {
@@ -1099,7 +1072,7 @@ int add(const Args& args) {
             printOwnSound(entries, added);
         }};
     };
-    return changeStreams(make, !args.has("--no-restart"));
+    return makeChange(make, !args.has("--no-restart"));
 }
 
 int remove(const Args& args) {
@@ -1109,23 +1082,11 @@ int remove(const Args& args) {
     }
     if (!checkGroups(args.positional)) return kUsage;
     if (needsRoot()) return kFailed;
-    size_t removed = 0;
-    std::vector<SavedStreamEntry> left;
-    const auto make = [&](std::vector<SavedStreamEntry> saved, bool mayBeDone) -> std::optional<StreamsChange> {
-        size_t found = 0;
-        left = Setup::removeStreams(saved, args.positional[0], &found);
-        if (found == 0 && !mayBeDone) {
-            std::cerr << "no stream on " << args.positional[0] << std::endl;
-            return std::nullopt;
-        }
-        if (found > 0) removed = found;
-        return StreamsChange{saved, left, [&removed] {
-            std::cout << "removed  " << removed << (removed == 1 ? " stream" : " streams") << std::endl;
-        }};
-    };
+    Removal removal;
+    const auto make = removalOf(args.positional[0], removal, std::cout, std::cerr);
     const bool applies = !args.has("--no-restart");
-    if (const int code = changeStreams(make, applies); code != kOk) return code;
-    const std::string silent = silentOutputText(left, driverState().isDefaultOutput.value_or(false), applies);
+    if (const int code = makeChange(make, applies); code != kOk) return code;
+    const std::string silent = silentOutputText(removal.left, driverState().isDefaultOutput.value_or(false), applies);
     if (!silent.empty()) std::cout << "output   " << silent << std::endl;
     return kOk;
 }

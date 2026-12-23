@@ -725,7 +725,8 @@ void AES67Device::TakeRequests() {
         AES67_NOTICEF("Control channel: read only, there is no key for changes: %s", made.problem.c_str());
         return;
     }
-    controlChannel_.takeRequests({std::move(made.key), {Control::kReloadCommand, Control::kAddCommand, Control::kRemoveCommand},
+    controlChannel_.takeRequests({std::move(made.key),
+                                  {Control::kReloadCommand, Control::kAddCommand, Control::kRemoveCommand},
                                   [this](const std::string& json, uint64_t revision) { return RunRequest(json, revision); },
                                   [this] { halNotifier_.post(kNoticeResults); }});
 }
@@ -753,9 +754,11 @@ Control::CommandResult AES67Device::RunRequest(const std::string& json, uint64_t
 }
 
 Control::CommandResult AES67Device::AddStreams(const Control::AddRequest& request) {
-    const std::string address = NetworkInterfaceDetection::resolveIPv4Address(request.networkInterface);
+    const auto addressFor = [&request](const std::string& destination) {
+        return NetworkInterfaceDetection::resolveIPv4Address(request.networkInterface, destination);
+    };
     const auto added = streamManager_->addStreams([&](const std::vector<SavedStreamEntry>& existing, double rate) {
-        return planStreams(request, existing, {static_cast<uint32_t>(std::lround(rate)), address});
+        return planStreams(request, existing, {static_cast<uint32_t>(std::lround(rate)), addressFor});
     });
     // No lock is held here: Core Audio may read any property from inside SetLatencyAsync()
     if (!added.refusal) UpdateOutputLatency(true);

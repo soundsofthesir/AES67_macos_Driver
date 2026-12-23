@@ -18,7 +18,7 @@ namespace {
 constexpr auto kLookAgainAfter = std::chrono::milliseconds(100);
 constexpr int kLooks = 100;           // 10 s
 constexpr size_t kMaxReason = 512;    // of the driver's text
-constexpr size_t kMaxSetting = 64;    // of a setting's name
+constexpr size_t kMaxSetting = 64;    // of a setting's name, or an address
 
 using State = ReloadAnswer::State;
 
@@ -36,6 +36,25 @@ bool readStreams(const JsonValue* json, Control::CommandResult::Streams& streams
            read("notLoaded", streams.notLoaded) && read("unreadable", streams.unreadable);
 }
 
+/// Reads what tells the new streams of a result apart.
+std::vector<Control::AddedStream> readAdded(const JsonValue* json) {
+    std::vector<Control::AddedStream> added;
+    if (!json || !json->asArray()) return added;
+    for (const auto& item : *json->asArray()) {
+        const JsonValue* const id = item.find("streamID");
+        const JsonValue* const group = item.find("connectionAddress");
+        const JsonValue* const port = item.find("port");
+        const auto number = port ? port->asUInt64() : std::nullopt;
+        if (!id || !id->asString() || !group || !group->asString() || !number || *number > UINT16_MAX) continue;
+        Control::AddedStream stream;
+        stream.id = StreamID(*id->asString());
+        stream.group = forLog(*group->asString(), kMaxSetting);
+        stream.port = static_cast<uint16_t>(*number);
+        if (!stream.id.isNull()) added.push_back(std::move(stream));
+    }
+    return added;
+}
+
 ReloadAnswer readResult(const JsonValue& json) {
     const JsonValue* const applied = json.find("applied");
     if (!applied || !applied->asBool()) return failed(State::NoAnswer, "the driver's result can't be read");
@@ -50,6 +69,9 @@ ReloadAnswer readResult(const JsonValue& json) {
     Control::CommandResult::Streams streams;
     if (readStreams(json.find("streams"), streams)) answer.result.streams = streams;
     if (const JsonValue* const saved = json.find("saved")) answer.result.saved = saved->asBool();
+    const JsonValue* const saveProblem = json.find("saveProblem");
+    if (saveProblem && saveProblem->asString()) answer.result.saveProblem = forLog(*saveProblem->asString(), kMaxReason);
+    answer.result.added = readAdded(json.find("added"));
     const JsonValue* const settings = json.find("needsRestart");
     if (settings && settings->asArray()) {
         for (const auto& setting : *settings->asArray()) {
@@ -120,7 +142,8 @@ ReloadAnswer askDriver(const ReloadSources& sources, const std::string& command,
         if (i > 0) sources.sleep(kLookAgainAfter);
         if (const auto answer = findResult(sources.read(Control::kRequestsPropertySelector), id)) return *answer;
     }
-    return failed(State::NoAnswer, "the driver gave no result within 10 s, so it isn't known whether it read the file");
+    return failed(State::NoAnswer, std::string("the driver gave no result within 10 s, so it isn't known whether it ") +
+                                       (command == Control::kReloadCommand ? "read the file" : "made the change"));
 }
 
 std::vector<std::string> reloadLines(const Control::CommandResult& result) {
