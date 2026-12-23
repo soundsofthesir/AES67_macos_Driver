@@ -4443,8 +4443,8 @@ void testSendStreamsMustFitOnePacket() {
     CHECK(cdInfo && cdInfo->multicast.ttl == kHostOnly.ttl, "and the TTL it was created with");
     CHECK(cdInfo && cdInfo->source.port == testPort(25320) && cdInfo->source.ip.empty(),
           "and its source port, with no source address");
-    CHECK(cdInfo && cdInfo->ptp.domain == 0 && cdInfo->description.empty() && !cdInfo->isConnected,
-          "and PTP domain 0, no description and no connection");
+    CHECK(cdInfo && cdInfo->ptp.domain == 0 && cdInfo->description.empty() && cdInfo->isConnected,
+          "and PTP domain 0 and no description, and it is connected while it runs");
     CHECK(manager.removeStream(cd), "and is removed");
 
     CHECK(manager.setDeviceSampleRate(48000), "back to 48 kHz");
