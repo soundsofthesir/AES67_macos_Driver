@@ -10,6 +10,7 @@ A free, open-source driver that sends and receives AES67 network audio on a Mac.
 
 - **Tried on real equipment:** one channel each way with Riedel gear, with PTP, in runs of about 15 minutes. That was before the first release.
 - **0.1.0-alpha.6:** installed on one Apple Silicon Mac with macOS 27. An app played through the device normally, with no network stream running.
+- **Tried only in virtual machines:** the changes to streams in the Manager app, and the fix for a fault of 0.1.0-alpha.5 and 0.1.0-alpha.6 that stopped the sound while a stream was received.
 - **Not tried:** Dante and RAVENNA devices, streams of more than one channel on real equipment, runs of several hours, and the driver on Intel Macs, macOS 13 or macOS 14.
 
 [What has been tested](Docs/TestStatus.md) has the details.
@@ -21,7 +22,7 @@ You need macOS 13 or later, on Apple Silicon or Intel.
 1. If you are updating, read [Updating](#updating) first.
 2. Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It is signed and notarized. Core Audio restarts at the end, so all sound on the Mac stops for a moment.
 
-The package installs the driver, the `aes67ctl` command, the `aes67driver-report` command that collects files for a bug report, and a background service that keeps send streams running. Leave that service on in System Settings > General > Login Items & Extensions, or send streams can lose packets. To remove it all, run `sudo aes67driver-uninstall`.
+The package installs the driver, the AES67 Manager app (after 0.1.0-alpha.6), the `aes67ctl` command, the `aes67driver-report` command that collects files for a bug report, and a background service that keeps send streams running. Leave that service on in System Settings > General > Login Items & Extensions, or send streams can lose packets. To remove it all, run `sudo aes67driver-uninstall`.
 
 To hear about new releases, open the [project on GitHub](https://github.com/soundsofthesir/AES67_macos_Driver), choose Watch > Custom > Releases, and GitHub tells you about each one. `aes67ctl version` shows which release you have, in versions after 0.1.0-alpha.6. That one is build 24.
 
@@ -33,7 +34,19 @@ From 0.1.0-alpha.5 or earlier, also read [these points](Docs/StreamSetup.md#upda
 
 ## Setting up a stream
 
-You set up streams with `aes67ctl` in Terminal. Connect the Mac to the AES67 network by cable.
+Connect the Mac to the AES67 network by cable. Most AES67 devices play a stream only if they share a PTP clock with its sender, so turn on a PTP master in a mixing desk or another audio device.
+
+### With AES67 Manager
+
+Releases after 0.1.0-alpha.6 have this app in the Applications folder. Only an administrator of the Mac can change streams.
+
+1. Open it. With nothing set up yet, it asks for the network and the clock. "Set up" needs your password and restarts Core Audio.
+2. **To receive,** click "Add" beside Receive. Choose a stream under "On the network" and click its "Add". Then choose "AES67 Device" as the input in your recording app.
+3. **To send,** click "Add" beside Send, check the name, the channels and the sound, and click "Start sending". "All Mac sound" makes "AES67 Device" the Mac's output, so the Mac's own speakers go quiet. Turn down the receiving equipment first, because the device's volume starts at 0 dB.
+
+To change the network, the clock or the receive latency later, open the app's Settings.
+
+### With aes67ctl in Terminal
 
 1. Find the name of the network port. Run `networksetup -listallhardwareports` and look for `Device:` under your Ethernet adapter. The examples use `en0`, which is often Wi-Fi on a MacBook.
 2. Check the Mac, and fix any line that starts with `FAIL`:
@@ -42,9 +55,8 @@ You set up streams with `aes67ctl` in Terminal. Connect the Mac to the AES67 net
    aes67ctl doctor --interface en0
    ```
 
-3. Turn on a PTP master in a mixing desk or another audio device. Most AES67 devices play a stream only if they share a PTP clock with its sender.
-4. Send or receive, as below. Turning PTP on restarts Core Audio.
-5. Run `aes67ctl status`. It shows whether PTP is locked, and the packets and level of each stream.
+3. Send or receive, as below. Turning PTP on restarts Core Audio.
+4. Run `aes67ctl status`. It shows whether PTP is locked, and the packets and level of each stream.
 
 **To send the Mac's sound,** pick a multicast address that nothing else uses. For Dante it has to start with 239.69 by default.
 
@@ -107,7 +119,6 @@ The Mac can be the master with `--ptp-grandmaster`. Don't use this if one of you
 - PTP can say that it is locked while the Mac's time is more than 0.1 ms off, mostly for seconds and sometimes for minutes.
 - Each change to PTP restarts Core Audio, which stops all sound on the Mac for a moment. So does each change to the streams in releases up to 0.1.0-alpha.6. Restart as rarely as you can.
 - The Mac doesn't go to sleep on its own while a send stream is set up.
-- There is no app to control the driver yet, only `aes67ctl`.
 - Some apps can't open a device with 128 channels.
 
 The [full list](Docs/TestStatus.md#known-limitations) has the numbers and the less common ones. The [roadmap](Docs/Roadmap.md) says what is planned.

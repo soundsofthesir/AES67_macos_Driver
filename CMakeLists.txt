@@ -305,6 +305,9 @@ if(APPLE)
         VERBATIM
     )
     add_dependencies(installer AES67Driver aes67ctl)
+    if(TARGET ManagerApp)
+        add_dependencies(installer ManagerApp)
+    endif()
 
     # The .pkg installs both here too
     install(PROGRAMS Installer/uninstall.sh

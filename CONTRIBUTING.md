@@ -29,7 +29,7 @@ Install from the build directory. This copies the driver, `aes67ctl` and the Man
 sudo cmake --install .
 ```
 
-`Installer/build-installer.sh --build` builds the same install as a .pkg, without the Manager app. [Installer/README.md](Installer/README.md) covers signing and notarization.
+`Installer/build-installer.sh --build` builds the same install as a .pkg. [Installer/README.md](Installer/README.md) covers signing and notarization.
 
 Without a Mac you can still build and run the tests that don't need Core Audio, on Linux. `Tests/Linux/run-portable-tests.sh` names the packages it needs at the top.
 
@@ -94,7 +94,7 @@ Tests/           Test suites
 Docs/            Design plan and investigation write-ups
 Installer/       Installer package scripts
 Examples/        Channel mapper and SDP parser examples
-ManagerApp/      SwiftUI app (shows the driver's status, read only); Docs/Translation.md says how to translate it
+ManagerApp/      SwiftUI app (shows and changes streams and settings); Docs/Translation.md says how to translate it
 ```
 
 ## Testing tools

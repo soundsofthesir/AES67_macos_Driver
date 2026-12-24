@@ -2,17 +2,18 @@
 #
 # build-installer.sh
 # Builds the .pkg that installs the driver, aes67ctl, aes67driver-report, the
-# uninstaller and the keepalive LaunchDaemon (the daemon is written by
-# scripts/configure-driver).
+# uninstaller, the Manager app and the keepalive LaunchDaemon (the daemon is
+# written by scripts/configure-driver).
 #
 #   ./build-installer.sh            package what is already built
 #   ./build-installer.sh --build    rebuild first (incrementally)
 #
 # It packages what is in build/. DRIVER_BUILD_PATH and CTL_BUILD_PATH name a
 # driver and an aes67ctl built elsewhere; CMake's installer target sets them.
+# ManagerApp/build.sh always builds the app in ManagerApp/.
 #
 # Signing is automatic when the keychain has the certificates:
-#   "Developer ID Application"  signs the driver and aes67ctl
+#   "Developer ID Application"  signs the driver, aes67ctl and the Manager app
 #   "Developer ID Installer"    signs the .pkg
 # Set DEVELOPER_ID_APP / DEVELOPER_ID_INSTALLER to pick one when there are
 # several. Notarization runs when NOTARY_PROFILE names a profile made with
@@ -33,6 +34,9 @@ SCRIPTS_DIR="$SCRIPT_DIR/scripts"
 DRIVER_NAME="AES67Driver.driver"
 DRIVER_BUILD_PATH="${DRIVER_BUILD_PATH:-$BUILD_DIR/$DRIVER_NAME}"
 CTL_BUILD_PATH="${CTL_BUILD_PATH:-$BUILD_DIR/aes67ctl}"
+APP_NAME="AES67Manager.app"
+APP_BUILD_PATH="$PROJECT_ROOT/ManagerApp/$APP_NAME"
+APP_PAYLOAD_PATH="$PAYLOAD_DIR/Applications/$APP_NAME"
 
 PACKAGE_ID="com.aes67.driver"
 VERSION="$(tr -d '[:space:]' < "$PROJECT_ROOT/VERSION.txt")"
@@ -46,6 +50,25 @@ RESOURCES_DIR="$OUTPUT_DIR/resources"
 
 fail() { echo "ERROR: $1" >&2; exit 1; }
 
+# The Manager app belongs to the driver in the same package: same version, and
+# the same Macs
+check_app() {
+    local binary="$APP_BUILD_PATH/Contents/MacOS/AES67Manager" plist="$APP_BUILD_PATH/Contents/Info.plist"
+    local arch minimum app_version
+    [ -x "$binary" ] || fail "Manager app not found at $APP_BUILD_PATH (run with --build)"
+    for arch in arm64 x86_64; do
+        lipo "$binary" -verify_arch "$arch" ||
+            fail "not a universal (arm64 and x86_64) binary: $binary"
+    done
+    minimum="$(xcrun vtool -show-build "$binary" | awk '/minos/ {print $2}' | sort -u | paste -sd ' ' -)" ||
+        fail "cannot read the minimum macOS of $binary"
+    [ "$minimum" = "13.0" ] || fail "minimum macOS is ${minimum:-unknown}, expected 13.0: $binary"
+    app_version="$(plutil -extract CFBundleShortVersionString raw "$plist")-build.$(plutil -extract CFBundleVersion raw "$plist")" ||
+        fail "cannot read the version of $APP_BUILD_PATH"
+    [ "$app_version" = "$VERSION" ] ||
+        fail "the Manager app is $app_version, VERSION.txt says $VERSION (run with --build)"
+}
+
 # First valid identity whose name starts with $1, or "". $2 is an optional
 # find-identity policy (-p codesigning); installer certificates need none.
 find_identity() {
@@ -58,6 +81,7 @@ find_identity() {
 if [ "${1:-}" = "--build" ]; then
     cmake -S "$PROJECT_ROOT" -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release
     cmake --build "$BUILD_DIR" --target AES67Driver aes67ctl
+    "$PROJECT_ROOT/ManagerApp/build.sh" --force
 fi
 
 [ -d "$DRIVER_BUILD_PATH" ] || fail "driver not found at $DRIVER_BUILD_PATH (run with --build)"
@@ -76,6 +100,7 @@ for binary in "$DRIVER_BUILD_PATH/Contents/MacOS/AES67Driver" "$CTL_BUILD_PATH";
     [ "$minimum" = "13.0" ] ||
         fail "minimum macOS is ${minimum:-unknown}, expected 13.0: $binary (delete CMakeCache.txt in its build directory and rebuild)"
 done
+check_app
 for s in preinstall postinstall configure-driver; do
     [ -x "$SCRIPTS_DIR/$s" ] || fail "installer script missing or not executable: $SCRIPTS_DIR/$s"
 done
@@ -93,9 +118,11 @@ echo "Packaging $PACKAGE_ID $PACKAGE_VERSION"
 # Payload mirrors the install locations.
 chmod -R u+w "$PAYLOAD_DIR" 2>/dev/null || true
 rm -rf "$OUTPUT_DIR" "$PAYLOAD_DIR"
-mkdir -p "$OUTPUT_DIR" "$PAYLOAD_DIR/Library/Audio/Plug-Ins/HAL" "$PAYLOAD_DIR/usr/local/bin"
+mkdir -p "$OUTPUT_DIR" "$PAYLOAD_DIR/Library/Audio/Plug-Ins/HAL" "$PAYLOAD_DIR/usr/local/bin" \
+    "$PAYLOAD_DIR/Applications"
 cp -R "$DRIVER_BUILD_PATH" "$PAYLOAD_DIR/Library/Audio/Plug-Ins/HAL/$DRIVER_NAME"
 cp "$CTL_BUILD_PATH" "$PAYLOAD_DIR/usr/local/bin/aes67ctl"
+cp -R "$APP_BUILD_PATH" "$APP_PAYLOAD_PATH"
 cp "$SCRIPT_DIR/uninstall.sh" "$PAYLOAD_DIR/usr/local/bin/aes67driver-uninstall"
 install -m 755 "$PROJECT_ROOT/Tools/hardware-report.sh" "$PAYLOAD_DIR/usr/local/bin/aes67driver-report"
 # Drop quarantine and other extended attributes. com.apple.provenance is
@@ -110,6 +137,8 @@ if [ -n "$APP_ID" ]; then
         codesign --force --options runtime --timestamp --sign "$APP_ID" "$target"
         codesign --verify --strict "$target"
     done
+    codesign --force --options runtime --timestamp --sign "$APP_ID" "$APP_PAYLOAD_PATH"
+    codesign --verify --deep --strict "$APP_PAYLOAD_PATH"
 fi
 
 pkgbuild \
@@ -152,7 +181,7 @@ fi
 
 echo ""
 echo "Package: $FINAL_PKG"
-pkgutil --payload-files "$FINAL_PKG" | grep -E 'aes67ctl$|\.driver$'
+pkgutil --payload-files "$FINAL_PKG" | grep -E 'aes67ctl$|\.driver$|\.app$'
 if [ -z "$INSTALLER_ID" ]; then
     echo "UNSIGNED: no Developer ID Installer certificate in the keychain."
 elif [ -z "${NOTARY_PROFILE:-}" ]; then

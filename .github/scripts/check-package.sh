@@ -26,6 +26,8 @@ esac
 files="$(pkgutil --payload-files "$pkg")"
 for expected in \
     "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver" \
+    "/Applications/AES67Manager.app/Contents/MacOS/AES67Manager" \
+    "/Applications/AES67Manager.app/Contents/Resources/en.lproj/Localizable.strings" \
     "/usr/local/bin/aes67ctl" \
     "/usr/local/bin/aes67driver-uninstall" \
     "/usr/local/bin/aes67driver-report"; do
@@ -44,6 +46,16 @@ for command in aes67ctl aes67driver-uninstall aes67driver-report; do
     grep -Fxq -- "./usr/local/bin/$command"$'\t100755\t0\t0' <<<"$modes" ||
         fail "$command is not owned by root:wheel with mode 755"
 done
+# Every user can open the app, and only root can change it
+app="./Applications/AES67Manager.app"
+for entry in "$app"$'\t40755\t0\t0' "$app/Contents/MacOS/AES67Manager"$'\t100755\t0\t0'; do
+    grep -Fxq -- "$entry" <<<"$modes" || fail "the Manager app is not owned by root:wheel with mode 755"
+done
+# With a bundle in <relocate>, Installer puts the new one where it finds another
+# copy, for example in a build folder, and not where the package says
+relocated="$(sed -n '/<relocate>/,/<\/relocate>/p' "$expanded/pkg/AES67Driver.pkg/PackageInfo")"
+[[ "$relocated" != *"<bundle "* ]] ||
+    fail "the package installs a bundle somewhere else if it finds another copy"
 [ -f "$expanded/pkg/Distribution" ] || fail "expanded package has no Distribution"
 # The receipt gets this version. Without the build number, every release of 0.1.0
 # looks the same to macOS and to an MDM (#175).
@@ -72,4 +84,4 @@ if grep -Eq '<key>Standard(Out|Error)Path</key>' "$scripts/configure-driver"; th
     fail "the keepalive service names an output file, so it can't start when that file is missing"
 fi
 
-echo "package $pkg contains the driver, aes67ctl, the uninstaller, the report command, the install scripts and the licenses"
+echo "package $pkg contains the driver, the Manager app, aes67ctl, the uninstaller, the report command, the install scripts and the licenses"

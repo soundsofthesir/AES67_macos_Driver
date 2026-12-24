@@ -1,6 +1,6 @@
 # Setting up streams
 
-This is the reference for `aes67ctl`, the command that sets up streams. The [README](../README.md#setting-up-a-stream) has a short start for one stream. `aes67ctl help` lists every option.
+This is the reference for `aes67ctl`, the command that sets up streams. The [README](../README.md#setting-up-a-stream) has a short start for one stream, also with the Manager app. `aes67ctl help` lists every option.
 
 `aes67ctl` sets up streams without editing JSON. `en0` in these examples is often Wi-Fi on a MacBook: run `networksetup -listallhardwareports` and use the `Device:` name under your AES67 network's port instead.
 

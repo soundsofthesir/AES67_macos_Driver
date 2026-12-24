@@ -49,6 +49,13 @@ cp -R "$ROOT/Installer" "$ROOT/LICENSE" "$WORK/src/"
 mkdir "$WORK/src/Tools"
 cp "$ROOT/Tools/hardware-report.sh" "$WORK/src/Tools/"
 echo "9.8.7-build.65" > "$WORK/src/VERSION.txt"
+APP="$WORK/src/ManagerApp/AES67Manager.app/Contents"
+mkdir -p "$APP/MacOS" "$APP/Resources/en.lproj"
+cp "$WORK/elsewhere/aes67ctl" "$APP/MacOS/AES67Manager"
+touch "$APP/Resources/en.lproj/Localizable.strings"
+cp "$ROOT/ManagerApp/Resources/Info.plist" "$APP/"
+plutil -insert CFBundleShortVersionString -string 9.8.7 "$APP/Info.plist"
+plutil -insert CFBundleVersion -string 65 "$APP/Info.plist"
 
 build() {
     OUT=$(cd "$WORK/src" && env -u DEVELOPER_ID_APP -u DEVELOPER_ID_INSTALLER -u NOTARY_PROFILE -u REQUIRE_SIGNING \
@@ -89,6 +96,23 @@ cp "$WORK/needs-14" "$WORK/Newer.driver/Contents/MacOS/AES67Driver"
 build DRIVER_BUILD_PATH="$WORK/Newer.driver" CTL_BUILD_PATH="$WORK/elsewhere/aes67ctl"
 [ "$STATUS" -ne 0 ] || fail "packaged a driver that needs macOS 14" "$OUT"
 grep -q "minimum macOS is 14.0, expected 13.0: .*Newer.driver" <<<"$OUT" || fail "did not name the newer driver" "$OUT"
+
+echo "It refuses a Manager app that is missing, not universal, too new or of another version (#38)"
+refusesApp() {  # <what it says>
+    build DRIVER_BUILD_PATH="$WORK/elsewhere/AES67Driver.driver" CTL_BUILD_PATH="$WORK/elsewhere/aes67ctl"
+    { [ "$STATUS" -ne 0 ] && grep -q "$1" <<<"$OUT"; } || fail "did not refuse with: $1" "$OUT"
+}
+cp "$WORK/arm64-only" "$APP/MacOS/AES67Manager"
+refusesApp "not a universal .*AES67Manager"
+cp "$WORK/needs-14" "$APP/MacOS/AES67Manager"
+refusesApp "minimum macOS is 14.0, expected 13.0: .*AES67Manager"
+cp "$WORK/elsewhere/aes67ctl" "$APP/MacOS/AES67Manager"
+plutil -replace CFBundleVersion -string 64 "$APP/Info.plist"
+refusesApp "the Manager app is 9.8.7-build.64, VERSION.txt says 9.8.7-build.65"
+plutil -replace CFBundleVersion -string 65 "$APP/Info.plist"
+mv "$WORK/src/ManagerApp" "$WORK/no-app"
+refusesApp "Manager app not found"
+mv "$WORK/no-app" "$WORK/src/ManagerApp"
 
 echo "It packages build/ when it is given nothing, and fails when that is missing"
 build

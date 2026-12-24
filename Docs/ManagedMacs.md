@@ -14,7 +14,7 @@ This page is for administrators who install the driver with a device management 
    installer -pkg AES67Driver-VERSION.pkg -target /
    ```
 
-   If your MDM has an "install as managed" option, turn it off. It counts only apps in `/Applications`, and the package has none.
+   If your MDM has an "install as managed" option, turn it off. It counts only apps in `/Applications`, which would be the Manager app and not the driver.
 4. [Check the Mac](#checking-a-mac).
 5. Ask each user to allow the microphone for the recording app. Without it the app records silence. A privacy profile can't allow it, only deny it.
 
@@ -116,6 +116,6 @@ As root:
 /usr/local/bin/aes67driver-uninstall --yes
 ```
 
-It asks nothing, removes the driver, its commands and the background service, and restarts Core Audio. The settings stay, and so does the Manager app if someone installed it. To remove the settings too, add `--remove-settings`. That deletes the whole settings folder with everything in it. If a user runs it with `sudo`, it also deletes that user's Manager app settings.
+It asks nothing, removes the driver, its commands and the background service, and restarts Core Audio. The settings stay, and so does the Manager app, which you can delete from `/Applications`. To remove the settings too, add `--remove-settings`. That deletes the whole settings folder with everything in it. If a user runs it with `sudo`, it also deletes that user's Manager app settings.
 
 The releases up to 0.1.0-alpha.6 don't have these options. Their uninstaller asks, and without anyone to answer it exits with 1 and removes nothing.
