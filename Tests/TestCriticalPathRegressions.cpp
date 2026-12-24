@@ -683,6 +683,30 @@ void testDeviceClockFromMediaClock() {
           "zero timestamp should land exactly on the device's MediaClock");
     CHECK(seed == clock.generation, "seed should be the MediaClock generation");
 
+    // PTP corrects the rate within a period: Core Audio must not get the same
+    // sample time with another host time. A correction this large moves the
+    // period's start by more than a tick after 1 ms already
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    CHECK(device->GetZeroTimeStamp(device->GetID(), 0, &sampleTime, &hostTime, &seed) == kAudioHardwareNoError,
+          "GetZeroTimeStamp should succeed before the correction");
+    auto& steered = const_cast<MediaClock&>(device->GetMediaClock());
+    int compared = 0;
+    for (int i = 0; i < 40; ++i) {
+        steered.setRate(hostTimeNow(), clock.samplesPerTick * (i % 2 == 0 ? 1.01 : 0.99));
+        Float64 sampleAgain = -1;
+        UInt64 hostAgain = 0;
+        UInt64 seedAgain = 0;
+        device->GetZeroTimeStamp(device->GetID(), 0, &sampleAgain, &hostAgain, &seedAgain);
+        if (sampleAgain == sampleTime) {
+            ++compared;
+            CHECK(hostAgain == hostTime, "a corrected rate should not move the period that Core Audio already has");
+        }
+        sampleTime = sampleAgain;
+        hostTime = hostAgain;
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(compared > 20, "most corrections should fall within a period");
+
     // Rate change: new timeline (seed) at the new rate
     device->StopIO(device->GetID(), 0);
     device->GetStreamManager()->removeAllStreams();

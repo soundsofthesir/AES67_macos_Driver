@@ -593,6 +593,64 @@ void testZeroTimeStamps() {
           "a step should move device time by the step size");
 }
 
+// PTP corrects the rate several times in a period. Worked out again, the period
+// that Core Audio already has would then start at another host time
+void testZeroTimeStampIsKeptForItsPeriod() {
+    std::cout << "Device zero timestamps while the rate is corrected" << std::endl;
+
+    constexpr uint32_t kPeriod = 16384;
+    constexpr uint64_t kTick = 256000;             // an IO cycle of 512 samples at 24 MHz
+    constexpr uint64_t kCorrection = 3000000;      // 125 ms
+    constexpr uint64_t kEnd = 60 * 24000000ULL;    // a minute
+    MediaClock clock;
+    clock.reset(1000, int64_t{1} << 46, kSamplesPerTick48k);
+    ZeroTimeStampKeeper keeper;
+
+    int moved = 0, wouldMove = 0, backwards = 0, skipped = 0, periods = 0;
+    double furthestOff = 0.0;
+    ZeroTimeStamp kept = keeper.at(clock.snapshot(), 1000, kPeriod);
+    ZeroTimeStamp fresh = kept;
+    uint64_t nextCorrection = 1000 + kCorrection;
+    for (uint64_t host = 1000; host < kEnd; host += kTick) {
+        if (host >= nextCorrection) {
+            const bool up = (nextCorrection / kCorrection) % 2 == 0;
+            clock.setRate(host, kSamplesPerTick48k * (up ? 1.00005 : 0.99999));
+            nextCorrection += kCorrection;
+        }
+        const auto snap = clock.snapshot();
+        const ZeroTimeStamp again = zeroTimeStampAt(snap, host, kPeriod);
+        const ZeroTimeStamp zts = keeper.at(snap, host, kPeriod);
+        wouldMove += again.sampleTime == fresh.sampleTime && again.hostTime != fresh.hostTime;
+        moved += zts.sampleTime == kept.sampleTime && zts.hostTime != kept.hostTime;
+        backwards += zts.sampleTime < kept.sampleTime || zts.hostTime < kept.hostTime;
+        if (zts.sampleTime > kept.sampleTime) {
+            ++periods;
+            skipped += zts.sampleTime - kept.sampleTime != kPeriod;
+            // The correction arrives with the next period, in full: nothing adds up
+            const double off = static_cast<double>(static_cast<int64_t>(zts.hostTime - again.hostTime));
+            furthestOff = std::max(furthestOff, std::fabs(off));
+        }
+        kept = zts;
+        fresh = again;
+    }
+    CHECK(wouldMove > 100, "the test should correct the rate within periods (got " << wouldMove << ")");
+    CHECK(moved == 0, "one sample time should never come with two host times (got " << moved << ")");
+    CHECK(backwards == 0, "kept zero timestamps should never go backwards");
+    CHECK(periods > 170 && skipped == 0, "every period should come, once");
+    CHECK(furthestOff == 0.0, "a new period should start where the corrected clock has it (off by " << furthestOff << ")");
+
+    // A new timeline takes over at once, also at the same or an earlier sample time
+    const uint64_t stepAt = kEnd;
+    clock.step(stepAt, -4 * static_cast<int64_t>(kPeriod));
+    ZeroTimeStamp stepped = keeper.at(clock.snapshot(), stepAt, kPeriod);
+    CHECK(stepped.seed == clock.snapshot().generation && stepped.sampleTime < kept.sampleTime,
+          "a step back should reach Core Audio with its new seed");
+    clock.reset(stepAt, 5, kSamplesPerTick48k * 2);
+    stepped = keeper.at(clock.snapshot(), stepAt, kPeriod);
+    CHECK(stepped.sampleTime == 0.0 && stepped.hostTime == stepAt && stepped.seed == clock.snapshot().generation,
+          "a new timeline should start with its own first period");
+}
+
 } // namespace
 
 int main() {
@@ -604,6 +662,7 @@ int main() {
     testSnapshotWithAStalledWriter();
     testTimelineOrigin();
     testZeroTimeStamps();
+    testZeroTimeStampIsKeptForItsPeriod();
     testBufferReadWrite();
     testBufferReportsFurthestRead();
     testBufferWraparoundAndStaleLaps();
