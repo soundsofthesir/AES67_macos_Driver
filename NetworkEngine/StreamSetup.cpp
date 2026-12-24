@@ -686,13 +686,20 @@ std::vector<SavedStreamEntry> removeStreams(const std::vector<SavedStreamEntry>&
     return result;
 }
 
-std::string toFileText(const std::vector<SavedStreamEntry>& entries, const std::string& existing) {
+std::string toFileText(const std::vector<SavedStreamEntry>& entries, const std::string& existing,
+                       std::optional<double> latencyMs) {
     std::vector<JsonValue> raw;
     raw.reserve(entries.size());
     for (const auto& entry : entries) {
         raw.push_back(entry.raw);  // as written: fields this version doesn't know survive
     }
-    return StreamConfigManager::toJSON({}, raw, StreamConfigManager::fileSettings(existing));
+    JsonValue::Object settings = StreamConfigManager::fileSettings(existing);
+    if (latencyMs) {
+        const auto isLatency = [](const JsonValue::Member& setting) { return setting.key == "latencyMs"; };
+        settings.erase(std::remove_if(settings.begin(), settings.end(), isLatency), settings.end());
+        settings.push_back({"latencyMs", JsonValue::number(*latencyMs)});
+    }
+    return StreamConfigManager::toJSON({}, raw, settings);
 }
 
 std::optional<std::string> ptpFileText(const std::optional<std::string>& existing, const std::string& networkInterface,
@@ -729,6 +736,26 @@ std::optional<std::string> ptpFileTextGrandmaster(const std::optional<std::strin
     for (const auto& member : *old->asObject()) {
         if (!changed.find(member.key)) settings.add(member.key, member.value);
     }
+    return acceptedPtpText(settings, error);
+}
+
+std::optional<std::string> ptpFileTextWith(const std::optional<std::string>& existing, const PtpChange& change,
+                                           std::string* error) {
+    const auto old = existing ? ptpObject(*existing, error) : std::optional<JsonValue>(JsonValue::object());
+    if (!old) return std::nullopt;
+    JsonValue settings = JsonValue::object();
+    if (change.enabled) settings.add("enabled", JsonValue::boolean(*change.enabled));
+    if (change.networkInterface) settings.add("interface", JsonValue::string(*change.networkInterface));
+    if (change.domain) settings.add("domain", JsonValue::number(static_cast<uint64_t>(*change.domain)));
+    if (change.hybrid) settings.add("hybrid", JsonValue::boolean(*change.hybrid));
+    if (change.grandmaster) settings.add("grandmaster", JsonValue::boolean(*change.grandmaster));
+    const JsonValue changed = settings;
+    for (const auto& member : *old->asObject()) {
+        if (!changed.find(member.key)) settings.add(member.key, member.value);
+    }
+    const JsonValue* const enabled = settings.find("enabled");
+    // The driver doesn't use the rest while PTP is off, so a wrong value there stops nothing
+    if (!enabled || enabled->asBool() == false) return settings.dump() + "\n";
     return acceptedPtpText(settings, error);
 }
 

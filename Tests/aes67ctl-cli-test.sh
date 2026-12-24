@@ -277,6 +277,38 @@ ptpOnlyRun --no-ptp-grandmaster
 check "which it does" '[ $? -eq 0 ] && grep -q "\"grandmaster\": false" "$AES67_PTP_CONFIG_PATH" && ! grep -q "grandmaster" "$DIR/out"'
 cp "$DIR/ptp-off.json" "$AES67_PTP_CONFIG_PATH"
 
+# setup --keep, for the Settings of AES67 Manager (#27)
+cp "$AES67_CONFIG_PATH" "$DIR/kept.json"
+keepRun() { "$CTL" setup --keep --no-restart "$@" >"$DIR/out" 2>"$DIR/err"; }
+"$CTL" list >"$DIR/list"
+keepRun --latency 4.5
+check "a new latency leaves every stream and ptp.json" '[ $? -eq 0 ] && grep -q "\"latencyMs\": 4.5" "$AES67_CONFIG_PATH" && "$CTL" list | cmp -s - "$DIR/list" && [ "$(grep -v latencyMs "$AES67_CONFIG_PATH")" = "$(cat "$DIR/kept.json")" ] && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"'
+cp "$AES67_CONFIG_PATH" "$DIR/before.json"
+keepRun --ptp-domain 3
+check "a new domain leaves the rest of ptp.json and streams.json" '[ $? -eq 0 ] && [ "$(grep -v domain "$AES67_PTP_CONFIG_PATH" | sort)" = "$(grep -v domain "$DIR/ptp-off.json" | sort)" ] && grep -q "\"domain\": 3" "$AES67_PTP_CONFIG_PATH" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+check "and says that PTP is still off" 'grep -q "^ptp      off$" "$DIR/out"'
+cp "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-now.json"
+keepRun --interface gone0 --no-ptp-grandmaster --latency 8
+check "with an interface that has gone nothing is written, and stderr has the reason" '[ $? -eq 1 ] && grep -q "^gone0 not found$" "$DIR/err" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-now.json" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+keepRun --interface 'lo0;x' --latency 8
+check "an odd interface name is a usage error" '[ $? -eq 2 ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+keepRun --send 239.69.251.80 --latency 8
+check "a stream too" '[ $? -eq 2 ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+keepRun --no-ptp-grandmaster
+check "the clock from the network turns PTP on, on the same interface and domain" '[ $? -eq 0 ] && grep -q "\"enabled\": true" "$AES67_PTP_CONFIG_PATH" && grep -q "\"lo0\"" "$AES67_PTP_CONFIG_PATH" && grep -q "\"domain\": 3" "$AES67_PTP_CONFIG_PATH" && grep -q "\"grandmaster\": false" "$AES67_PTP_CONFIG_PATH"'
+sed 's/"latencyMs"/"clockSource": "mac", "latencyMs"/' "$DIR/before.json" >"$AES67_CONFIG_PATH"
+cp "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-now.json"
+keepRun --ptp-grandmaster
+check "PTP that clockSource keeps off isn't turned on" '[ $? -eq 1 ] && grep -q "PTP stays off: \"clockSource\" in streams.json is \"mac\"" "$DIR/err" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-now.json"'
+echo "not json" >"$AES67_CONFIG_PATH"
+keepRun --latency 4 --ptp-domain 9
+check "with a broken streams.json neither file changes" '[ $? -eq 1 ] && [ "$(cat "$AES67_CONFIG_PATH")" = "not json" ] && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-now.json"'
+rm "$AES67_CONFIG_PATH" "$AES67_PTP_CONFIG_PATH"
+keepRun --interface lo0 --no-ptp
+check "without files, PTP off writes a ptp.json that says so" '[ $? -eq 0 ] && grep -q "\"enabled\": false" "$AES67_PTP_CONFIG_PATH" && [ ! -e "$AES67_CONFIG_PATH" ]'
+cp "$DIR/kept.json" "$AES67_CONFIG_PATH"
+cp "$DIR/ptp-off.json" "$AES67_PTP_CONFIG_PATH"
+
 # 32 channels both ways, as in the README (#591)
 mv "$AES67_CONFIG_PATH" "$DIR/kept.json"
 setupRun --receive 239.69.248.1 --receive-channels 32

@@ -166,7 +166,9 @@ std::vector<SavedStreamEntry> removeStreams(const std::vector<SavedStreamEntry>&
 
 /// The file text for `entries`, in their order, with the settings that
 /// `existing`, the file's text now, has besides its streams ("latencyMs").
-std::string toFileText(const std::vector<SavedStreamEntry>& entries, const std::string& existing = "");
+/// With `latencyMs`, that one is new.
+std::string toFileText(const std::vector<SavedStreamEntry>& entries, const std::string& existing = "",
+                       std::optional<double> latencyMs = std::nullopt);
 
 /// ptp.json text for following PTP on `networkInterface`, with "dscp",
 /// "kernelSendTime", "grandmaster", "peerDelay", "expectedGrandmasters" and "servo" as
@@ -185,6 +187,24 @@ std::optional<std::string> ptpFileText(const std::optional<std::string>& existin
 std::optional<std::string> ptpFileTextGrandmaster(const std::optional<std::string>& existing,
                                                   const std::string& networkInterface, std::optional<uint8_t> domain,
                                                   bool hybrid, bool isOn, std::string* error);
+
+/// The fields of a ptp.json to change. One without a value stays as it is.
+struct PtpChange {
+    std::optional<bool> enabled;
+    std::optional<std::string> networkInterface;
+    std::optional<uint8_t> domain;
+    std::optional<bool> hybrid;
+    std::optional<bool> grandmaster;
+
+    bool isEmpty() const { return !enabled && !networkInterface && !domain && !hybrid && !grandmaster; }
+};
+
+/// `existing`, the text of a ptp.json (nullopt if there is no file), with only
+/// `change` made, and every other field as it is, also those this version
+/// doesn't know. nullopt with `error` set if `existing` isn't a JSON object, or
+/// if PTP is on in the result and the driver would refuse one of the values.
+std::optional<std::string> ptpFileTextWith(const std::optional<std::string>& existing, const PtpChange& change,
+                                           std::string* error);
 
 /// Whether two texts of a ptp.json have the same members. Their order and the
 /// spaces don't count. False if there was no file or it isn't JSON.

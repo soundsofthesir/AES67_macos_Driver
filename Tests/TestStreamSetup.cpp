@@ -652,6 +652,73 @@ void testPtpFileOff() {
     }
 }
 
+// #27: setup --keep, for the Settings of AES67 Manager
+void testPtpFileChange() {
+    std::cout << "one setting of ptp.json changes, and each other one stays" << std::endl;
+    const std::string before = R"({"enabled": true, "interface": "en0", "domain": 5, "hybrid": true, "dscp": 10,
+        "kernelSendTime": true, "grandmaster": true, "expectedGrandmasters": ["00-1D-C1-FF-FE-12-34-56"],
+        "servo": {"windowSeconds": 40.50}, "later": "x"})";
+    const auto old = JsonValue::parse(before);
+    struct Case {
+        PtpChange change;
+        std::vector<std::pair<std::string, std::string>> changed;
+    };
+    const std::vector<Case> cases = {
+        {{false, {}, {}, {}, {}}, {{"enabled", "false"}}},
+        {{{}, "en7", {}, {}, {}}, {{"interface", "\"en7\""}}},
+        {{{}, {}, 3, {}, {}}, {{"domain", "3"}}},
+        {{{}, {}, {}, false, {}}, {{"hybrid", "false"}}},
+        {{true, {}, {}, {}, false}, {{"grandmaster", "false"}}},
+        {{true, "en7", 0, false, false},
+         {{"interface", "\"en7\""}, {"domain", "0"}, {"hybrid", "false"}, {"grandmaster", "false"}}},
+    };
+    for (const auto& c : cases) {
+        std::string error;
+        const auto text = ptpFileTextWith(before, c.change, &error);
+        const auto now = text ? JsonValue::parse(*text) : std::nullopt;
+        CHECK(now && now->asObject()->size() == old->asObject()->size(), "written, with as many fields: " << error);
+        if (!now) continue;
+        for (const auto& member : *old->asObject()) {
+            std::string expected = member.value.dump(0);
+            for (const auto& [key, value] : c.changed) {
+                if (key == member.key) expected = value;
+            }
+            const JsonValue* const field = now->find(member.key);
+            CHECK(field && field->dump(0) == expected, member.key << " is " << expected << " in " << *text);
+        }
+    }
+    std::string error;
+    const auto fresh = ptpFileTextWith(std::nullopt, {false, "en7", {}, {}, {}}, &error);
+    CHECK(fresh && !Ptp::Settings::parse(*fresh, &error).enabled && error.empty() &&
+              fresh->find("\"en7\"") != std::string::npos,
+          "a new file, with PTP off, keeps the interface");
+    error.clear();
+    CHECK(!ptpFileTextWith(R"({"enabled": true, "interface": "en0", "peerDelay": true})", {{}, {}, {}, true, {}}, &error) &&
+              !error.empty(),
+          "what the driver refuses isn't written: " << error);
+    for (const char* bad : {"", "not json", "[]"}) {
+        CHECK(!ptpFileTextWith(bad, {false, {}, {}, {}, {}}, &error), "refused: " << bad);
+    }
+}
+
+void testLatencyText() {
+    std::cout << "a new receive latency leaves the streams and the other settings of streams.json" << std::endl;
+    const std::string before = R"({"version": "1.0", "latencyMs": 8, "rtcp": true, "clockSource": "auto", "deviceName": "Desk",
+        "other": {"a": [1]}, "streams": [{"sdp": {"sessionID": 18446744073709551615}, "later": 1.50}, 7]})";
+    const auto entries = StreamConfigManager::fromJSON(before);
+    const std::string text = toFileText(entries.value_or(std::vector<SavedStreamEntry>{}), before, 4.5);
+    const auto old = JsonValue::parse(before);
+    const auto now = JsonValue::parse(text);
+    CHECK(now && now->asObject()->size() == old->asObject()->size(), "as many fields: " << text);
+    if (!now) return;
+    for (const auto& member : *old->asObject()) {
+        const std::string expected = member.key == "latencyMs" ? "4.5" : member.value.dump(0);
+        const JsonValue* const field = now->find(member.key);
+        CHECK(field && field->dump(0) == expected, member.key << " is " << expected << " in " << text);
+    }
+    CHECK(toFileText({}, "", 4).find("\"latencyMs\": 4,") != std::string::npos, "a new file has it too");
+}
+
 // #591: --ptp-grandmaster and --no-ptp-grandmaster change one setting
 void testPtpFileGrandmaster() {
     std::cout << "Turning the grandmaster on or off keeps the other fields of ptp.json" << std::endl;
@@ -1266,6 +1333,8 @@ int main() {
     testPtpFile();
     testPtpFileKeepsTheOptionalSettings();
     testPtpFileOff();
+    testPtpFileChange();
+    testLatencyText();
     testPtpFileGrandmaster();
     testReplacedReceiveFormat();
     testHasEnabledSend();

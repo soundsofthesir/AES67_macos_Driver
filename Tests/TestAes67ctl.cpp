@@ -209,6 +209,47 @@ void testSetupPlan() {
     CHECK(setupProblem(withStream).empty() && ignoredPtpOptions(withStream) == both, "with a stream setup only says it");
     CHECK(ignoredPtpOptions(setup({"--ptp-domain", "5", "--ptp-hybrid"})).empty(), "without --no-ptp they count");
 
+    std::cout << "#27: setup --keep changes only settings, and only those that are given" << std::endl;
+    CHECK(setupProblem(setup({"--keep"})) == "--keep needs a setting to change", "nothing to do");
+    for (const std::vector<std::string>& one : std::vector<std::vector<std::string>>{
+             {"--interface", "en0"}, {"--ptp-domain", "3"}, {"--latency", "2"}, {"--latency", "20"}, {"--latency", "4.5"},
+             {"--ptp-hybrid"}, {"--no-ptp-hybrid"}, {"--ptp-grandmaster"}, {"--no-ptp-grandmaster"}, {"--no-ptp"},
+             {"--no-ptp", "--ptp-domain", "3", "--ptp-hybrid"}}) {
+        std::vector<std::string> words = one;
+        words.push_back("--keep");
+        CHECK(setupProblem(setup(words)).empty(), one[0] << " is enough: " << setupProblem(setup(words)));
+    }
+    for (const char* bad : {"1.9", "20.1", "x", "-4", "4e0", "1000"}) {
+        CHECK(setupProblem(setup({"--keep", "--latency", bad})) == "--latency must be 2 to 20", "latency " << bad);
+    }
+    for (const char* option : {"--send", "--receive", "--send-channels", "--receive-channels", "--port", "--ttl"}) {
+        CHECK(setupProblem(setup({"--keep", "--no-ptp", option, "4"})) == std::string(option) + " can't be used with --keep",
+              option << " is for a stream");
+    }
+    CHECK(setupProblem(setup({"--latency", "4"})) == "--latency needs --keep" &&
+              setupProblem(setup({"--no-ptp-hybrid"})) == "--no-ptp-hybrid needs --keep",
+          "the two new ones only work with it");
+    CHECK(!setupProblem(setup({"--keep", "--ptp-hybrid", "--no-ptp-hybrid"})).empty() &&
+              !setupProblem(setup({"--keep", "--ptp-grandmaster", "--no-ptp"})).empty(),
+          "on and off at once");
+    const auto change = ptpChange(setup({"--keep", "--ptp-domain", "3"}), 3);
+    CHECK(change.domain == 3 && !change.enabled && !change.networkInterface && !change.hybrid && !change.grandmaster,
+          "a domain alone doesn't turn PTP on");
+    const auto follow = ptpChange(setup({"--keep", "--interface", "en0", "--no-ptp-grandmaster"}), std::nullopt);
+    CHECK(follow.enabled == true && follow.grandmaster == false && follow.networkInterface == "en0" && !follow.domain,
+          "the option for the grandmaster does");
+    CHECK(ptpChange(setup({"--keep", "--no-ptp"}), std::nullopt).enabled == false, "and --no-ptp turns it off");
+    CHECK(ptpChange(setup({"--keep", "--latency", "4"}), std::nullopt).isEmpty(), "the latency isn't in ptp.json");
+    Facts facts = healthy();
+    facts.interfaceUp = false;
+    facts.ipv4.clear();
+    CHECK(changeProblem(facts).empty(), "an interface without a cable can be chosen");
+    facts.bridge = "bridge100";
+    CHECK(changeProblem(facts).find("member of bridge100") != std::string::npos, "one in a bridge can't");
+    facts.interfaceExists = false;
+    CHECK(changeProblem(facts) == "en9 not found", "nor one that has gone");
+    CHECK(changeProblem(Facts{}).rfind("driver not installed", 0) == 0, "without the driver");
+
     std::cout << "#590: the command that keeps a saved receive stream" << std::endl;
     const auto keep = [&setup](const std::vector<std::string>& words) { return commandWithoutReceive(setup(words)); };
     CHECK(keep({"--interface", "en0", "--receive", receive, "--receive-channels", "2", "--port", "5006", "--ttl", "8",
