@@ -132,7 +132,14 @@ jobs:
           spctl --assess --type install -vv "$pkg"
           codesign --verify --deep --strict \
             "Installer/payload/Library/Audio/Plug-Ins/HAL/AES67Driver.driver"
-          codesign --verify --strict "Installer/payload/usr/local/bin/aes67ctl"
+          helper="Installer/payload/Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Helpers/aes67ctl"
+          for ctl in "Installer/payload/usr/local/bin/aes67ctl" "$helper"; do
+            codesign --verify --strict "$ctl"
+            signature="$(codesign --display --verbose=2 "$ctl" 2>&1)"
+            grep -q "^Authority=Developer ID Application" <<<"$signature"
+            grep -q "^Timestamp=" <<<"$signature"
+            grep -Eq "flags=0x[0-9a-f]+\\([a-z,]*runtime" <<<"$signature"
+          done
           echo "PKG=$pkg" >> "$GITHUB_ENV"
 
       - name: Write the checksum

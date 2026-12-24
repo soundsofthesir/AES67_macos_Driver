@@ -1236,7 +1236,7 @@ add_test(NAME Rtcp COMMAND TestRtcp)
 # ad-hoc signature alone leaves Info.plist unsealed
 if(TARGET AES67Driver)
     add_test(NAME DriverBundleSignature
-             COMMAND codesign --verify --strict $<TARGET_BUNDLE_DIR:AES67Driver>)
+             COMMAND codesign --verify --deep --strict $<TARGET_BUNDLE_DIR:AES67Driver>)
 endif()
 
 # Multicast groups and UDP ports, one range per test binary (#132). A new

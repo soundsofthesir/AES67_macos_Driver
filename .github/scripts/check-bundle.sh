@@ -32,6 +32,20 @@ for arch in arm64 x86_64; do
 done
 echo "driver architectures: $archs"
 
+# The copy that AES67 Manager runs as root
+helper="$BUILD/AES67Driver.driver/Contents/Helpers/aes67ctl"
+[ -f "$helper" ] && [ ! -L "$helper" ] && [ -x "$helper" ] || fail "no aes67ctl in the driver at $helper"
+helper_archs="$(lipo -archs "$helper")"
+for arch in arm64 x86_64; do
+    case " $helper_archs " in
+        *" $arch "*) ;;
+        *) fail "the driver's aes67ctl is missing the $arch slice (has: $helper_archs)" ;;
+    esac
+done
+helper_minos="$(xcrun vtool -show-build "$helper" | awk '/minos/ {print $2}' | sort -u | paste -sd ' ' -)"
+[ "$helper_minos" = "13.0" ] || fail "minimum macOS of the driver's aes67ctl is ${helper_minos:-unknown}, expected 13.0"
+echo "driver's aes67ctl: $helper_archs, minimum macOS $helper_minos"
+
 minos="$(xcrun vtool -show-build "$binary" | awk '/minos/ {print $2; exit}')"
 [ "$minos" = "13.0" ] || fail "driver minimum macOS is ${minos:-unknown}, expected 13.0"
 echo "driver minimum macOS: $minos"

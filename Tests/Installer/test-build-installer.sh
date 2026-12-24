@@ -20,16 +20,20 @@ fail() {
     failures=$((failures + 1))
 }
 
-mkdir -p "$WORK/bin" "$WORK/src" "$WORK/elsewhere/AES67Driver.driver/Contents/MacOS"
+mkdir -p "$WORK/bin" "$WORK/src" "$WORK/elsewhere/AES67Driver.driver/Contents/"{MacOS,Helpers}
 printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/security"
 chmod +x "$WORK/bin/security"
-echo 'int main(void) { return 0; }' > "$WORK/main.c"
+echo '#include <stdio.h>
+int main(void) { return puts(VERSION) < 0; }' > "$WORK/main.c"
+clang() { command clang -DVERSION='"one"' "$@"; }
 clang -mmacosx-version-min=13.0 -arch arm64 -arch x86_64 -o "$WORK/elsewhere/aes67ctl" "$WORK/main.c" &&
     clang -mmacosx-version-min=13.0 -arch arm64 -o "$WORK/arm64-only" "$WORK/main.c" &&
     clang -mmacosx-version-min=14.0 -arch arm64 -arch x86_64 -o "$WORK/needs-14" "$WORK/main.c" &&
     clang -mmacosx-version-min=14.0 -arch x86_64 -o "$WORK/intel-14" "$WORK/main.c" &&
     lipo -create "$WORK/arm64-only" "$WORK/intel-14" -output "$WORK/intel-needs-14" &&
-    cp "$WORK/elsewhere/aes67ctl" "$WORK/elsewhere/AES67Driver.driver/Contents/MacOS/AES67Driver" ||
+    command clang -DVERSION='"two"' -mmacosx-version-min=13.0 -arch arm64 -arch x86_64 -o "$WORK/two" "$WORK/main.c" &&
+    cp "$WORK/elsewhere/aes67ctl" "$WORK/elsewhere/AES67Driver.driver/Contents/MacOS/AES67Driver" &&
+    cp "$WORK/elsewhere/aes67ctl" "$WORK/elsewhere/AES67Driver.driver/Contents/Helpers/aes67ctl" ||
     { echo "could not build the made-up binaries"; exit 1; }
 cat > "$WORK/elsewhere/AES67Driver.driver/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -89,6 +93,45 @@ cp "$WORK/needs-14" "$WORK/Newer.driver/Contents/MacOS/AES67Driver"
 build DRIVER_BUILD_PATH="$WORK/Newer.driver" CTL_BUILD_PATH="$WORK/elsewhere/aes67ctl"
 [ "$STATUS" -ne 0 ] || fail "packaged a driver that needs macOS 14" "$OUT"
 grep -q "minimum macOS is 14.0, expected 13.0: .*Newer.driver" <<<"$OUT" || fail "did not name the newer driver" "$OUT"
+
+echo "It refuses a driver without a good aes67ctl of its own, which AES67 Manager runs as root (#27)"
+withHelper() {  # <file, or "" for none>: a driver with this one, whose path is in DRIVER
+    DRIVER="$WORK/helper/AES67Driver.driver"
+    rm -rf "$WORK/helper" && mkdir "$WORK/helper" && cp -R "$WORK/elsewhere/AES67Driver.driver" "$DRIVER"
+    rm "$DRIVER/Contents/Helpers/aes67ctl"
+    [ -z "$1" ] || cp "$1" "$DRIVER/Contents/Helpers/aes67ctl"
+}
+refusesHelper() {  # <what it says>
+    build DRIVER_BUILD_PATH="$DRIVER" CTL_BUILD_PATH="$WORK/elsewhere/aes67ctl"
+    { [ "$STATUS" -ne 0 ] && grep -q "$1" <<<"$OUT"; } || fail "did not refuse with: $1" "$OUT"
+}
+withHelper ""
+refusesHelper "no aes67ctl in the driver"
+ln -s "$WORK/elsewhere/aes67ctl" "$DRIVER/Contents/Helpers/aes67ctl"
+refusesHelper "no aes67ctl in the driver"
+withHelper "$WORK/arm64-only"
+refusesHelper "not a universal .*Helpers/aes67ctl"
+withHelper "$WORK/needs-14"
+refusesHelper "minimum macOS is 14.0, expected 13.0: .*Helpers/aes67ctl"
+withHelper "$WORK/two"
+refusesHelper "the aes67ctl in the driver is another version"
+
+echo "It signs the driver's own aes67ctl before the driver, with the hardened runtime and a timestamp (#27)"
+mkdir "$WORK/signing"
+cat > "$WORK/signing/security" <<'STUB'
+#!/bin/sh
+echo '  1) 0123456789ABCDEF "Developer ID Application: Nobody (TEST)"'
+STUB
+# shellcheck disable=SC2016  # expanded by the stand-in
+printf '#!/bin/sh\necho "$*" >> "%s"\n' "$WORK/signed" > "$WORK/signing/codesign"
+chmod +x "$WORK/signing/"*
+build PATH="$WORK/signing:$PATH" DRIVER_BUILD_PATH="$WORK/elsewhere/AES67Driver.driver" \
+    CTL_BUILD_PATH="$WORK/elsewhere/aes67ctl"
+[ "$STATUS" -eq 0 ] || fail "exited $STATUS" "$OUT"
+SIGNED=$(sed -n 's/^--force --options runtime --timestamp --sign Developer ID Application: Nobody (TEST) .*payload//p' "$WORK/signed")
+[ "$SIGNED" = "/usr/local/bin/aes67ctl
+/Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Helpers/aes67ctl
+/Library/Audio/Plug-Ins/HAL/AES67Driver.driver" ] || fail "signed something else, or in another order" "$(cat "$WORK/signed")"
 
 echo "It packages build/ when it is given nothing, and fails when that is missing"
 build
