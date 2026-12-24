@@ -238,7 +238,7 @@ void testStreamStates() {
     const std::string added = streamRows(streams, driver.read().live);
     CHECK(has(added, "dBFS\n         not loaded: run sudo aes67ctl reload\n"), "a new entry: " << added);
     const std::string info = driver.info;
-    driver.info = with(info, "[\"reload\", \"add\", \"remove\"]", "[]");
+    driver.info = with(info, "[\"reload\", \"add\", \"remove\", \"remap\"]", "[]");
     CHECK(has(streamRows(streams, driver.read().live), "not loaded: run sudo aes67ctl restart (it interrupts all sound)\n"),
           "a driver that can't reload: " << streamRows(streams, driver.read().live));
     driver.info = info;

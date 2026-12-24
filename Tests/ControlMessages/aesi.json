@@ -1,6 +1,6 @@
 {
 "protocolMajor": 1,
 "protocolMinor": 2,
-"commands": ["reload", "add", "remove"],
+"commands": ["reload", "add", "remove", "remap"],
 "loadID": "0f8fad5b-d9cb-469f-a165-70867728950e"
 }

@@ -169,7 +169,7 @@ public:
     // Configuration
     //
 
-    /// Update channel mapping (stops and restarts receiver)
+    /// Move to other device channels. A running receiver plays on, with no gap.
     bool updateMapping(const ChannelMapping& newMapping);
 
     const SDPSession& getSDPSession() const { return sdp_; }

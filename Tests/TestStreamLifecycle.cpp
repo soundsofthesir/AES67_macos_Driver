@@ -31,15 +31,11 @@ struct FakeEndpoint {
     bool startsWork{true};
     std::string reason;
     std::string calls;                // "start", "stop" and "map <channel>", in order
-    std::vector<uint16_t> badStarts;  // first channels on which a start fails
     uint64_t sent{0};
     uint64_t failed{0};
 
     bool start() {
         calls += "start ";
-        for (const uint16_t channel : badStarts) {
-            if (channel == channel_) return false;
-        }
         running_ = startsWork;
         return startsWork;
     }
@@ -49,13 +45,10 @@ struct FakeEndpoint {
     }
     bool isRunning() const { return running_; }
     const std::string& startFailure() const { return reason; }
-    // As the real ones: a running stream is stopped and started again
+    // As the real ones: a running stream runs on
     bool updateMapping(const ChannelMapping& mapping) {
         calls += "map " + std::to_string(mapping.deviceChannelStart) + " ";
-        channel_ = mapping.deviceChannelStart;
-        if (!running_) return true;
-        stop();
-        return start();
+        return mapping.deviceChannelStart < 128;
     }
     StatisticsSnapshot getStatistics() const {
         StatisticsSnapshot stats;
@@ -66,7 +59,6 @@ struct FakeEndpoint {
 
 private:
     bool running_{false};
-    uint16_t channel_{0};
 };
 
 struct FakeReceiver : FakeEndpoint {};
@@ -171,7 +163,7 @@ void testTimes() {
         check(ranFor(5000ms), std::string("it runs since ") + what);
     };
     expectNewStart("a restart", [&] { stream.restart(); });
-    expectNewStart("a move", [&] { stream.routeTo(mappingAt(2), true); });
+    check(stream.routeTo(mappingAt(2)) && ranFor(5000ms), "a move is no new start");
     stream.stop();
     check(!stream.runningFor(Clock::now()), "a stopped stream runs for no time");
 
@@ -230,29 +222,13 @@ void testReasons() {
 void testMoves() {
     Lifecycle stream = sending();
     FakeTransmitter& endpoint = *stream.transmitter();
-    check(stream.routeTo(mappingAt(2), stream.isRunning()), "a stopped stream moves");
-    checkText(endpoint.calls, "map 2 ");
-
+    check(stream.routeTo(mappingAt(2)) && !stream.isRunning(), "a stopped stream moves, and stays stopped");
     stream.start();
     endpoint.calls.clear();
-    check(stream.routeTo(mappingAt(4), true) && stream.isRunning(), "a running one runs on");
-    checkText(endpoint.calls, "map 4 stop start ");
-
-    // The new channels fail and the old ones work, on which it must start
-    // again although it no longer runs
-    endpoint.badStarts = {6};
-    endpoint.calls.clear();
-    check(!stream.routeTo(mappingAt(6), true), "channels that fail");
-    check(stream.isActive(), "aren't noted while the old ones may work");
-    check(stream.routeTo(mappingAt(4), true) && stream.isRunning(), "back on the old channels");
-    checkText(endpoint.calls, "map 6 stop start map 4 start ");
-
-    endpoint.badStarts = {4, 6};
-    endpoint.reason = "Nothing works";
-    check(!stream.routeTo(mappingAt(6), true) && !stream.routeTo(mappingAt(4), true), "both fail");
-    stream.noteFailedMove();
-    checkText(stream.startFailure(), "Nothing works");
-    check(stream.retryDelay() == 1000ms, "and the stream is tried again");
+    check(stream.routeTo(mappingAt(4)) && stream.isRunning(), "a running one runs on");
+    checkText(endpoint.calls, "map 4 ");
+    check(!stream.routeTo(mappingAt(128)) && stream.isRunning() && stream.isActive(), "also if it can't move");
+    check(!Lifecycle().routeTo(mappingAt(2)), "nothing to move");
 }
 
 void testReasonAfterMove() {
@@ -301,10 +277,6 @@ void testFailingSends() {
     check(!stream.shouldReopenSender(start + 10s), "failures up to the restart don't count");
     endpoint.failed = 30;
     check(stream.shouldReopenSender(start + 11s), "later ones do");
-
-    stream.routeTo(mappingAt(2), true);
-    endpoint.failed = 40;
-    check(!stream.shouldReopenSender(start + 30s), "nor do those up to a move");
 
     endpoint.startsWork = false;
     check(!stream.reopenSender() && !stream.isActive(), "a new socket that can't be opened is a failed start");

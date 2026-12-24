@@ -177,7 +177,9 @@ public:
     // Channel Mapping
     //
 
-    // Update channel mapping for a stream
+    /// Move a loaded stream to the channels from newMapping.deviceChannelStart
+    /// on. It plays on meanwhile. False if they are taken or out of range; the
+    /// stream then stays where it was.
     bool updateMapping(const StreamID& id, const ChannelMapping& newMapping);
 
     /// A running stream's mapping (a saved stream's is in getStreamsNotLoaded()).
@@ -317,12 +319,12 @@ public:
     /// get their turn between two streams, but no save.
     ReloadResult reloadSavedStreams();
 
-    /// What addStreams() or removeStreams() did.
+    /// What addStreams(), removeStreams() or moveStream() did.
     struct ChangeResult {
         std::optional<Control::Refusal> refusal;  ///< nothing changed then
-        size_t kept{0};        ///< loaded streams that weren't touched
+        size_t kept{0};        ///< loaded streams that play on, also one that moved
         size_t stopped{0};     ///< loaded streams that were removed
-        size_t started{0};     ///< new streams, also a receiver that waits for IO
+        size_t started{0};     ///< streams loaded now, also a receiver that waits for IO
         size_t notLoaded{0};   ///< as in ReloadResult, now
         size_t unreadable{0};
         std::vector<PersistedStreamConfig> added;
@@ -347,6 +349,15 @@ public:
     /// goes from the file and lets go of its channels. If two have the same
     /// ID, the loaded one goes, else the first in the file.
     ChangeResult removeStreams(const std::vector<StreamID>& ids);
+
+    /// Moves a stream to the device channels from `firstDeviceChannel` on, and
+    /// saves that, with the same checks. A loaded one plays on without a gap.
+    /// One that isn't loaded moves in the file. If it is turned on, it is then
+    /// loaded if it can be, as its old channels may be why it wasn't. The
+    /// channels may be some of its own, but none that another stream has,
+    /// loaded or not. Of two with the same ID it takes the one that
+    /// removeStreams() would.
+    ChangeResult moveStream(const StreamID& id, uint16_t firstDeviceChannel);
 
     /// A saved stream that isn't running: disabled, failed to start, or
     /// unreadable. An unreadable entry has whatever could be read (the ID
@@ -659,11 +670,15 @@ private:
     static bool isUnchanged(const ManagedStream& managed, const PersistedStreamConfig& config);
     void countNotLoaded(size_t& notLoaded, size_t& unreadable) const;
     bool eraseStream(const StreamID& id);  // running or kept. False if there is none
+    bool moveLoaded(ManagedStream& managed, uint16_t firstDeviceChannel);  // false: it stays where it is
+    // Move a kept stream, and load it if it is turned on. Whether it is loaded now
+    bool moveKept(std::vector<KeptStream>::iterator kept, uint16_t firstDeviceChannel);
+    std::vector<KeptStream>::iterator findKept(const StreamID& id);
     void dropKeptCopiesOf(const SDPSession& sdp);
     void releaseKeptCopiesOf(const SDPSession& sdp);  // their channels, for the stream replacing them
     void autoSaveIfEnabled();  // the StreamsEditLock saves after unlocking
 
-    // What addStreams() and removeStreams() have in common: the checks, `plan`
+    // What addStreams(), removeStreams() and moveStream() have in common: the checks, `plan`
     // without the streams lock, `apply` with it, and the save (takes both locks)
     ChangeResult changeStreams(
         const std::function<std::optional<Control::Refusal>(const std::vector<SavedStreamEntry>&)>& plan,

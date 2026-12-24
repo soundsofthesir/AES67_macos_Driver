@@ -110,7 +110,7 @@ DriverStatus sampleStatus() {
 void testSampleFiles() {
     std::cout << "Each message has exactly the text of its sample file" << std::endl;
     DriverInfo info;
-    info.commands = {"reload", "add", "remove"};
+    info.commands = {"reload", "add", "remove", "remap"};
     info.loadID = "0f8fad5b-d9cb-469f-a165-70867728950e";
     checkSample("aesi", toText(info));
 

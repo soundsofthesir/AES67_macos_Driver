@@ -1,7 +1,7 @@
 //
 // NewStreams.h
 // AES67 macOS Driver
-// Turns the request "add" (#27) into the streams to add
+// Turns the request "add" (#27) into the streams to add, and checks "remap"
 //
 
 #pragma once
@@ -10,6 +10,7 @@
 #include "StreamConfig.h"
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <variant>
 #include <vector>
@@ -35,6 +36,13 @@ struct AddSite {
 /// stream here has, on any port or in either direction.
 std::variant<std::vector<PersistedStreamConfig>, Control::Refusal> planStreams(
     const Control::AddRequest& request, const std::vector<SavedStreamEntry>& existing, const AddSite& site);
+
+/// Why `moved`, one of `existing`, can't have the device channels from
+/// `firstDeviceChannel` on, or nullopt if it can. It may overlap the channels
+/// it holds now. Put the loaded streams first in `existing`: where two list a
+/// channel, the first one holds it.
+std::optional<Control::Refusal> whyNotMove(const std::vector<SavedStreamEntry>& existing, const SavedStreamEntry& moved,
+                                           uint16_t firstDeviceChannel);
 
 /// The first of `count` multicast addresses in a row that no stream in
 /// `existing` has, "" if there are none. They are in 239.69.0.0/16, the only

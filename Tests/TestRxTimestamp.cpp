@@ -1485,6 +1485,58 @@ void testRoutingReclamationUnderLoad() {
     CHECK(badReads.load() == 0, "no read may see a freed or partially published buffer (got " << badReads.load() << ")");
 }
 
+// #27: a route moves while an IO thread reads. Every read has all of the sound,
+// on the old channels or on the new ones. Once move() returns, no read uses the
+// old ones, so another stream can have them.
+void testRoutingMovesWithoutAGap() {
+    std::cout << "A route moves to other channels while the IO thread reads" << std::endl;
+    constexpr size_t kFrames = 64;
+    constexpr size_t kChannels = 128;
+    RxRouting routing;
+    const std::vector<float> ones(kFrames * 2, 1.0f);
+    const std::vector<float> twos(kFrames * 2, 2.0f);
+    TimestampedAudioBuffer moving(2, 256);
+    TimestampedAudioBuffer following(2, 256);
+    TimestampedAudioBuffer unknown(2, 256);
+    moving.write(0, kFrames, ones.data(), 2, 0);
+    following.write(0, kFrames, twos.data(), 2, 0);
+    CHECK(routing.publish(&moving, 0) && routing.publish(&following, 2), "both routes should publish");
+    CHECK(!routing.move(&moving, 127) && !routing.move(&unknown, 4) && !routing.move(nullptr, 4),
+          "channels past the last, a buffer without a route, and none");
+
+    std::atomic<bool> running{true};
+    std::atomic<uint64_t> reads{0};
+    std::atomic<uint64_t> gaps{0};
+    std::thread io([&] {
+        std::vector<float> out(kFrames * kChannels);
+        while (running.load(std::memory_order_relaxed)) {
+            std::fill(out.begin(), out.end(), 0.0f);
+            routing.read([&](const RxRouting::Route& route) {
+                route.buffer->read(0, kFrames, out.data(), kChannels, route.deviceChannelStart);
+            });
+            // Neither stream has written over the other, and none is missing
+            const auto ofFirst = std::count(out.begin(), out.end(), 1.0f);
+            const auto ofSecond = std::count(out.begin(), out.end(), 2.0f);
+            if (ofFirst != kFrames * 2 || ofSecond != kFrames * 2) gaps.fetch_add(1, std::memory_order_relaxed);
+            reads.fetch_add(1, std::memory_order_relaxed);
+        }
+    });
+    // Each takes the channels that the other has just left. The first also overlaps its own
+    size_t moves = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while ((moves < 2000 || reads.load() <= 1000) && std::chrono::steady_clock::now() < deadline) {
+        const bool all = routing.move(&moving, 5) && routing.move(&moving, 4) && routing.move(&following, 0) &&
+                         routing.move(&moving, 2) && routing.move(&following, 4) && routing.move(&moving, 0) &&
+                         routing.move(&following, 2);
+        CHECK(all, "every move should work");
+        moves += 7;
+    }
+    running = false;
+    io.join();
+    CHECK(moves > 500 && reads.load() > 1000, "both threads should have run (" << moves << " moves, " << reads.load() << " reads)");
+    CHECK(gaps.load() == 0, "no read may miss a stream's sound (" << gaps.load() << " of " << reads.load() << " did)");
+}
+
 // ---------------------------------------------------------------------------
 // A sender or network stall followed by a catch-up burst: the late packets
 // are dropped, but the burst must not re-anchor the timeline (which would add
@@ -2172,6 +2224,7 @@ int main() {
     testRoutingPublishAndRead();
     testRoutingHoldsARoutePerDeviceChannel();
     testRoutingReclamationUnderLoad();
+    testRoutingMovesWithoutAGap();
 
     std::cout << "\nRX timestamp placement: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

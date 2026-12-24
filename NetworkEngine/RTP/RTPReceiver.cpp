@@ -386,19 +386,10 @@ bool RTPReceiver::updateMapping(const ChannelMapping& newMapping) {
     if (newMapping.deviceChannelStart + sdp_.numChannels > DeviceConfig::kMaxChannels) {
         return false;
     }
-
-    // Stop, update, restart (republishes the route at the new channels)
-    const bool wasRunning = running_;
-    if (wasRunning) {
-        stop();
+    if (running_ && !context_.routing.move(buffer_.get(), static_cast<uint32_t>(newMapping.deviceChannelStart))) {
+        return false;
     }
-
     mapping_ = newMapping;
-
-    if (wasRunning) {
-        return start();
-    }
-
     return true;
 }
 

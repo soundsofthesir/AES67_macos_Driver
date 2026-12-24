@@ -389,7 +389,8 @@ private:
     Control::CommandResult RunRequest(const std::string& json, uint64_t revision);
     Control::CommandResult ReloadStreams();
     Control::CommandResult AddStreams(const Control::AddRequest& request);
-    // What "add" and "remove" have to tell
+    Control::CommandResult MoveStream(const Control::RemapRequest& request);
+    // What "add", "remove" and "remap" have to tell
     Control::CommandResult ResultOf(const StreamManager::ChangeResult& changed) const;
     std::vector<std::string> SettingsThatNeedARestart() const;
     const RestartSettings settingsAtLoad_{RestartSettings::read()};

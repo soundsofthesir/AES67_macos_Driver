@@ -53,15 +53,18 @@ struct Place {
 };
 
 /// Where `count` channels go: from `wanted`, or in the first gap they fit in.
+/// The channels that `moved` holds are free for it.
 Place placeFor(const std::vector<SavedStreamEntry>& existing, Direction direction, uint16_t count,
-               std::optional<uint16_t> wanted) {
+               std::optional<uint16_t> wanted, const SavedStreamEntry* moved = nullptr) {
     constexpr size_t kAll = StreamChannelMapper::kMaxDeviceChannels;
     std::vector<const SavedStreamEntry*> holders(kAll, nullptr);
     for (const auto& entry : existing) {
         const auto held = keptDirection(entry) == direction ? keptMapping(entry) : std::nullopt;
         if (!held) continue;
         const size_t end = std::min(kAll, size_t{held->deviceChannelStart} + held->deviceChannelCount);
-        for (size_t channel = held->deviceChannelStart; channel < end; ++channel) holders[channel] = &entry;
+        for (size_t channel = held->deviceChannelStart; channel < end; ++channel) {
+            if (!holders[channel]) holders[channel] = &entry;
+        }
     }
     const std::string kind = direction == Direction::Transmit ? "outputs" : "inputs";
     if (wanted) {
@@ -71,9 +74,12 @@ Place placeFor(const std::vector<SavedStreamEntry>& existing, Direction directio
                                                     std::to_string(kAll) + " " + kind}};
         }
         for (size_t channel = *wanted; channel < end; ++channel) {
-            if (!holders[channel]) continue;
-            return {0, Refusal{Code::kChannels, channelsText(direction, channel, 1) + " is in use by " +
-                                                    shownName(*holders[channel])}};
+            const SavedStreamEntry* const holder = holders[channel];
+            if (!holder || holder == moved) continue;
+            const ChannelMapping held = *keptMapping(*holder);
+            return {0, Refusal{Code::kChannels,
+                               channelsText(direction, held.deviceChannelStart, held.deviceChannelCount) +
+                                   (held.deviceChannelCount == 1 ? " is" : " are") + " in use by " + shownName(*holder)}};
         }
         return {*wanted, std::nullopt};
     }
@@ -207,6 +213,14 @@ std::string freeSendGroup(const std::vector<SavedStreamEntry>& existing, uint32_
         }
     }
     return "";
+}
+
+std::optional<Control::Refusal> whyNotMove(const std::vector<SavedStreamEntry>& existing, const SavedStreamEntry& moved,
+                                           uint16_t firstDeviceChannel) {
+    if (!moved.config) {
+        return Refusal{Code::kStream, shownName(moved) + " can't be moved: its entry in streams.json can't be read"};
+    }
+    return placeFor(existing, keptDirection(moved), moved.config->sdp.numChannels, firstDeviceChannel, &moved).refusal;
 }
 
 std::variant<std::vector<PersistedStreamConfig>, Control::Refusal> planStreams(

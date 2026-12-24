@@ -22,7 +22,8 @@ namespace AES67 {
 /// writes the output mix into them).
 ///
 /// Reclamation: unpublish() returns only once no read that could have seen
-/// the route is still running, so the caller may then free the buffer.
+/// the route is still running, so the caller may then free the buffer. move()
+/// waits in the same way, so another stream may then have the old channels.
 /// Publishers must be serialised by the caller (StreamManager's mutex).
 template<typename Buffer>
 class AudioRouting {
@@ -63,11 +64,26 @@ public:
                 slot.buffer.store(nullptr, std::memory_order_seq_cst);
             }
         }
-        // Reads that started before the removal finish within one IO cycle
-        const uint64_t started = readsStarted_.load(std::memory_order_seq_cst);
-        while (readsFinished_.load(std::memory_order_seq_cst) < started) {
-            std::this_thread::sleep_for(std::chrono::microseconds(50));
+        waitForReads();
+    }
+
+    /// Put `buffer`'s route on other device channels, and wait until no
+    /// in-flight read uses the old ones. Each read has the buffer on the old
+    /// channels or on the new ones, so no sample is lost. The new channels may
+    /// overlap the old ones, but no other route's.
+    /// @return false if it has no route or the channels do not fit the device.
+    bool move(const Buffer* buffer, uint32_t deviceChannelStart) noexcept {
+        if (!buffer || deviceChannelStart + buffer->channels() > kDeviceChannels) {
+            return false;
         }
+        for (auto& slot : slots_) {
+            if (slot.buffer.load(std::memory_order_relaxed) == buffer) {
+                slot.deviceChannelStart.store(deviceChannelStart, std::memory_order_seq_cst);
+                waitForReads();
+                return true;
+            }
+        }
+        return false;
     }
 
     /// Real-time safe: visit every published route.
@@ -77,13 +93,21 @@ public:
         for (const auto& slot : slots_) {
             Buffer* buffer = slot.buffer.load(std::memory_order_seq_cst);
             if (buffer) {
-                visit(Route{buffer, slot.deviceChannelStart.load(std::memory_order_relaxed)});
+                visit(Route{buffer, slot.deviceChannelStart.load(std::memory_order_seq_cst)});
             }
         }
         readsFinished_.fetch_add(1, std::memory_order_seq_cst);
     }
 
 private:
+    // Reads that started before a change finish within one IO cycle
+    void waitForReads() const noexcept {
+        const uint64_t started = readsStarted_.load(std::memory_order_seq_cst);
+        while (readsFinished_.load(std::memory_order_seq_cst) < started) {
+            std::this_thread::sleep_for(std::chrono::microseconds(50));
+        }
+    }
+
     struct Slot {
         std::atomic<Buffer*> buffer{nullptr};
         std::atomic<uint32_t> deviceChannelStart{0};

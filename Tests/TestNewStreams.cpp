@@ -162,9 +162,9 @@ void testChannelsInUse() {
     const Entries existing = {off, unreadable(receives("239.69.9.2", 2, 2))};
     CHECK(places(planned(receiveFrom("239.69.1.1", 2), existing)) == "239.69.1.1:5004 4+2", "they hold their channels");
     expectRefused("one that is off", at(receiveFrom("239.69.1.1", 2), 1), existing, Code::kChannels,
-                  "Input 2 is in use by \"Old 1\"");
+                  "in use by \"Old 1\"");
     expectRefused("one that can't be read", at(receiveFrom("239.69.1.1", 2), 3), existing, Code::kChannels,
-                  "Input 4 is in use by \"Old 3\"");
+                  "in use by \"Old 3\"");
     expectRefused("past the last", at(receiveFrom("239.69.1.1", 2), 127), existing, Code::kChannels,
                   "Inputs 128 to 129 aren't all there: the device has 128 inputs");
     expectRefused("an output", at(send(2), 1), {sends("239.69.9.1", 2, 1)}, Code::kChannels, "Output 3 is in use");
@@ -183,6 +183,39 @@ void testChannelsInUse() {
                   receive("v=0\r\no=- 1 1 IN IP4 192.168.1.9\r\ns=All\r\nc=IN IP4 239.69.1.1/32\r\nt=0 0\r\n"
                           "m=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/16\r\na=ptime:0.125\r\n"),
                   full, Code::kChannels, "needs 16 inputs in a row");
+}
+
+void testMoves() {
+    std::cout << "Which channels a stream can move to" << std::endl;
+    const Entries existing{receives("239.69.9.1", 0, 2), receives("239.69.9.2", 4, 8), sends("239.69.9.3", 2, 2),
+                           unreadable(receives("239.69.9.4", 20, 1)), receives("239.69.9.5", 0, 3)};
+    const auto why = [&](size_t moved, uint16_t first) {
+        const auto refusal = whyNotMove(existing, existing[moved], first);
+        CHECK(!refusal || refusal->code == Code::kChannels, "the code: " << (refusal ? refusal->code : ""));
+        return refusal ? refusal->reason : "";
+    };
+    const auto expect = [&](size_t moved, uint16_t first, const std::string& reason) {
+        CHECK(why(moved, first) == reason, moved << " to " << first << ": got '" << why(moved, first) << "'");
+    };
+    expect(0, 12, "");
+    expect(0, 126, "");
+    expect(0, 0, "");
+    // The last entry lists 1 too, but the first one holds it
+    expect(0, 1, "Inputs 1 to 3 are in use by \"Old 1\"");
+    expect(1, 5, "");
+    expect(1, 12, "");
+    expect(1, 13, "Input 21 is in use by \"Old 21\"");
+    expect(1, 2, "Inputs 1 to 3 are in use by \"Old 1\"");
+    expect(0, 3, "Inputs 5 to 12 are in use by \"Old 5\"");
+    expect(0, 11, "Inputs 5 to 12 are in use by \"Old 5\"");
+    expect(0, 127, "Inputs 128 to 129 aren't all there: the device has 128 inputs");
+    // Outputs are another set, and two streams on the same inputs can be told apart
+    expect(2, 4, "");
+    expect(4, 1, "Inputs 1 to 2 are in use by \"Old 1\"");
+    expect(4, 21, "");
+    const auto unread = whyNotMove(existing, existing[3], 40);
+    CHECK(unread && unread->code == Code::kStream && unread->reason.find("\"Old 21\" can't be moved") == 0,
+          "an entry that can't be read stays: " << (unread ? unread->reason : ""));
 }
 
 void testRefusals() {
@@ -292,6 +325,7 @@ int main() {
     std::cout << "=== New stream tests (#27) ===" << std::endl;
     testReceive();
     testChannelsInUse();
+    testMoves();
     testRefusals();
     testSend();
     testAuto();

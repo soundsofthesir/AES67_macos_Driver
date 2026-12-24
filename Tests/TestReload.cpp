@@ -41,7 +41,7 @@ void testRefusedWrites() {
     Rig rig;
     CHECK(Control::isKey(rig.key), "the driver writes a key");
     const auto info = JsonValue::parse(rig.read(Control::kInfoPropertySelector));
-    CHECK(info && info->find("commands")->dump(0) == "[\"reload\", \"add\", \"remove\"]",
+    CHECK(info && info->find("commands")->dump(0) == "[\"reload\", \"add\", \"remove\", \"remap\"]",
           "and says what it takes");
     const AudioObjectPropertyAddress address = addressOf(Control::kRequestsPropertySelector);
     Boolean settable = false;
