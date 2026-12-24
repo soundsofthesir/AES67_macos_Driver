@@ -20,7 +20,8 @@ SCRIPT="$WORK/hardware-report.sh"
 sed -e 's#/usr/sbin/tcpdump#tcpdump#' -e 's#/usr/bin/log#log#' \
     -e "s#/Library/Application Support/AES67Driver#$WORK/driver#" \
     -e "s#/var/log/aes67driver-keepalive.log#$WORK/keepalive.log#" \
-    -e "s#/Library/Logs/DiagnosticReports#$WORK/crashes#" \
+    -e "s#\"/Library/Logs/DiagnosticReports#\"$WORK/crashes#" \
+    -e "s#/Applications/AES67Manager.app#$WORK/AES67Manager.app#" \
     -e 's#^\([a-z]*_seconds\)=.*#\1=3#' "$ROOT/Tools/hardware-report.sh" >"$SCRIPT"
 if grep -Eq '/(usr/)?s?bin/(tcpdump|log)' "$SCRIPT"; then echo "  FAIL: a real tcpdump or log is left in the copy"; exit 1; fi
 fake() { printf '#!/bin/bash\n%s\n' "$2" >"$WORK/bin/$1"; chmod +x "$WORK/bin/$1"; }
@@ -59,6 +60,14 @@ echo "private contents" | tee "$WORK/crashes/coreaudiod-2026-12-20-101112.ips" \
 echo "private contents /Library/Audio/Plug-Ins/HAL/AES67Driver.driver" |
     tee "$WORK/crashes/Core Audio Driver (AES67Driver.driver)-2026-12-22-101112.ips" \
         "$WORK/crashes/Retired/com.apple.audio.Core-Audio-Driver-Service.helper_2026-12-17-101112_Toms-Mac.home.ips" >/dev/null
+user_reports="$WORK/home/Library/Logs/DiagnosticReports"
+mkdir -p "$user_reports/Retired" "$WORK/AES67Manager.app/Contents"
+echo "private contents" | tee "$user_reports/AES67Manager-2026-12-16-101112.ips" \
+    "$user_reports/Retired/AES67Manager_2026-12-15-101112_Toms-Mac.home.ips" "$user_reports/Mail-2026-12-16-101112.ips" \
+    "$WORK/crashes/AES67Manager_2026-12-14-101112_Toms-Mac.home.cpu_resource.diag" >/dev/null
+plutil -create xml1 "$WORK/AES67Manager.app/Contents/Info.plist"
+plutil -insert CFBundleShortVersionString -string 0.1.0 "$WORK/AES67Manager.app/Contents/Info.plist"
+plutil -insert CFBundleVersion -string 25 "$WORK/AES67Manager.app/Contents/Info.plist"
 hour=3600
 STARTED=$(($(date +%s) - 3 * hour))
 export STARTED
@@ -151,7 +160,9 @@ check "the last 50 lines of the keepalive log are in the report" 'grep -q "keepa
 check "crash reports of Core Audio are named" 'grep -q "^coreaudiod-2026-12-20-101112.ips  " "$first/report.txt" && grep -q "Core-Audio-Driver-Service_2026-12-21-101112.cpu_resource.diag  " "$first/report.txt" && grep -q "^coreaudiod_2026-12-19-101112.diag  " "$first/report.txt"'
 check "also those of the other helper, and in Retired" 'grep -q "^com.apple.audio.DriverHelper-2026-12-18-101112.ips  " "$first/report.txt" && grep -q "^Retired/com.apple.audio.Core-Audio-Driver-Service.helper_2026-12-17-101112.ips  " "$first/report.txt"'
 check "each says whether it mentions the driver" '[ "$(grep -c "  mentions AES67Driver: yes$" "$first/report.txt")" = 2 ] && [ "$(grep -c "  mentions AES67Driver: no$" "$first/report.txt")" = 4 ] && grep -q "^Core Audio Driver (AES67Driver.driver)-2026-12-22-101112.ips  mentions AES67Driver: yes$" "$first/report.txt" && grep -q "^Retired/.*: yes$" "$first/report.txt"'
-check "without their contents, the Mac's name or other apps" '! grep -Eq "private contents|Toms-Mac|home|Safari" "$first/report.txt"'
+check "without their contents, the Mac's name or other apps" '! grep -Eq "private contents|Toms-Mac|home|Safari|Mail" "$first/report.txt"'
+check "the app's version is in the report" 'grep -A1 "^== AES67 Manager" "$first/report.txt" | grep -q "^0.1.0 build 25$"'
+check "the app's crash reports are named, from both folders" '[ "$(grep -c "^AES67Manager" "$first/report.txt")" = 3 ] && grep -q "^AES67Manager-2026-12-16-101112.ips$" "$first/report.txt" && grep -q "^AES67Manager_2026-12-15-101112.ips$" "$first/report.txt" && grep -q "^AES67Manager_2026-12-14-101112.cpu_resource.diag$" "$first/report.txt"'
 check "the last lines name the hardware addresses" 'grep -q "hardware addresses" "$WORK/out"'
 check "they say which files leave out the private parts" 'grep -q "report.txt and browse.txt leave out the user names" "$WORK/out"'
 check "without a capture they don't mention one" '! grep -q pcap "$WORK/out"'
@@ -220,10 +231,13 @@ chmod 000 "$WORK/driver/streams.json"
 run --interface en7
 check "a file this account can't read is said to be left out" 'grep -A1 "^== streams.json" "$folder/report.txt" | grep -q "^Left out, because this account"'
 chmod 644 "$WORK/driver/streams.json"
-mv "$WORK/driver" "$WORK/crashes" "$WORK/keepalive.log" "$WORK/home"
+mv "$WORK/driver" "$WORK/crashes" "$WORK/keepalive.log" "$WORK/AES67Manager.app" "$WORK/home"
+mv "$WORK/home/Library" "$WORK/home/Library.kept"
 run --interface en7
+check "a Mac without the app says so" '[ "$(grep -A1 "AES67 Manager" "$folder/report.txt" | grep -Ec "^(not in .*|none)$")" = 2 ]'
 check "missing files don't stop the rest" '[ $status -eq 0 ] && grep -q "crashes can.t be read" "$folder/report.txt" && ! grep -qi keepalive "$folder/report.txt" && [ -s "$folder/driver.log" ]'
-mv "$WORK/home/driver" "$WORK/home/crashes" "$WORK/home/keepalive.log" "$WORK"
+mv "$WORK/home/driver" "$WORK/home/crashes" "$WORK/home/keepalive.log" "$WORK/home/AES67Manager.app" "$WORK"
+mv "$WORK/home/Library.kept" "$WORK/home/Library"
 
 SUDO_FAILS=1 run --interface en7 --capture 1
 check "without the password the rest is still saved" '[ $status -eq 0 ] && [ -s "$folder/driver.log" ] && ! grep -q tcpdump "$CALLS"'

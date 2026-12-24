@@ -53,9 +53,17 @@ for entry in "$app"$'\t40755\t0\t0' "$app/Contents/MacOS/AES67Manager"$'\t100755
 done
 grep -Fxq -- "./Applications"$'\t40775\t0\t80' <<<"$modes" ||
     fail "the package would change the owner or mode of /Applications"
+# Only a bundle that is listed here is replaced as a whole. Otherwise files of
+# an older one can stay in it and break its signature.
+package_info="$expanded/pkg/AES67Driver.pkg/PackageInfo"
+replaced="$(sed -n '/<upgrade-bundle>/,/<\/upgrade-bundle>/p' "$package_info")"
+for bundle in com.aes67driver.audiodevice com.aes67driver.manager; do
+    [[ "$replaced" == *"<bundle id=\"$bundle\""* ]] ||
+        fail "the package does not replace all of an installed $bundle"
+done
 # With a bundle in <relocate>, Installer puts the new one where it finds another
 # copy, for example in a build folder, and not where the package says
-relocated="$(sed -n '/<relocate>/,/<\/relocate>/p' "$expanded/pkg/AES67Driver.pkg/PackageInfo")"
+relocated="$(sed -n '/<relocate>/,/<\/relocate>/p' "$package_info")"
 [[ "$relocated" != *"<bundle "* ]] ||
     fail "the package installs a bundle somewhere else if it finds another copy"
 [ -f "$expanded/pkg/Distribution" ] || fail "expanded package has no Distribution"

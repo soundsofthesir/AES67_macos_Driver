@@ -11,7 +11,7 @@ A free, open-source driver that sends and receives AES67 network audio on a Mac.
 - **Tried on real equipment:** one channel each way with Riedel gear, with PTP, in runs of about 15 minutes. That was before the first release.
 - **0.1.0-alpha.6:** installed on one Apple Silicon Mac with macOS 27. An app played through the device normally, with no network stream running.
 - **Tried only in virtual machines:** the changes to streams in the Manager app, and the fix for a fault of 0.1.0-alpha.5 and 0.1.0-alpha.6 that stopped the sound while a stream was received.
-- **Not tried:** Dante and RAVENNA devices, streams of more than one channel on real equipment, runs of several hours, and the driver on Intel Macs, macOS 13 or macOS 14.
+- **Not tried:** the settings and the first start in the Manager app on an installed Mac, Dante and RAVENNA devices, streams of more than one channel on real equipment, runs of several hours, and the driver on Intel Macs, macOS 13 or macOS 14.
 
 [What has been tested](Docs/TestStatus.md) has the details.
 
@@ -22,7 +22,7 @@ You need macOS 13 or later, on Apple Silicon or Intel.
 1. If you are updating, read [Updating](#updating) first.
 2. Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It is signed and notarized. Core Audio restarts at the end, so all sound on the Mac stops for a moment.
 
-The package installs the driver, the AES67 Manager app (after 0.1.0-alpha.6), the `aes67ctl` command, the `aes67driver-report` command that collects files for a bug report, and a background service that keeps send streams running. Leave that service on in System Settings > General > Login Items & Extensions, or send streams can lose packets. To remove it all, run `sudo aes67driver-uninstall`.
+The package installs the driver, the AES67 Manager app (after 0.1.0-alpha.6), the `aes67ctl` command, the `aes67driver-report` command that collects files for a bug report, and a background service that keeps send streams running. Leave that service on in System Settings > General > Login Items & Extensions, or send streams can lose packets. To remove it all, run `sudo aes67driver-uninstall`. It asks whether to delete the app and your settings too.
 
 To hear about new releases, open the [project on GitHub](https://github.com/soundsofthesir/AES67_macos_Driver), choose Watch > Custom > Releases, and GitHub tells you about each one. `aes67ctl version` shows which release you have, in versions after 0.1.0-alpha.6. That one is build 24.
 

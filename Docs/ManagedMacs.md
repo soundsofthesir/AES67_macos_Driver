@@ -17,6 +17,7 @@ This page is for administrators who install the driver with a device management 
    If your MDM has an "install as managed" option, turn it off. It counts only apps in `/Applications`, which would be the Manager app and not the driver.
 4. [Check the Mac](#checking-a-mac).
 5. Ask each user to allow the microphone for the recording app. Without it the app records silence. A privacy profile can't allow it, only deny it.
+6. If people use AES67 Manager, tell them to click Allow when macOS asks about devices on the local network. On macOS 15 and later it asks each user the first time that the app searches for streams. Only administrators of the Mac can add, move or remove streams in the app. Standard users can only look.
 
 The package keeps settings files that are there, and restarts Core Audio at its end. With the files in place first, that one restart is enough. It stops all sound on the Mac for a moment, so choose a quiet time. An update works the same way, but read [Updating](../README.md#updating) first: the sound can be louder afterwards.
 

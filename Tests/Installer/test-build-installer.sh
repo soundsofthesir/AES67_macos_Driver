@@ -75,6 +75,15 @@ pkgutil --expand "$WORK/src/Installer/output/$LEFT" "$WORK/expanded"
 grep -q '<pkg-info .* version="9\.8\.7\.65"' "$WORK/expanded/AES67Driver.pkg/PackageInfo" ||
     fail "the package version is not 9.8.7.65" "$(cat "$WORK/expanded/AES67Driver.pkg/PackageInfo")"
 
+echo "check-package.sh refuses a package that would leave files of an older app behind"
+plutil -remove 1 "$WORK/src/Installer/component.plist"
+build DRIVER_BUILD_PATH="$WORK/elsewhere/AES67Driver.driver" CTL_BUILD_PATH="$WORK/elsewhere/aes67ctl"
+if CHECK=$(cd "$WORK/src" && "$ROOT/.github/scripts/check-package.sh" 2>&1); then
+    fail "accepted a package without the app in component.plist" "$OUT"
+fi
+grep -q "does not replace all of an installed com.aes67driver.manager" <<<"$CHECK" || fail "gave another reason" "$CHECK"
+cp "$ROOT/Installer/component.plist" "$WORK/src/Installer/component.plist"
+
 echo "It refuses a driver or an aes67ctl that is not universal (#403)"
 build DRIVER_BUILD_PATH="$WORK/elsewhere/AES67Driver.driver" CTL_BUILD_PATH="$WORK/arm64-only"
 [ "$STATUS" -ne 0 ] || fail "packaged an arm64-only aes67ctl" "$OUT"
