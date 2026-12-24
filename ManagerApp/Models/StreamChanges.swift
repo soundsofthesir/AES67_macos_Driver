@@ -375,7 +375,8 @@ extension StreamChanges {
         let announced = announcements(of: stream)
         // Of an unknown sender there can be two that differ
         guard let found = announced.first, announced.allSatisfy({ $0.channels == found.channels }),
-              found.sdp != nil, found.problem == nil, let channels = found.channels,
+              found.sdp != nil, found.problem == nil, found.rateProblem(deviceRate: deviceRate) == nil,
+              let channels = found.channels,
               channels != stream.entry.channels else { return nil }
         return found
     }

@@ -483,6 +483,8 @@ private func testCorrection() {
     expectTrue(changes.correction(of: wrong) == nil, "announced with the same number of channels")
     window.find("Comms", address: "239.69.13.1", channels: 2, origin: "10.46.70.35", problem: "L20")
     expectTrue(changes.correction(of: wrong) == nil, "one that the driver can't receive")
+    window.find("Comms", address: "239.69.13.1", channels: 2, rate: 96000, origin: "10.46.70.35")
+    expectTrue(changes.correction(of: wrong) == nil, "one with another rate than the device's")
     window.find("Comms", address: "239.69.13.1", channels: 2, origin: "10.46.70.35")
     guard let found = changes.correction(of: wrong) else {
         expectTrue(false, "a correction")

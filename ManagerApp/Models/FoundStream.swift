@@ -96,13 +96,17 @@ extension FoundStream {
     /// `deviceRate` is nil if it isn't known
     func state(among streams: [StreamReading], deviceRate: Double?) -> FoundState {
         if let own = streams.first(where: { isSame(as: $0, .receive) }) { return .received(own.channels) }
-        if let sampleRate, let deviceRate, abs(sampleRate - deviceRate) >= 1 {
-            return .unusable(wrongRateText(sampleRate, deviceRate: deviceRate))
-        }
+        if let reason = rateProblem(deviceRate: deviceRate) { return .unusable(reason) }
         if let problem { return .unusable(problem) }
         guard sdp != nil, let channels else { return .unusable("") }
         return firstFreeChannel(channels, .receive, among: streams) == nil
             ? .unusable(localized("Not enough free inputs")) : .canBeAdded
+    }
+
+    /// The driver refuses a stream with another rate than the device's
+    func rateProblem(deviceRate: Double?) -> String? {
+        guard let sampleRate, let deviceRate, abs(sampleRate - deviceRate) >= 1 else { return nil }
+        return wrongRateText(sampleRate, deviceRate: deviceRate)
     }
 
     func isSame(as stream: StreamReading, _ direction: StreamDirection) -> Bool {
