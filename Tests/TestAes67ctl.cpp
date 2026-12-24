@@ -6,11 +6,14 @@
 #include "../NetworkEngine/PTP/PtpOwnSends.h"
 #include "../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../Tools/aes67ctl/Args.h"
+#include "../NetworkEngine/Control/ControlMessages.h"
+#include "../NetworkEngine/Json.h"
 #include "../Tools/aes67ctl/Browse.h"
 #include "../Tools/aes67ctl/Checks.h"
 #include "../Tools/aes67ctl/Dante.h"
 #include "../Tools/aes67ctl/HttpGet.h"
 #include "../Tools/aes67ctl/KeepAlive.h"
+#include "../Tools/aes67ctl/LocalNetwork.h"
 #include "../Tools/aes67ctl/Nmos.h"
 #include "../Tools/aes67ctl/PacketProbe.h"
 #include "../Tools/aes67ctl/PlayCheck.h"
@@ -24,9 +27,12 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <csignal>
+#include <fstream>
 #include <functional>
 #include <iostream>
+#include <iterator>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -2335,6 +2341,142 @@ void testBrowseUnreadable() {
           "though SAP, RAVENNA and NMOS all have it: " << out.str());
 }
 
+/// What browse --json prints on loopback
+std::string browseJson(const MdnsFinder& dante, const MdnsFinder& ravenna, int* code, bool isDenied = false) {
+    std::ostringstream out;
+    auto* const stdoutBuffer = std::cout.rdbuf(out.rdbuf());
+    const auto look = []() -> ThisMac {
+        CHECK(false, "it doesn't look at this Mac");
+        return {};
+    };
+    *code = browse("127.0.0.1", std::chrono::seconds(1), look, dante, ravenna, nmosFinders({}),
+                   JsonOutput{"en0", [isDenied] { return isDenied; }});
+    std::cout.rdbuf(stdoutBuffer);
+    return out.str();
+}
+
+void testLocalNetworkCheck() {
+    int error = 0;
+    LocalNetworkCheck check([&error] { return error; });
+    const LocalNetworkCheck::Clock::time_point start{};
+    const auto at = [start](int ms) { return start + std::chrono::milliseconds(ms); };
+    CHECK(!check.isDenied(at(0)), "a send that works");
+    error = EHOSTUNREACH;
+    CHECK(!check.isDenied(at(1000)) && !check.isDenied(at(1900)), "for a moment while the network changes");
+    CHECK(check.isDenied(at(2000)), "macOS refuses the local network");
+    error = 0;
+    CHECK(!check.isDenied(at(2100)), "the user allows it");
+    error = EHOSTUNREACH;
+    CHECK(!check.isDenied(at(2200)) && check.isDenied(at(3200)), "counted from the last send that worked");
+    error = ENETDOWN;
+    CHECK(!check.isDenied(at(9000)), "another error isn't a refusal");
+    CHECK(trySend("127.0.0.1") != EHOSTUNREACH, "this Mac itself is always allowed");
+    CHECK(trySend("no address") == EINVAL, "no address");
+}
+
+void testBrowseJson() {
+    std::cout << "#38: browse --json for the Manager app" << std::endl;
+    const auto none = [] { return std::vector<MdnsService>{}; };
+    RtspTest::TestServer stage([](int cseq) { return RtspTest::Reply{{}, {RtspTest::describeReply(cseq, "Stage")}}; });
+    RtspTest::TestServer odd([](int cseq) {
+        return RtspTest::Reply{{}, {RtspTest::sdpReply(cseq, RtspTest::unreadableSdp("Odd"))}};
+    });
+    int code = -1;
+    const std::string out = browseJson(
+        none,
+        [&] {
+            return std::vector<MdnsService>{{"Stage", {"127.0.0.1"}, stage.port()}, {"Odd", {"127.0.0.1"}, odd.port()}};
+        },
+        &code);
+    CHECK(code == 0 && timesIn(out, "\n") == 2, "a line for each: " << out);
+    std::istringstream lines(out);
+    bool sawStream = false;
+    bool sawUnreadable = false;
+    for (std::string line; std::getline(lines, line);) {
+        const auto json = JsonValue::parse(line);
+        CHECK(json.has_value(), "JSON: " << line);
+        if (!json) continue;
+        if (const JsonValue* const stream = json->find("stream")) {
+            sawStream = true;
+            CHECK(*stream->find("name")->asString() == "Stage" && *stream->find("address")->asString() == "239.69.1.1" &&
+                      stream->find("port")->asUInt64() == 5004u && !stream->find("problem"),
+                  "the stream: " << line);
+            CHECK(*stream->find("sdp")->asString() == RtspTest::sdpNamed("Stage"), "its SDP as it came: " << line);
+        } else if (const JsonValue* const unreadable = json->find("unreadable")) {
+            sawUnreadable = true;
+            CHECK(*unreadable->find("name")->asString() == "Odd" &&
+                      *unreadable->find("problem")->asString() ==
+                          "its description can't be read: its line a=ptime:fast",
+                  "why it can't be read: " << line);
+        }
+    }
+    CHECK(sawStream && sawUnreadable, "both: " << out);
+
+    CHECK(browseJson(none, none, &code) == "" && code == 0, "nothing found, nothing printed");
+    CHECK(browseJson(none, none, &code, true) == "{ \"denied\": true }\n" && code == 1, "it ends when macOS refuses");
+
+    DiscoveredSession session = discovered("A\nB \"C\"", "239.69.1.1", 48000, 1);
+    CHECK(timesIn(streamLine(session, "en0"), "\n") == 1, "a name stays in its line: " << streamLine(session, "en0"));
+    session.sdp.sampleRate = 32000;
+    CHECK(streamLine(session, "en0").find("\"problem\": \"") != std::string::npos,
+          "a rate that the device doesn't have: " << streamLine(session, "en0"));
+
+    const std::string bad = "B\xFChne";
+    DiscoveredSession latin = discovered(bad, "239.69.1.1", 48000, 1);
+    latin.sdpText = RtspTest::sdpNamed(bad);
+    for (const std::string& line : {streamLine(latin, "en0"), unreadableLine(bad, {"", bad, bad, ""}),
+                                    silentLine({bad, {bad}, 0})}) {
+        CHECK(Control::isUtf8(line) && JsonValue::parse(line) && line.find("B\xEF\xBF\xBDhne") != std::string::npos,
+              "valid JSON for a name that isn't UTF-8: " << line);
+    }
+    CHECK(streamLine(latin, "en0").find("\"sdp\"") == std::string::npos, "no SDP that the driver can't take");
+
+    using Clock = SilentDante::Clock;
+    SilentDante silent;
+    const std::vector<DanteDevice> devices{{"FOH-Console", {"10.46.70.22", "10.46.71.22"}, 0}};
+    const auto start = Clock::now();
+    CHECK(silent.take(devices, {}, start).empty() && silent.take(devices, {}, start + kDanteWait / 2).empty(),
+          "a device gets its time");
+    const auto found = silent.take(devices, {}, start + kDanteWait);
+    CHECK(found.size() == 1 && silentLine(found[0]) ==
+              "{ \"silent\": { \"name\": \"FOH-Console\", \"addresses\": [\"10.46.70.22\", \"10.46.71.22\"] } }\n",
+          "then it is given: " << (found.empty() ? "" : silentLine(found[0])));
+    CHECK(silent.take(devices, {}, start + 2 * kDanteWait).empty(), "once");
+}
+
+std::string sampleText(const std::string& name) {
+    std::ifstream file(std::string(AES67_CONTROL_MESSAGES_DIR) + "/" + name, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+/// The Manager app's tests read the same files
+void testAppSamples() {
+    std::cout << "#38: what the Manager app reads and sends" << std::endl;
+    const auto announced = [](const std::string& name, const std::string& rate, const std::string& sender) {
+        DiscoveredSession session;
+        session.sdpText = RtspTest::sdpNamed(name);
+        session.sdpText.replace(session.sdpText.find("48000"), 5, rate);
+        session.sdp = SDPParser::parseString(session.sdpText).value_or(SDPSession{});
+        session.sourceAddress = sender;
+        return session;
+    };
+    const std::string lines =
+        streamLine(announced("B\xC3\xBChne \"Links\"", "48000", "192.168.1.20"), "en0") +
+        streamLine(announced("Odd rate", "32000", "192.168.1.21"), "en0") +
+        unreadableLine("Desk", {"", "192.168.1.22", "its line a=ptime:fast", ""}) +
+        silentLine({"FOH-Console", {"10.46.70.22", "10.46.71.22"}, 0}) +
+        streamLine(announced("B\xFChne", "48000", "192.168.1.23"), "en0") + deniedLine();
+    CHECK(lines == sampleText("browse.txt"), "the lines differ from browse.txt:\n" << lines);
+
+    const auto request = JsonValue::parse(sampleText("aesq-add-address.json"));
+    const JsonValue* const text = request ? request->find("sdp") : nullptr;
+    const auto sdp = text && text->asString() ? SDPParser::parseString(*text->asString()) : std::nullopt;
+    std::string problem;
+    CHECK(sdp && Setup::buildReceive(*sdp, "en0", 10, &problem), "the driver takes the app's own SDP: " << problem);
+    CHECK(sdp && sdp->numChannels == 8 && sdp->connectionAddress == "239.69.20.1" && sdp->port == 5004,
+          "as the user typed it");
+}
+
 void testListedOnce() {
     std::cout << "#379: a stream found over SAP and RTSP is listed once" << std::endl;
     using Over = ListedStreams::Over;
@@ -2970,6 +3112,9 @@ int main() {
     testBrowseNmos();
     testBrowseOwnStream();
     testBrowseUnreadable();
+    testLocalNetworkCheck();
+    testBrowseJson();
+    testAppSamples();
     testListedOnce();
     testLongVersions();
     testPickOffer();

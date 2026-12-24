@@ -26,6 +26,8 @@ private final class FakeDriver: DriverSource {
     func listenToStreamList(of device: AudioObjectID) { listDevices.append(device) }
     func findDevice() -> AudioObjectID? { device }
     func isInstalled() -> Bool { installed }
+    var hasKey = true
+    func canReadKey() -> Bool { hasKey }
     var userAnswer: [DeviceUser]? = [reaper]
     func users(of device: AudioObjectID) -> [DeviceUser]? { userAnswer }
 
@@ -85,6 +87,7 @@ func testDriver(messagesFolder: String) {
         testDriverUIDs()
         testConnections(samples)
         testLateProperties(samples)
+        testMayChange(samples)
         testStatusReads(samples)
         testDriverEvents(samples)
         testDescriptions(samples)
@@ -362,6 +365,29 @@ private func testConnections(_ samples: Samples) {
     session.readAgain()
     expectTrue(driver.reads[.status] == nil && driver.reads[.streams] == nil && driver.reads[.info] == 1,
                "another protocol isn't read")
+}
+
+/// Whether the window can offer changes
+private func testMayChange(_ samples: Samples) {
+    let driver = samples.driver()
+    func connect() -> DriverData? {
+        let session = DriverSession(source: driver)
+        session.start()
+        return data(session.connection)
+    }
+    expectTrue(connect()?.canChange == true && connect()?.revision == 7, "a driver and a user that can change streams")
+    driver.hasKey = false
+    expectTrue(connect().map { $0.takesChanges && !$0.canChange } == true, "a user without access to the key")
+    driver.hasKey = true
+    driver.texts[.info] = samples.info.replacingOccurrences(of: "\"remove\"", with: "\"other\"")
+    expectTrue(connect().map { !$0.takesChanges && !$0.canChange } == true, "a driver without a command")
+
+    driver.texts[.info] = samples.info
+    let session = DriverSession(source: driver)
+    session.start()
+    driver.texts[.streams] = samples.list.replacingOccurrences(of: "\"revision\": 7", with: "\"revision\": 8")
+    session.handle(.streamListChanged)
+    expectTrue(data(session.connection)?.revision == 8, "the revision of a new list")
 }
 
 private func testLateProperties(_ samples: Samples) {
@@ -652,7 +678,7 @@ private func testProcessList() {
 
     // This Mac's own list, which has no such device
     if let list = CoreAudioProcesses().processes() {
-        expectTrue(deviceUsers(of: kAudioObjectUnknown, from: CoreAudioProcesses()) == [], "\(list.count) processes")
+        expectTrue((deviceUsers(of: AudioObjectID(kAudioObjectSystemObject), from: CoreAudioProcesses()) ?? []).isEmpty, "\(list.count) processes")
     }
 }
 

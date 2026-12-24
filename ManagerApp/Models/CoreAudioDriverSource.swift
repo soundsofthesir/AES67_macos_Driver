@@ -19,9 +19,11 @@ private let systemObject = AudioObjectID(kAudioObjectSystemObject)
 /// Finds the driver's device, with or without a name of its own
 func findDriverDevice() -> AudioObjectID? {
     readObjects(kAudioHardwarePropertyDevices, of: systemObject)?.first {
-        readText(kAudioDevicePropertyDeviceUID, of: $0).map(isDriverDeviceUID) ?? false
+        deviceUID($0).map(isDriverDeviceUID) ?? false
     }
 }
+
+func deviceUID(_ device: AudioObjectID) -> String? { readText(kAudioDevicePropertyDeviceUID, of: device) }
 
 /// Reads a list of Core Audio's objects
 func readObjects(_ selector: AudioObjectPropertySelector, of object: AudioObjectID,
@@ -54,7 +56,7 @@ func driverText(_ property: DriverProperty, of device: AudioObjectID) -> DriverA
     return .text(text)
 }
 
-private func readText(_ selector: AudioObjectPropertySelector, of object: AudioObjectID) -> String? {
+func readText(_ selector: AudioObjectPropertySelector, of object: AudioObjectID) -> String? {
     var address = globalAddress(selector)
     var value: Unmanaged<CFString>?
     var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
@@ -118,6 +120,8 @@ final class CoreAudioDriverSource: DriverSource {
     func isInstalled() -> Bool {
         FileManager.default.fileExists(atPath: "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver")
     }
+
+    func canReadKey() -> Bool { canReadDriverKey() }
 
     func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer { driverText(property, of: device) }
 

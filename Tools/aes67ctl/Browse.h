@@ -7,6 +7,7 @@
 
 #pragma once
 
+#include "BrowseJson.h"
 #include "Dante.h"
 #include "Nmos.h"
 #include "PlayCheck.h"
@@ -126,10 +127,12 @@ private:
 /// announced ones. A stream whose description can't be read is printed once,
 /// with the reason.
 /// Those found and not read yet when `duration` is over are still read,
-/// which may take some seconds (their finish()). Returns an exit
-/// code.
+/// which may take some seconds (their finish()). With `json` it prints the
+/// lines of BrowseJson.h instead: it calls neither `look` nor counts packets,
+/// so each stream comes at once. Returns an exit code.
 int browse(const std::string& interfaceAddress, std::chrono::seconds duration, const std::function<ThisMac()>& look,
-           const MdnsFinder& dante, const MdnsFinder& ravenna, const NmosFinders& nmos);
+           const MdnsFinder& dante, const MdnsFinder& ravenna, const NmosFinders& nmos,
+           const std::optional<JsonOutput>& json = std::nullopt);
 
 /// A stream's description, and the way it was found.
 struct Offer {

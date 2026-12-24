@@ -10,6 +10,8 @@ Fails when:
 - a text for reading is not looked up: one with a \\( ) in it, which has a key
   that this script can't know, or a String that SwiftUI takes as it is
 - a translation has a key that English doesn't, or other format specifiers
+- a text field hides its label and has no accessibilityLabel(): VoiceOver would
+  read only what is in it
 
 A text that a translation lacks shows in English, so that is only a warning.
 Needs no Mac.
@@ -99,6 +101,22 @@ def count_arguments(code, at):
     return count
 
 
+def modifiers_of_call(code, at):
+    """The call whose ( is at `at`, with the modifiers after it."""
+    start = at
+    while True:
+        depth = 0
+        while True:
+            depth += {"(": 1, ")": -1}.get(code[at], 0)
+            at += 1
+            if not depth:
+                break
+        modifier = re.compile(r"\s*\.\w+(?=\()").match(code, at)
+        if not modifier:
+            return code[start:at]
+        at = modifier.end()
+
+
 def used_texts(path, problems):
     """The keys in a Swift file, each with the first line it is on."""
     literals, code = [], ""
@@ -109,6 +127,10 @@ def used_texts(path, problems):
         else:
             code += part
     at_offset = dict(literals)
+    for field in re.finditer(r"\bTextField(?=\()", code):
+        call = modifiers_of_call(code, field.end())
+        if ".labelsHidden()" in call and ".accessibilityLabel(" not in call:
+            problems.append(f"{path}: a text field needs an accessibilityLabel(): {call[:50].replace(chr(1), "...")!r}")
     keys = {}
     for match in FIND.finditer(code):
         at = match.end()

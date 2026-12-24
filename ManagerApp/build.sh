@@ -45,11 +45,22 @@ SOURCES=(
   Models/AppNames.swift
   Models/ManagerModel.swift
   Models/SystemChecks.swift
+  Models/DriverRequests.swift
+  Models/DriverChanger.swift
+  Models/ReceiveChoices.swift
+  Models/FoundStream.swift
+  Models/NetworkSearch.swift
+  Models/StreamChanges.swift
   Models/DeviceControl.swift
   Models/LaunchAtLogin.swift
+  Models/MacSound.swift
+  Models/OldStreams.swift
+  Models/SendChoices.swift
   Views/Parts.swift
   Views/Sidebar.swift
   Views/StreamPane.swift
+  Views/NetworkPane.swift
+  Views/OtherStreamPane.swift
   Views/ChannelsView.swift
   Views/ClockGraph.swift
   Views/StatsTables.swift
@@ -59,6 +70,9 @@ SOURCES=(
   Views/SettingsView.swift
   Views/SystemChecksView.swift
   Views/ManagerCommands.swift
+  Views/MovePart.swift
+  Views/NewStreamPane.swift
+  Views/OldStreamsPane.swift
   AES67ManagerApp.swift
 )
 

@@ -40,17 +40,22 @@ struct Fact: Equatable, Identifiable {
     var id: String { label }
 }
 
-/// Names and reasons can hold line breaks and other control characters
+/// Names and reasons can hold line breaks and other control characters. Marks
+/// for the text direction could turn the text around a name.
 func singleLine(_ text: String) -> String {
     var line = String.UnicodeScalarView()
     for scalar in text.unicodeScalars {
         switch scalar.properties.generalCategory {
         case .control, .lineSeparator, .paragraphSeparator: line.append(" ")
+        case .format where directionMarks.contains { $0 ~= scalar.value }: break
         default: line.append(scalar)
         }
     }
     return String(line).split(separator: " ").joined(separator: " ")
 }
+
+/// Those that the driver refuses in a send stream's name
+private let directionMarks: [ClosedRange<UInt32>] = [0x202A...0x202E, 0x2066...0x2069]
 
 /// "44.1" for 44100 Hz
 func kilohertzText(_ sampleRate: Double) -> String {
@@ -154,7 +159,8 @@ extension StreamReading {
             // A port has no thousands separator
             facts.append(Fact(label: localized("Address"), value: entry.port.map { "\(address):\($0)" } ?? address))
         }
-        if entry.direction == .receive, let sender = entry.sourceAddress ?? entry.originAddress {
+        if entry.direction == .receive, let sender = entry.sourceAddress ?? entry.originAddress,
+           sender != unknownSender {
             facts.append(Fact(label: localized("Sender"), value: sender))
         }
         let format = [entry.encoding, entry.sampleRate.map { localized("%@ kHz", kilohertzText($0)) },
