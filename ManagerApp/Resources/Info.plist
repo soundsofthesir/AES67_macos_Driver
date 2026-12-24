@@ -33,7 +33,7 @@
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>NSHumanReadableCopyright</key>
-    <string>Copyright © 2025 AES67 Driver Project</string>
+    <string>Copyright © 2025-2026 Max Barlow and contributors</string>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
     <key>NSHighResolutionCapable</key>
