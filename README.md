@@ -10,8 +10,8 @@ A free, open-source driver that sends and receives AES67 network audio on a Mac.
 
 - **Tried on real equipment:** one channel each way with Riedel gear, with PTP, in runs of about 15 minutes. That was before the first release.
 - **0.1.0-alpha.6:** installed on one Apple Silicon Mac with macOS 27. An app played through the device normally, with no network stream running.
-- **Tried only in virtual machines:** the changes to streams in the Manager app, and the fix for a fault of 0.1.0-alpha.5 and 0.1.0-alpha.6 that stopped the sound while a stream was received.
-- **Not tried:** the settings and the first start in the Manager app on an installed Mac, Dante and RAVENNA devices, streams of more than one channel on real equipment, runs of several hours, and the driver on Intel Macs, macOS 13 or macOS 14.
+- **Tried only in virtual machines:** AES67 Manager with its first start, settings and changes to streams, and the fix for a fault of 0.1.0-alpha.5 and 0.1.0-alpha.6 that stopped the sound while a stream was received.
+- **Not tried:** Dante and RAVENNA devices, streams of more than one channel on real equipment, runs of several hours, and the driver on Intel Macs, macOS 13 or macOS 14.
 
 [What has been tested](Docs/TestStatus.md) has the details.
 
