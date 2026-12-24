@@ -8,12 +8,14 @@ func firstFreeChannel(_ count: Int, _ direction: StreamDirection, among streams:
 
 /// The interface for a new stream and for the search, as the driver takes it:
 /// a name such as "en0". The one of PTP comes first, as the audio is on the
-/// network of its clock, then those of the other streams.
+/// network of its clock, then those of the other streams. Receive streams use
+/// none while no app uses the device, so the ones that they are set to follow.
 func chosenInterface(_ data: DriverData?, local: [String]) -> String? {
     let clock = [data?.status?.ptp?.networkInterface, data?.ptpInterface].compactMap { $0 }
     let used = clock + (data?.usedInterfaces ?? [])
+    let chosen = Set((data?.streams ?? []).filter(\.entry.isEnabled).compactMap(\.entry.networkInterface))
     let ethernetFirst = local.filter { $0.hasPrefix("en") } + local.filter { !$0.hasPrefix("en") }
-    return (used + ethernetFirst).first(where: isInterfaceName)
+    return (used + local.filter(chosen.contains) + ethernetFirst).first(where: isInterfaceName)
 }
 
 /// Streams can be set to an address instead

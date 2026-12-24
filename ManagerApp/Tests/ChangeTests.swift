@@ -199,6 +199,9 @@ private func testInterfaceChoice() {
     let none = driverData([], protocolMinor: 2)
     expectEqual(chosenInterface(none, local: ["bridge0", "en5"]) ?? "nil", "en5", "one of this Mac's")
     expectTrue(chosenInterface(none, local: []) == nil, "none")
+    let waiting = driverData([reading("A", first: 1, count: 1, interface: "en5")], protocolMinor: 2)
+    expectEqual(chosenInterface(waiting, local: ["en0", "en5"]) ?? "nil", "en5", "of a stream that no app uses yet")
+    expectEqual(chosenInterface(waiting, local: ["en0"]) ?? "nil", "en0", "not one that has gone")
     let address = driverData([reading("A", first: 1, count: 1, interface: "192.168.1.20")])
     expectEqual(chosenInterface(address, local: ["en5"]) ?? "nil", "en5", "never an address")
 }
