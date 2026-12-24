@@ -128,8 +128,8 @@ EXTRA_LIBS=(-lcurl)
 EXTRA_DEFS=("-DAES67_CONTROL_MESSAGES_DIR=\"$ROOT/Tests/ControlMessages\"")
 run TestAes67ctl       Tests/TestAes67ctl.cpp Tools/aes67ctl/Args.cpp Tools/aes67ctl/Browse.cpp \
                         Tools/aes67ctl/BrowseJson.cpp Tools/aes67ctl/Checks.cpp \
-                        Tools/aes67ctl/Dante.cpp Tools/aes67ctl/HttpGet.cpp Tools/aes67ctl/Nmos.cpp \
-                        Tools/aes67ctl/PacketProbe.cpp Tools/aes67ctl/PlayCheck.cpp \
+                        Tools/aes67ctl/Dante.cpp Tools/aes67ctl/HttpGet.cpp Tools/aes67ctl/LocalNetwork.cpp \
+                        Tools/aes67ctl/Nmos.cpp Tools/aes67ctl/PacketProbe.cpp Tools/aes67ctl/PlayCheck.cpp \
                         Tools/aes67ctl/Ravenna.cpp Tools/aes67ctl/RunCommand.cpp Tools/aes67ctl/SendSdp.cpp \
                         NetworkEngine/SendDescription.cpp NetworkEngine/Control/ControlMessages.cpp \
                         NetworkEngine/ChannelAllocator.cpp NetworkEngine/Discovery/RTSPClient.cpp \

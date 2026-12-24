@@ -25,8 +25,9 @@ using MdnsFinder = std::function<std::vector<MdnsService>()>;
 
 /// Whether macOS refused a finder of danteOn(), ravennaOn() or nmosOn() the
 /// local network (System Settings > Privacy & Security > Local Network). It
-/// also does while its question to the user is open. The permission is that of
-/// the app that runs aes67ctl, and Terminal needs none.
+/// also does while its question to the user is open. macOS 27.3 refuses without
+/// an error here, which LocalNetwork.h finds. The permission is that of the app
+/// that runs aes67ctl, and Terminal needs none.
 bool localNetworkDenied();
 
 }  // namespace Ctl

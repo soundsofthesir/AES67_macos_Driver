@@ -277,6 +277,7 @@ add_executable(TestAes67ctl
     ../Tools/aes67ctl/Checks.cpp
     ../Tools/aes67ctl/Dante.cpp
     ../Tools/aes67ctl/HttpGet.cpp
+    ../Tools/aes67ctl/LocalNetwork.cpp
     ../Tools/aes67ctl/Nmos.cpp
     ../Tools/aes67ctl/PacketProbe.cpp
     ../Tools/aes67ctl/PlayCheck.cpp

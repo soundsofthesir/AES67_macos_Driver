@@ -27,6 +27,7 @@
 #include "Checks.h"
 #include "DriverChange.h"
 #include "KeepAlive.h"
+#include "LocalNetwork.h"
 #include "PacketProbe.h"
 #include "PlayCheck.h"
 #include "SendSdp.h"
@@ -1011,7 +1012,12 @@ int browseCommand(const Args& args) {
         return kFailed;
     }
     std::optional<JsonOutput> json;
-    if (args.has("--json")) json = JsonOutput{name, localNetworkDenied};
+    if (args.has("--json")) {
+        const auto check = std::make_shared<LocalNetworkCheck>([address] { return trySend(address); });
+        json = JsonOutput{name, [check] {
+            return localNetworkDenied() || check->isDenied(LocalNetworkCheck::Clock::now());
+        }};
+    }
     if (!json) std::cout << "listening on " << name << std::endl;
     return browse(address, std::chrono::seconds(seconds), [&name] { return lookAtThisMac(name); },
                   danteOn(name), ravennaOn(name), nmosOn(name), json);

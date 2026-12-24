@@ -30,7 +30,7 @@ namespace Ctl {
 /// What browse() needs to print JSON in place of text.
 struct JsonOutput {
     std::string networkInterface;
-    std::function<bool()> isDenied;  ///< localNetworkDenied(). Tests pass their own
+    std::function<bool()> isDenied;  ///< LocalNetwork.h and Mdns.h say it. Tests pass their own
 };
 
 // Each with the line break
