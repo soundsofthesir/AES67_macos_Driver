@@ -41,6 +41,8 @@ inline std::string withoutHiddenMarks(std::string text) {
         const std::string mark = text.substr(at, kMarkBytes);
         if ((mark >= "\xE2\x80\xA8" && mark <= "\xE2\x80\xAE") || (mark >= "\xE2\x81\xA6" && mark <= "\xE2\x81\xA9")) {
             text.erase(at, kMarkBytes);
+            // The bytes on both sides can be a mark now
+            at -= std::min(at, kMarkBytes - 1);
         } else {
             ++at;
         }

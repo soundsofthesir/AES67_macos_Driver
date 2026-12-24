@@ -140,8 +140,23 @@ std::optional<Control::Refusal> StreamManager::putInPlace(const PersistedStreamC
     const StreamID id = config.mapping.streamID;
     const auto kept = findKept(id);
     std::optional<PersistedStreamConfig> before;
+    KeptStream notLoaded;
+    // On each way out, also if something throws, the list has the stream once.
+    // A save would lose it otherwise. Nothing in here allocates
+    UndoOnExit listed([&] {
+        const bool isLoaded = streams_.count(id) > 0;
+        if (before && !isLoaded) {
+            channels_.removeMapping(Direction::Receive, id);
+            keptEntries_.push_back(std::move(notLoaded));
+        } else if (!before && isLoaded) {
+            keptEntries_.erase(kept);
+        }
+    });
     if (const auto stream = streams_.find(id); stream != streams_.end()) {
-        before = persistedConfig(stream->second);
+        PersistedStreamConfig running = persistedConfig(stream->second);
+        notLoaded.entry = {running, StreamConfigManager::configToJSON(running)};
+        keptEntries_.reserve(keptEntries_.size() + 1);
+        before = std::move(running);
         stopAndErase(stream);
     } else if (kept == keptEntries_.end()) {
         return noStreamWith(id);
@@ -163,7 +178,6 @@ std::optional<Control::Refusal> StreamManager::putInPlace(const PersistedStreamC
     if (problem.empty()) {
         result.stopped = before ? 1 : 0;
         result.started = 1;
-        if (!before) keptEntries_.erase(kept);
         return std::nullopt;
     }
 
@@ -173,7 +187,7 @@ std::optional<Control::Refusal> StreamManager::putInPlace(const PersistedStreamC
         if (loadSavedStream(*before, &stillWrong)) {
             stillWrong = streams_.at(id).lifecycle.startFailure();
         } else {
-            keptEntries_.push_back({{*before, StreamConfigManager::configToJSON(*before)}, false, stillWrong});
+            notLoaded.reason = stillWrong;
         }
     }
     const std::string name = "\"" + forUser(old.sdp.sessionName, kMaxShownName) + "\"";

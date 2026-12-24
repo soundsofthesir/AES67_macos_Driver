@@ -327,12 +327,12 @@ PersistedStreamConfig wrongReceiver(const std::string& name, const char* group, 
 // Sends stereo to `group` until it goes
 class StageBox {
 public:
-    explicit StageBox(const char* group) : thread_([this, group] {
+    explicit StageBox(const char* group, uint16_t channels = 2) : thread_([this, group, channels] {
         LoopbackSender out(group, rigPort, "lo0");
         SendPacer pacer;
         while (!done_) {
             const uint32_t n = packets_++;
-            out.sendL24(static_cast<uint16_t>(n), 1000 + n * kFramesPerPacket, 2, 0.25f);
+            out.sendL24(static_cast<uint16_t>(n), 1000 + n * kFramesPerPacket, channels, 0.25f);
             pacer.wait();
         }
     }) {}
@@ -381,6 +381,64 @@ void testReplace() {
           "the inputs that it gave up are free");
     const JsonValue wide = replace(rig, id, kPlaying, 8);
     CHECK(placesIn(wide) == std::string(kPlaying) + " 12+8", "without room it goes to the first free ones: " << wide.dump(0));
+    stopIO(rig);
+}
+
+// The inputs with sound now, as an app reads them: "4+8" is 8 from the fifth on
+std::string inputsWithSound(Rig& rig) {
+    constexpr UInt32 kFrames = 256;
+    std::vector<float> samples(kFrames * AES67Device::kNumChannels, 1.0f);
+    const auto clock = rig.device->GetMediaClock().snapshot();
+    AudioServerPlugInIOCycleInfo cycle{};
+    cycle.mInputTime.mSampleTime = static_cast<Float64>(clock.sampleAt(hostTimeNow()) - clock.origin);
+    rig.device->DoIOOperation(rig.device->GetID(), rig.device->GetInputStream()->GetID(), 0,
+                              kAudioServerPlugInIOOperationReadInput, kFrames, &cycle, samples.data(), nullptr);
+    std::string text;
+    int count = 0;
+    for (size_t channel = 0; channel <= AES67Device::kNumChannels; ++channel) {
+        bool sounds = false;
+        for (size_t at = channel; channel < AES67Device::kNumChannels && at < samples.size(); at += AES67Device::kNumChannels) {
+            sounds = sounds || samples[at] != 0.0f;
+        }
+        if (sounds) {
+            if (count++ == 0) text += (text.empty() ? "" : ", ") + std::to_string(channel);
+        } else if (count > 0) {
+            text += "+" + std::to_string(count);
+            count = 0;
+        }
+    }
+    return text;
+}
+
+void testOldInputsAreSilent() {
+    std::cout << "After a replacement no sound is left on the inputs it gave up" << std::endl;
+    const auto wide = wrongReceiver("Wide", kPlaying, 4);
+    writeStreams({wide, receiver("Other", kOther, 12)});
+    Rig rig;
+    startIO(rig);
+    const StreamID id = wide.mapping.streamID;
+    const auto soundsOn = [&](const char* inputs) {
+        return waitUntil([&] { return inputsWithSound(rig) == inputs; });
+    };
+    {
+        StageBox stageBox(kPlaying, 8);
+        CHECK(soundsOn("4+8"), "8 inputs have sound: " << inputsWithSound(rig));
+    }
+    CHECK(wasApplied(replace(rig, id, kPlaying)), "it gets narrower");
+    // Nothing is sent now, so what is there would be from before
+    CHECK(inputsWithSound(rig).empty(), "all are silent at once: " << inputsWithSound(rig));
+    {
+        StageBox stageBox(kPlaying);
+        CHECK(soundsOn("4+2"), "only its 2 have sound: " << inputsWithSound(rig));
+        CHECK(placesIn(rig.ask(Control::toJSON(addReceive(rig, kExtra, 2)))) == std::string(kExtra) + " 0+2" &&
+                  placesIn(rig.ask(Control::toJSON(addReceive(rig, "239.69.91.5", 6)))) == "239.69.91.5 6+6",
+              "others get what is free next to it");
+        CHECK(soundsOn("4+2"), "and are silent: " << inputsWithSound(rig));
+    }
+    CHECK(placesIn(replace(rig, id, kPlaying, 8)) == std::string(kPlaying) + " 14+8", "it gets wider and moves");
+    CHECK(inputsWithSound(rig).empty(), "its old ones are silent at once: " << inputsWithSound(rig));
+    StageBox stageBox(kPlaying, 8);
+    CHECK(soundsOn("14+8"), "and the new ones have the sound: " << inputsWithSound(rig));
     stopIO(rig);
 }
 
@@ -817,6 +875,7 @@ int main() {
     testRefusals();
     testPartsThatDoNotStart();
     testReplace();
+    testOldInputsAreSilent();
     testReplaceRefusals();
     testReplaceOfStreamsThatDoNotRun();
     testRemove();

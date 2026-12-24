@@ -373,6 +373,12 @@ void testReplaceInterface() {
     gone.config->networkInterface = "en7";
     expectRefused("the old one isn't there now", replacing(gone, receiveFrom("239.69.9.1", 2)), {gone}, Code::kInterface,
                   "en7 isn't there", site);
+    // As streams.json can have anything there
+    gone.config->networkInterface = "e\u202En\n" + std::string(300, 'x');
+    AddSite none = site;
+    none.addressFor = [](const std::string&, const std::string&) { return std::string(); };
+    expectRefused("a setting that is no name", replacing(gone, receiveFrom("239.69.9.1", 2)), {gone}, Code::kInterface,
+                  "The network interface en?" + std::string(125, 'x') + "... isn't there", none);
 }
 
 void testSend() {

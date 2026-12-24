@@ -131,7 +131,7 @@ Refusal noInterface(const std::string& setting) {
     if (NetworkInterfaceDetection::isAuto(setting)) {
         return {Code::kInterface, "This Mac has no network interface with an IPv4 address for the stream"};
     }
-    return {Code::kInterface, "The network interface " + setting + " isn't there or has no IPv4 address"};
+    return {Code::kInterface, "The network interface " + forUser(setting, kMaxShownName) + " isn't there or has no IPv4 address"};
 }
 
 /// Why the receive stream in `old` can't have the description `sdp` in its place.
