@@ -373,6 +373,7 @@ struct ReplaceOptions {
 /// is relative to it, so nobody can swap the path for another in between.
 /// @return "", or why it failed.
 std::string replaceFileAtomically(const std::string& path, const std::string& contents, const ReplaceOptions& options) {
+    const std::lock_guard<std::timed_mutex> writing(configWriteMutex());
     const auto failed = [&](const std::string& step) { return "can't " + step + ": " + strerror(errno); };
     const size_t lastSlash = path.find_last_of('/');
     const std::string dir = lastSlash == std::string::npos ? "." : path.substr(0, lastSlash == 0 ? 1 : lastSlash);
@@ -424,6 +425,12 @@ std::string replaceFileAtomically(const std::string& path, const std::string& co
 }
 
 } // namespace
+
+std::timed_mutex& configWriteMutex() {
+    // Never destroyed: a save may still run while the process ends
+    static std::timed_mutex& mutex = *new std::timed_mutex;
+    return mutex;
+}
 
 bool StreamConfigManager::saveConfig(const std::vector<PersistedStreamConfig>& configs,
                                      const std::vector<JsonValue>& kept, std::string* error,

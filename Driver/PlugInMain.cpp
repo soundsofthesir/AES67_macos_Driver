@@ -6,6 +6,8 @@
 
 #include "AES67Device.h"
 #include "DebugLog.h"
+#include "ExitWithCoreAudio.h"
+#include "../NetworkEngine/StreamConfig.h"
 #include <aspl/Plugin.hpp>
 #include <aspl/Driver.hpp>
 #include <aspl/Tracer.hpp>
@@ -83,6 +85,8 @@ void* Create(CFAllocatorRef /*allocator*/, CFUUIDRef requestedType) {
         AES67_LOG("Step 3: Creating Driver wrapper...");
         auto driver = new aspl::Driver(context, plugin);
         AES67_LOG("Step 3: Driver created successfully");
+
+        AES67::exitWithCoreAudio(AES67::configWriteMutex());
 
         void* ref = driver->GetReference();
         AES67_LOGF("Step 4: Got driver reference: %p", ref);
