@@ -17,6 +17,7 @@ func testSending(messagesFolder: String) {
     testMoveStates()
     testStartSending()
     testMacSound()
+    testSlowCoreAudio()
     testSoundOfOthers()
     testSoundWords()
     testTypedAddress()
@@ -134,14 +135,34 @@ private func testMoveStates() {
 
 // MARK: - Steps in the window
 
+/// A value that the test sets while the sound's queue reads it
+@propertyWrapper
+private final class Locked<Value> {
+    private let lock = NSLock()
+    private var value: Value
+    init(wrappedValue: Value) { value = wrappedValue }
+    var wrappedValue: Value {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
 private final class FakeSound: SoundOutput {
-    var current: AudioObjectID? = 1
-    var driverDevice: AudioObjectID? = 9
-    var devices: [AudioObjectID: String] = [1: "Speakers", 2: "Headphones", 9: "AES67"]
-    var takes = true
+    @Locked var current: AudioObjectID? = 1
+    @Locked var driverDevice: AudioObjectID? = 9
+    @Locked var devices: [AudioObjectID: String] = [1: "Speakers", 2: "Headphones", 9: "AES67"]
+    @Locked var takes = true
     /// Tells the app of a change that somebody else made
-    var changed: () -> Void = {}
-    func listen(on queue: DispatchQueue, _ changed: @escaping () -> Void) { self.changed = { queue.sync(execute: changed) } }
+    @Locked var changed: () -> Void = {}
+    /// What Core Audio waits for before it takes the listener
+    var hang: DispatchSemaphore?
+    @Locked private(set) var isListening = false
+    func listen(on queue: DispatchQueue, _ changed: @escaping () -> Void) {
+        // Not for ever, so that a wait on the main thread fails the test
+        _ = hang?.wait(timeout: .now() + 5)
+        self.changed = { queue.sync(execute: changed) }
+        isListening = true
+    }
     func name(of device: AudioObjectID) -> String? { devices[device].map { "Mac " + $0 } }
     func uid(of device: AudioObjectID) -> String? { devices[device] }
     func device(withUID uid: String) -> AudioObjectID? { devices.first { $0.value == uid }?.key }
@@ -155,14 +176,15 @@ private final class FakeSound: SoundOutput {
     }
 }
 
-/// Settings that leave no file
+/// Settings that leave no file. Any thread can use them, as the real ones.
 private final class MemoryDefaults: UserDefaults {
+    private let lock = NSLock()
     private var values: [String: Any] = [:]
-    override func object(forKey name: String) -> Any? { values[name] }
-    override func string(forKey name: String) -> String? { values[name] as? String }
-    override func bool(forKey name: String) -> Bool { values[name] as? Bool ?? false }
-    override func set(_ value: Any?, forKey name: String) { values[name] = value }
-    override func set(_ value: Bool, forKey name: String) { values[name] = value }
+    override func object(forKey name: String) -> Any? { lock.withLock { values[name] } }
+    override func string(forKey name: String) -> String? { object(forKey: name) as? String }
+    override func bool(forKey name: String) -> Bool { object(forKey: name) as? Bool ?? false }
+    override func set(_ value: Any?, forKey name: String) { lock.withLock { values[name] = value } }
+    override func set(_ value: Bool, forKey name: String) { set(value as Any?, forKey: name) }
 }
 
 private func withSettings(_ test: (AppSettings) -> Void) { test(AppSettings(defaults: MemoryDefaults())) }
@@ -277,6 +299,45 @@ private func testMacSound() {
         sound.isCarried = false
         sound.settle()
         expectTrue(settings.earlierSoundOutput == "Speakers", "and isn't there yet")
+    }
+}
+
+/// Core Audio can hang for many seconds, also while the app starts
+private func testSlowCoreAudio() {
+    withSettings { settings in
+        settings.earlierSoundOutput = "Speakers"
+        let output = FakeSound()
+        output.current = 2
+        let hang = DispatchSemaphore(value: 0)
+        output.hang = hang
+        let window = TestWindow([stems], settings: settings, sound: output)
+        var states: [SoundState] = []
+        let watch = window.changes.sound.$state.sink { states.append($0) }
+        window.changes.show(.newStream)
+        expectTrue(window.model.data?.streams.count == 1 && window.model.shownPane == .newStream, "the window is ready")
+        letItRun()
+        expectTrue(!output.isListening && states == [SoundState()], "while Core Audio hangs")
+        hang.signal()
+        waitUntil("the sound's state comes") { output.isListening && settings.earlierSoundOutput == nil && states.count == 3 }
+        expectTrue(states == [SoundState(), SoundState(isFromApp: true, earlierName: "Mac Speakers"), SoundState()],
+                   "a look first, and then what has changed")
+        output.current = 9
+        output.changed()
+        waitUntil("and the changes after it") { window.changes.sound.state.isHere }
+        watch.cancel()
+    }
+    withSettings { settings in
+        settings.earlierSoundOutput = "Speakers"
+        let output = FakeSound()
+        let hang = DispatchSemaphore(value: 0)
+        output.hang = hang
+        let steps = SoundSteps(MacSound(output: output, settings: settings, settleTime: 0.1))
+        steps.take(isCarried: false)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.15))
+        let answered = Date()
+        hang.signal()
+        waitUntil("the output is forgotten") { settings.earlierSoundOutput == nil }
+        expectTrue(Date().timeIntervalSince(answered) >= 0.1, "macOS gets its moment after the hang")
     }
 }
 

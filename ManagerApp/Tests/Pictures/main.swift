@@ -157,10 +157,96 @@ func draw(_ name: String, _ view: some View, size: CGSize? = nil, hasToolbar: Bo
 }
 
 @available(macOS 14, *)
-func drawWindow(_ name: String, _ model: ManagerModel, _ changes: StreamChanges? = nil,
+func drawWindow(_ name: String, _ model: ManagerModel, _ changes: StreamChanges? = nil, _ setup: DriverSetup? = nil,
                 size: CGSize = CGSize(width: 900, height: 560)) {
-    draw(name, MainWindow(model: model, device: DeviceControl(), changes: changes ?? changing(model)), size: size,
-         hasToolbar: true)
+    draw(name, MainWindow(model: model, device: DeviceControl(), changes: changes ?? changing(model),
+                          setup: setup ?? settingUp(model)), size: size, hasToolbar: true)
+}
+
+let pictureNetworks = NetworkReading(choices: [
+    NetworkChoice(id: "en0", name: "Ethernet", state: .connected),
+    NetworkChoice(id: "en7", name: "USB 10/100/1000 LAN", state: .noCable),
+    NetworkChoice(id: "en1", name: "Wi-Fi", state: .wireless)
+], names: ["en0": "Ethernet", "en7": "USB 10/100/1000 LAN", "en1": "Wi-Fi"])
+
+/// Without this Mac's networks and files, and without the password
+func settingUp(_ model: ManagerModel, _ networks: NetworkReading = pictureNetworks,
+               settings: DriverSettings = DriverSettings(hasFiles: true, networkInterface: "en0", clock: .network),
+               outcome: RestartOutcome = .cancelled) -> DriverSetup {
+    DriverSetup(model: model, networks: NetworkList(read: { networks }, watch: { _, _ in nil }), run: { _ in outcome },
+                read: { settings }, localAddresses: { [] })
+}
+
+/// The Settings, the first start and the bar about a clock
+@available(macOS 14, *)
+func drawSetup() {
+    let running = now(Situation.runningNow)
+    func settings(_ name: String, isAdvanced: Bool, outcome: RestartOutcome = .cancelled,
+                  steps: (DriverSetup) -> Void = { _ in }) {
+        let model = model(.connected(running), isAdvanced: isAdvanced)
+        let setup = settingUp(model, outcome: outcome)
+        setup.openSettings()
+        settle()
+        steps(setup)
+        settle()
+        draw(name + (isAdvanced ? "-advanced" : ""), SettingsView(model: model, setup: setup))
+    }
+    for isAdvanced in [false, true] {
+        settings("70-settings", isAdvanced: isAdvanced)
+        settings("71-settings-changed", isAdvanced: isAdvanced) {
+            $0.draft.latencyMs = 4
+            $0.draft.typedDomain = "3"
+        }
+        settings("72-settings-other-network", isAdvanced: isAdvanced) { $0.draft.networkInterface = "en7" }
+        settings("73-settings-failed", isAdvanced: isAdvanced,
+                 outcome: .failed(localized("Not only root can change %@", "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver"))) {
+            $0.draft.clock = .thisMac
+            $0.apply {}
+        }
+    }
+    settings("74-settings-wrong-domain", isAdvanced: true) { $0.draft.typedDomain = "200" }
+    let noDriver = model(.noDriver(isInstalled: true))
+    draw("75-settings-no-driver", SettingsView(model: noDriver, setup: settingUp(noDriver)))
+
+    for (suffix, isAdvanced, size) in [("", false, CGSize(width: 900, height: 560)),
+                                       ("-advanced", true, CGSize(width: 900, height: 560)),
+                                       ("-smallest", true, MainWindow.smallestSize)] {
+        func first(_ name: String, _ networks: NetworkReading = pictureNetworks,
+                   outcome: RestartOutcome = .cancelled, isChoosingClock: Bool = false,
+                   steps: (DriverSetup) -> Void = { _ in }) {
+            var data = now([], ptp: nil)
+            data.settings = DriverSettings()
+            let model = model(.connected(data), isAdvanced: isAdvanced)
+            let setup = settingUp(model, networks, outcome: outcome)
+            setup.networks.follow(true)
+            settle()
+            steps(setup)
+            settle()
+            guard !isChoosingClock else {
+                // Without the window's toolbar
+                draw(name + suffix, FirstStartView(setup: setup, networks: setup.networks, isChoosingClock: true),
+                     size: size)
+                return
+            }
+            drawWindow(name + suffix, model, nil, setup, size: size)
+        }
+        first("80-first-start")
+        first("80-first-start-clock", isChoosingClock: true)
+        first("81-first-start-no-network", NetworkReading())
+        first("82-first-start-failed", outcome: .failed(localized("Driver too old"))) { $0.setUp() }
+        drawWindow("83-use-domain" + suffix, model(.connected(now(Situation.runningNow, ptp: noClock)),
+                                                   isAdvanced: isAdvanced), size: size)
+        let failed = model(.connected(now(Situation.runningNow, ptp: noClock)), isAdvanced: isAdvanced)
+        let setup = settingUp(failed, outcome: .failed("Core Audio didn't load the driver within 15 seconds"))
+        setup.use(domain: 3)
+        settle()
+        drawWindow("84-use-domain-failed" + suffix, failed, nil, setup, size: size)
+    }
+    let away = model(.connected(running))
+    let setup = settingUp(away, outcome: .restarted)
+    setup.use(domain: 3)
+    away.take(.noDriver(isInstalled: true), at: situationTime)
+    drawWindow("85-restarting", away, nil, setup)
 }
 
 /// Gives every change the same result, without a driver
@@ -382,6 +468,10 @@ if #available(macOS 14, *) {
         drawSending()
         exit(0)
     }
+    if CommandLine.arguments.contains("setup") {
+        drawSetup()
+        exit(0)
+    }
     if CommandLine.arguments.contains("sending") {
         drawSending()
         exit(0)
@@ -419,7 +509,7 @@ if #available(macOS 14, *) {
     draw("22-menu-no-driver", MenuPanel(model: model(.noDriver(isInstalled: true))) {})
     draw("25-menu-ptp-no-network", MenuPanel(model: model(.connected(now(Situation.runningNow, ptp: noNetwork)))) {})
     draw("23-menu-symbol", HStack(spacing: 24) { MenuBarSymbol(faultCount: 0); MenuBarSymbol(faultCount: 2) }.padding(8))
-    draw("24-settings", SettingsView(model: model(.connected(running))))
     drawChanges()
     drawSending()
+    drawSetup()
 }

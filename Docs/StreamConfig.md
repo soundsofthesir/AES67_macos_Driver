@@ -14,7 +14,7 @@ The driver reads both files when Core Audio loads it. After editing the streams 
 
 `ptp.json` is looked for in `$AES67_PTP_CONFIG_PATH`, then in the same two folders.
 
-`aes67ctl` uses the system folder (3), or the two environment variables if they are set.
+`aes67ctl` uses the system folder (3), or the two environment variables if they are set. As root it ignores them, and every other variable that starts with `AES67_`.
 
 ## streams.json
 
@@ -117,7 +117,7 @@ The Mac's stereo output plays on device outputs 1 and 2 (`deviceChannelStart` 0,
 { "version": "1.0", "latencyMs": 4, "streams": [] }
 ```
 
-It is optional, 2 to 20, and 8 without it. Anything else is ignored: the driver logs a warning and uses 8. The log line `AES67Device: receive latency` shows the value in use. The driver's saves and `aes67ctl` keep the setting.
+It is optional, 2 to 20, and 8 without it. Anything else is ignored: the driver logs a warning and uses 8. The log line `AES67Device: receive latency` shows the value in use. The driver's saves and `aes67ctl` keep the setting. `sudo aes67ctl setup --keep --latency 4` changes it and nothing else, and so does Receive latency in the Manager app's Settings.
 
 - A packet that arrives later than this plays as silence. Lower it only on a wired network with short, even delays. Raise it if audio drops out on a busy network or Wi-Fi.
 - It must be longer than the packet time of every receive stream, with time left for the network. The driver logs a warning for a stream whose packets are as long as the latency or longer.
@@ -157,7 +157,7 @@ It works for receive and send streams, and on all channels of the stream. Other 
 | `"239.69.1.1:5004"` | Only the receive stream with this `connectionAddress` and `port`. The driver doesn't run PTP, whatever `ptp.json` says. |
 | `"mac"` | Nothing: it is the Mac's own clock. The driver doesn't run PTP. |
 
-Any other value is ignored: the driver logs a warning and uses `"auto"`. The driver's saves and `aes67ctl` keep the setting. With a value other than `"auto"`, the driver logs it on a line that starts `Clock source:`. When it keeps PTP off, `aes67ctl status` and `browse` say so, and `setup` doesn't wait for a lock.
+Any other value is ignored: the driver logs a warning and uses `"auto"`. The driver's saves and `aes67ctl` keep the setting, with one exception: if it keeps PTP off, `aes67ctl setup --keep` with a grandmaster option [sets it back to `"auto"`](StreamSetup.md#changing-one-setting), and so does Clock in the Manager app's Settings. With a value other than `"auto"`, the driver logs it on a line that starts `Clock source:`. When it keeps PTP off, `aes67ctl status` and `browse` say so, and `setup` doesn't wait for a lock.
 
 Two Macs that send to each other without PTP each follow the other's stream. They stay together, but no clock decides the rate they share. The driver pulls that rate back when it is more than 100 ppm from nominal. In simulation it then stayed within about 330 ppm on a cable and 500 ppm with delays as on Wi-Fi. That hasn't been measured on two Macs yet. For a rate that one clock decides, make one Mac the [PTP grandmaster](#when-there-is-no-grandmaster), or set `"clockSource": "mac"` on one of them.
 
@@ -498,6 +498,8 @@ Time the Mac spends asleep doesn't count. If another program on the Mac is in th
 With `--ptp-grandmaster` or `--no-ptp-grandmaster` it sets `enabled` to `true`, `interface` and `grandmaster`, and keeps every other field. `domain` and `hybrid` change only if you give `--ptp-domain` or `--ptp-hybrid`.
 
 With `--no-ptp` and a stream to set up, it leaves the file alone, and says so if PTP is on in it. With `--no-ptp` alone, as in `sudo aes67ctl setup --interface en0 --no-ptp`, it sets `enabled` to `false` and keeps every other field. It then doesn't check the interface or read `streams.json`. If PTP is already off there, or there is no file, it writes nothing and doesn't restart Core Audio. `--ptp-domain` and `--ptp-hybrid` do nothing with `--no-ptp`: `setup` says so, and without a stream it refuses them.
+
+With `--keep` it changes only the fields you give an option for, see [Changing one setting](StreamSetup.md#changing-one-setting).
 
 When it writes the file, it stops, says why and writes nothing if the existing `ptp.json`:
 

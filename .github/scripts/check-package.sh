@@ -28,6 +28,7 @@ for expected in \
     "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver" \
     "/Applications/AES67Manager.app/Contents/MacOS/AES67Manager" \
     "/Applications/AES67Manager.app/Contents/Resources/en.lproj/Localizable.strings" \
+    "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Helpers/aes67ctl" \
     "/usr/local/bin/aes67ctl" \
     "/usr/local/bin/aes67driver-uninstall" \
     "/usr/local/bin/aes67driver-report"; do
@@ -66,6 +67,16 @@ done
 relocated="$(sed -n '/<relocate>/,/<\/relocate>/p' "$package_info")"
 [[ "$relocated" != *"<bundle "* ]] ||
     fail "the package installs a bundle somewhere else if it finds another copy"
+# AES67 Manager runs this copy as root, and only if nobody else can change it or
+# a folder above it
+helper="./Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Helpers/aes67ctl"
+grep -Fxq -- "$helper"$'\t100755\t0\t0' <<<"$modes" ||
+    fail "the driver's own aes67ctl is not a file of root:wheel with mode 755"
+folder="$(dirname "$helper")"
+while [ "$folder" != "." ]; do
+    grep -Fxq -- "$folder"$'\t40755\t0\t0' <<<"$modes" || fail "$folder is not owned by root:wheel with mode 755"
+    folder="$(dirname "$folder")"
+done
 [ -f "$expanded/pkg/Distribution" ] || fail "expanded package has no Distribution"
 # The receipt gets this version. Without the build number, every release of 0.1.0
 # looks the same to macOS and to an MDM (#175).
@@ -94,4 +105,4 @@ if grep -Eq '<key>Standard(Out|Error)Path</key>' "$scripts/configure-driver"; th
     fail "the keepalive service names an output file, so it can't start when that file is missing"
 fi
 
-echo "package $pkg contains the driver, the Manager app, aes67ctl, the uninstaller, the report command, the install scripts and the licenses"
+echo "package $pkg contains the driver with its own aes67ctl, the Manager app, aes67ctl, the uninstaller, the report command, the install scripts and the licenses"

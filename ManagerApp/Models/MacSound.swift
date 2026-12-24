@@ -158,9 +158,13 @@ final class SoundSteps: ObservableObject {
 
     init(_ sound: MacSound?) {
         self.sound = sound
-        sound?.listen(on: queue) { [weak self] in
-            sound?.settle()
-            self?.look()
+        guard let sound else { return }
+        // On the main thread the app's window would wait for it
+        queue.async { [weak self, queue] in
+            sound.listen(on: queue) {
+                sound.settle()
+                self?.look()
+            }
         }
         look()
     }
@@ -183,11 +187,14 @@ final class SoundSteps: ObservableObject {
     func take(isCarried: Bool?) {
         guard let sound, isCarried != self.isCarried else { return }
         self.isCarried = isCarried
-        queue.async { sound.isCarried = isCarried }
-        guard isCarried != nil else { return }
-        queue.asyncAfter(deadline: .now() + sound.settleTime) { [weak self] in
-            sound.settle()
-            self?.look()
+        queue.async { [weak self, queue] in
+            sound.isCarried = isCarried
+            guard isCarried != nil else { return }
+            // From here, as Core Audio may have answered only now
+            queue.asyncAfter(deadline: .now() + sound.settleTime) {
+                sound.settle()
+                self?.look()
+            }
         }
     }
 

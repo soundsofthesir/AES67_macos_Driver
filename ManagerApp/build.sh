@@ -48,6 +48,11 @@ SOURCES=(
   Models/DriverRequests.swift
   Models/DriverChanger.swift
   Models/ReceiveChoices.swift
+  Models/DriverSettings.swift
+  Models/SettingsChange.swift
+  Models/SetupCommand.swift
+  Models/Networks.swift
+  Models/DriverSetup.swift
   Models/FoundStream.swift
   Models/NetworkSearch.swift
   Models/StreamChanges.swift
@@ -68,6 +73,8 @@ SOURCES=(
   Views/MainWindow.swift
   Views/MenuPanel.swift
   Views/SettingsView.swift
+  Views/DriverSettingsRows.swift
+  Views/FirstStartView.swift
   Views/SystemChecksView.swift
   Views/ManagerCommands.swift
   Views/MovePart.swift

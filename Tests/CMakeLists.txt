@@ -1260,7 +1260,7 @@ add_test(NAME Rtcp COMMAND TestRtcp)
 # ad-hoc signature alone leaves Info.plist unsealed
 if(TARGET AES67Driver)
     add_test(NAME DriverBundleSignature
-             COMMAND codesign --verify --strict $<TARGET_BUNDLE_DIR:AES67Driver>)
+             COMMAND codesign --verify --deep --strict $<TARGET_BUNDLE_DIR:AES67Driver>)
 endif()
 
 # Multicast groups and UDP ports, one range per test binary (#132). A new
@@ -1395,6 +1395,11 @@ if(APPLE)
         ${MANAGER_APP_DIR}/Models/DriverRequests.swift
         ${MANAGER_APP_DIR}/Models/DriverChanger.swift
         ${MANAGER_APP_DIR}/Models/ReceiveChoices.swift
+        ${MANAGER_APP_DIR}/Models/DriverSettings.swift
+        ${MANAGER_APP_DIR}/Models/SettingsChange.swift
+        ${MANAGER_APP_DIR}/Models/SetupCommand.swift
+        ${MANAGER_APP_DIR}/Models/Networks.swift
+        ${MANAGER_APP_DIR}/Models/DriverSetup.swift
         ${MANAGER_APP_DIR}/Models/FoundStream.swift
         ${MANAGER_APP_DIR}/Models/MacSound.swift
         ${MANAGER_APP_DIR}/Models/NetworkSearch.swift
@@ -1409,6 +1414,8 @@ if(APPLE)
         ${MANAGER_APP_DIR}/Tests/ChangeTests.swift
         ${MANAGER_APP_DIR}/Tests/SendTests.swift
         ${MANAGER_APP_DIR}/Tests/SearchTests.swift
+        ${MANAGER_APP_DIR}/Tests/SettingsTests.swift
+        ${MANAGER_APP_DIR}/Tests/SetupTests.swift
         ${MANAGER_APP_DIR}/Tests/main.swift)
     add_custom_command(
         OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers

@@ -4,6 +4,7 @@ struct MainWindow: View {
     @ObservedObject var model: ManagerModel
     @ObservedObject var device: DeviceControl
     @ObservedObject var changes: StreamChanges
+    @ObservedObject var setup: DriverSetup
 
     /// Wide enough for a stream and for the tables of Stats
     static let smallestSize = CGSize(width: 760, height: 400)
@@ -12,7 +13,13 @@ struct MainWindow: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if let fault = model.networkFault { FaultBar(text: fault.text, detail: fault.detail) }
+            if let fault = model.networkFault, !model.showsFirstStart {
+                FaultBar(text: fault.text, detail: fault.detail, hint: localized("Sound stops for a moment"),
+                         button: setup.domainWithClock.map { localized("Use domain %@", "\($0)") },
+                         isProminent: true, action: { setup.domainWithClock.map(setup.use) })
+                    .disabled(!setup.canChange)
+            }
+            if let reason = setup.reason(at: .bar) { FaultBar(text: reason, detail: nil) }
             if let problem = changes.saveProblem {
                 FaultBar(text: localized("Not saved"), detail: problem)
             }
@@ -33,7 +40,11 @@ struct MainWindow: View {
     }
 
     @ViewBuilder private var content: some View {
-        if let problem = model.problem {
+        if model.showsFirstStart {
+            FirstStartView(setup: setup, networks: setup.networks)
+        } else if setup.isRestarting {
+            RestartingText().font(.title2)
+        } else if let problem = model.problem {
             ProblemView(problem: problem, device: device)
         } else if let data = model.data {
             switch model.tab {
@@ -112,7 +123,7 @@ private struct MainToolbar: ToolbarContent {
 
     var body: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
-            if model.data != nil {
+            if model.data != nil && !model.showsFirstStart {
                 Picker("View", selection: $model.tab) {
                     ForEach(model.tabs, id: \.self) { Text($0.title).tag($0) }
                 }
@@ -121,8 +132,10 @@ private struct MainToolbar: ToolbarContent {
             }
         }
         ToolbarItem(placement: .primaryAction) { Spacer() }
-        facts
-        ToolbarItem(placement: .primaryAction) { SettingsButton() }
+        if !model.showsFirstStart {
+            facts
+            ToolbarItem(placement: .primaryAction) { SettingsButton() }
+        }
     }
 
     @ToolbarContentBuilder private var facts: some ToolbarContent {
@@ -209,19 +222,29 @@ private struct SettingsButton: View {
 private struct FaultBar: View {
     let text: String
     let detail: String?
+    /// What the button does besides
+    var hint: String?
     var button: String?
+    var isProminent = false
     var action: () -> Void = {}
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    FaultText(text: text).fontWeight(.semibold).fixedSize()
+                    FaultText(text: text).fontWeight(.semibold).fixedSize(horizontal: detail != nil, vertical: true)
                     if let detail { Text(detail).fixedSize(horizontal: false, vertical: true) }
                 }
                 .accessibilityElement(children: .combine)
                 Spacer(minLength: 0)
-                if let button { Button(button, action: action).lineLimit(1) }
+                if let button {
+                    if let hint { Text(hint).foregroundColor(.secondary).fixedSize() }
+                    if isProminent {
+                        Button(button, action: action).buttonStyle(.borderedProminent).fixedSize()
+                    } else {
+                        Button(button, action: action).lineLimit(1)
+                    }
+                }
             }
             .padding(.horizontal, 12)
             .padding(.vertical, button == nil ? 10 : 6)

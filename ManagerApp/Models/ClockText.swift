@@ -96,7 +96,9 @@ struct NetworkFault: Equatable {
 /// An interface as System Settings names it, or its own name if `names` lacks it
 func interfaceText(_ interface: String, names: [String: String], isAdvanced: Bool) -> String {
     guard let name = names[interface] else { return singleLine(interface) }
-    return isAdvanced ? "\(name) (\(interface))" : name
+    // macOS has "Ethernet Adapter (en4)" for adapters without a name
+    let suffix = " (\(interface))"
+    return isAdvanced && !name.hasSuffix(suffix) ? name + suffix : name
 }
 
 extension DriverData {

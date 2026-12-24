@@ -8,12 +8,18 @@ struct CommandResult {
     let errorText: String
 }
 
-/// Runs a command and waits for it, so call it off the main thread.
-func runCommand(_ path: String, _ arguments: [String]) throws -> CommandResult {
+/// All that a command as root gets of the app's variables. Any program of the
+/// user can set variables for the apps, and root must not follow them.
+let smallEnvironment = ["PATH": "/usr/bin:/bin:/usr/sbin:/sbin"]
+
+/// Runs a command and waits for it, so call it off the main thread. Without an
+/// environment it gets the app's.
+func runCommand(_ path: String, _ arguments: [String], environment: [String: String]? = nil) throws -> CommandResult {
     let errorPipe = Pipe()
     let process = Process()
     process.executableURL = URL(fileURLWithPath: path)
     process.arguments = arguments
+    if let environment { process.environment = environment }
     process.standardOutput = FileHandle.nullDevice
     process.standardError = errorPipe
     try process.run()
@@ -71,7 +77,7 @@ func restartOutcome(_ result: CommandResult) -> RestartOutcome {
 func restartCoreAudioDaemon() -> RestartOutcome {
     let script = "do shell script \"/usr/bin/killall coreaudiod\" with administrator privileges"
     do {
-        return restartOutcome(try runCommand("/usr/bin/osascript", ["-e", script]))
+        return restartOutcome(try runCommand("/usr/bin/osascript", ["-e", script], environment: smallEnvironment))
     } catch {
         return .failed(error.localizedDescription)
     }
@@ -170,6 +176,8 @@ func networkInterfaceNames() -> [String: String] {
               let name = SCNetworkInterfaceGetLocalizedDisplayName(interface) else { continue }
         names[device as String] = name as String
     }
+    // The user can have given a service another name
+    for service in networkServices().reversed() { names[service.networkInterface] = singleLine(service.name) }
     for (interface, address) in localNetworkAddresses() { names[address] = names[interface] }
     return names
 }

@@ -123,6 +123,8 @@ final class CoreAudioDriverSource: DriverSource {
 
     func canReadKey() -> Bool { canReadDriverKey() }
 
+    func readSettings() -> DriverSettings? { readDriverSettings() }
+
     func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer { driverText(property, of: device) }
 
     func users(of device: AudioObjectID) -> [DeviceUser]? { deviceUsers(of: device, from: CoreAudioProcesses()) }

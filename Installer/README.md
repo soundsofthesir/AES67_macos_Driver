@@ -2,7 +2,7 @@
 
 Builds `output/AES67Driver-<version>-build.<number>-universal.pkg`. The package installs:
 
-- `/Library/Audio/Plug-Ins/HAL/AES67Driver.driver`
+- `/Library/Audio/Plug-Ins/HAL/AES67Driver.driver`, with a copy of `aes67ctl` in `Contents/Helpers`, which AES67 Manager runs as root
 - `/Applications/AES67Manager.app`
 - `/usr/local/bin/aes67ctl`
 - `/usr/local/bin/aes67driver-uninstall`, a copy of `uninstall.sh`
@@ -17,7 +17,7 @@ The packages up to 0.1.0-alpha.6 don't have the Manager app. A new package repla
 Installer/build-installer.sh --build
 ```
 
-`--build` rebuilds the driver, `aes67ctl` and the Manager app first. Without it the script packages whatever is in `build/` and `ManagerApp/`. The version comes from `VERSION.txt`: `0.1.0-build.25` gives the package version `0.1.0.25`. macOS counts that as newer than `0.1.0`, the package version of all releases up to 0.1.0-alpha.6. `cmake --build <dir> --target installer` packages the driver and `aes67ctl` from any build directory, and the app from `ManagerApp/`. It needs the app, so it doesn't work with `-DBUILD_MANAGER_APP=OFF`. The script stops if one of the three is not built for both arm64 and x86_64, if its minimum macOS is not 13.0, or if the app has another version than `VERSION.txt`.
+`--build` rebuilds the driver, `aes67ctl` and the Manager app first. Without it the script packages whatever is in `build/` and `ManagerApp/`. The version comes from `VERSION.txt`: `0.1.0-build.25` gives the package version `0.1.0.25`. macOS counts that as newer than `0.1.0`, the package version of all releases up to 0.1.0-alpha.6. `cmake --build <dir> --target installer` packages the driver and `aes67ctl` from any build directory, and the app from `ManagerApp/`. It needs the app, so it doesn't work with `-DBUILD_MANAGER_APP=OFF`. The script stops if one of them, or the copy of `aes67ctl` in the driver, is not built for both arm64 and x86_64, or if its minimum macOS is not 13.0. It also stops if the two copies of `aes67ctl` have different versions, or if the app has another version than `VERSION.txt`.
 
 The license the installer shows is the repository's `LICENSE` followed by `third-party-licenses.txt`, which holds the notices of libASPL. Update that file, and the commit in `.github/scripts/clone-libaspl.sh`, when `ASPL_VERSION` changes in the workflows.
 
@@ -27,7 +27,7 @@ The script signs whatever it can with the certificates in the keychain:
 
 | Certificate | Signs |
 |---|---|
-| Developer ID Application | the driver, `aes67ctl` and the Manager app, with the hardened runtime |
+| Developer ID Application | the copy of `aes67ctl` in the driver, then the driver, the `aes67ctl` in `/usr/local/bin` and the Manager app, with the hardened runtime |
 | Developer ID Installer | the `.pkg` |
 
 It notarizes and staples the package when `NOTARY_PROFILE` names a stored notarytool profile. Store one once:

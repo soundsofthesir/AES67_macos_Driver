@@ -13,7 +13,8 @@
 # ManagerApp/build.sh always builds the app in ManagerApp/.
 #
 # Signing is automatic when the keychain has the certificates:
-#   "Developer ID Application"  signs the driver, aes67ctl and the Manager app
+#   "Developer ID Application"  signs the driver, both copies of aes67ctl and
+#                               the Manager app
 #   "Developer ID Installer"    signs the .pkg
 # Set DEVELOPER_ID_APP / DEVELOPER_ID_INSTALLER to pick one when there are
 # several. Notarization runs when NOTARY_PROFILE names a profile made with
@@ -37,6 +38,9 @@ CTL_BUILD_PATH="${CTL_BUILD_PATH:-$BUILD_DIR/aes67ctl}"
 APP_NAME="AES67Manager.app"
 APP_BUILD_PATH="$PROJECT_ROOT/ManagerApp/$APP_NAME"
 APP_PAYLOAD_PATH="$PAYLOAD_DIR/Applications/$APP_NAME"
+
+# The copy that AES67 Manager runs as root
+DRIVER_CTL="Contents/Helpers/aes67ctl"
 
 PACKAGE_ID="com.aes67.driver"
 VERSION="$(tr -d '[:space:]' < "$PROJECT_ROOT/VERSION.txt")"
@@ -86,8 +90,10 @@ fi
 
 [ -d "$DRIVER_BUILD_PATH" ] || fail "driver not found at $DRIVER_BUILD_PATH (run with --build)"
 [ -x "$CTL_BUILD_PATH" ] || fail "aes67ctl not found at $CTL_BUILD_PATH (run with --build)"
+[ -x "$DRIVER_BUILD_PATH/$DRIVER_CTL" ] && [ ! -L "$DRIVER_BUILD_PATH/$DRIVER_CTL" ] ||
+    fail "no aes67ctl in the driver at $DRIVER_BUILD_PATH/$DRIVER_CTL (run with --build)"
 # The package name and Distribution.xml promise both architectures and macOS 13
-for binary in "$DRIVER_BUILD_PATH/Contents/MacOS/AES67Driver" "$CTL_BUILD_PATH"; do
+for binary in "$DRIVER_BUILD_PATH/Contents/MacOS/AES67Driver" "$DRIVER_BUILD_PATH/$DRIVER_CTL" "$CTL_BUILD_PATH"; do
     # One architecture a call: lipo of Xcode 27.3 refuses two
     for arch in arm64 x86_64; do
         lipo "$binary" -verify_arch "$arch" ||
@@ -100,6 +106,9 @@ for binary in "$DRIVER_BUILD_PATH/Contents/MacOS/AES67Driver" "$CTL_BUILD_PATH";
     [ "$minimum" = "13.0" ] ||
         fail "minimum macOS is ${minimum:-unknown}, expected 13.0: $binary (delete CMakeCache.txt in its build directory and rebuild)"
 done
+# Two builds of it could take different options
+[ "$("$DRIVER_BUILD_PATH/$DRIVER_CTL" version | head -1)" = "$("$CTL_BUILD_PATH" version | head -1)" ] ||
+    fail "the aes67ctl in the driver is another version than $CTL_BUILD_PATH (run with --build)"
 check_app
 for s in preinstall postinstall configure-driver; do
     [ -x "$SCRIPTS_DIR/$s" ] || fail "installer script missing or not executable: $SCRIPTS_DIR/$s"
@@ -132,11 +141,14 @@ xattr -cr "$PAYLOAD_DIR"
 
 if [ -n "$APP_ID" ]; then
     echo "Signing binaries with: $APP_ID"
+    # The copy in the driver before the driver, whose signature covers it
     for target in "$PAYLOAD_DIR/usr/local/bin/aes67ctl" \
+                  "$PAYLOAD_DIR/Library/Audio/Plug-Ins/HAL/$DRIVER_NAME/$DRIVER_CTL" \
                   "$PAYLOAD_DIR/Library/Audio/Plug-Ins/HAL/$DRIVER_NAME"; do
         codesign --force --options runtime --timestamp --sign "$APP_ID" "$target"
         codesign --verify --strict "$target"
     done
+    codesign --verify --deep --strict "$PAYLOAD_DIR/Library/Audio/Plug-Ins/HAL/$DRIVER_NAME"
     codesign --force --options runtime --timestamp --sign "$APP_ID" "$APP_PAYLOAD_PATH"
     codesign --verify --deep --strict "$APP_PAYLOAD_PATH"
 fi

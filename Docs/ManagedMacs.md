@@ -21,6 +21,10 @@ This page is for administrators who install the driver with a device management 
 
 The package keeps settings files that are there, and restarts Core Audio at its end. With the files in place first, that one restart is enough. It stops all sound on the Mac for a moment, so choose a quiet time. An update works the same way, but read [Updating](../README.md#updating) first: the sound can be louder afterwards.
 
+## Commands that run as root
+
+An MDM runs scripts as root, so they should start the copy of `aes67ctl` in the driver's bundle, `/Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Helpers/aes67ctl`: only root can change it, but on an Intel Mac with Homebrew a user can own `/usr/local/bin` and put another program there. The releases up to 0.1.0-alpha.6 don't have this copy.
+
 ## Settings files
 
 [StreamConfig.md](StreamConfig.md) describes both files.
@@ -39,7 +43,7 @@ To change the files on a Mac that has the driver, put the new ones in place and 
 ```bash
 chown _coreaudiod:wheel "/Library/Application Support/AES67Driver"
 chmod 755 "/Library/Application Support/AES67Driver"
-/usr/local/bin/aes67ctl restart
+/Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Helpers/aes67ctl restart
 ```
 
 A package that holds the files can give the folder back to root, and the driver then can't save. If only the streams in `streams.json` changed, `aes67ctl reload` instead of `restart` doesn't interrupt the Mac's sound. The driver reads the files only at one of these commands. If it saves before that, it replaces your `streams.json`.
@@ -57,8 +61,8 @@ These must differ:
 Or let `aes67ctl` write the stream on each Mac. It names the stream after the Mac and gives it a new ID. Run as root, with an address for each Mac:
 
 ```bash
-/usr/local/bin/aes67ctl setup --interface en0 --send 239.69.1.2 --no-restart &&
-    /usr/local/bin/aes67ctl restart
+ctl="/Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Helpers/aes67ctl"
+"$ctl" setup --interface en0 --send 239.69.1.2 --no-restart && "$ctl" restart
 ```
 
 `setup` also turns PTP on for that interface, on domain 0 unless you add `--ptp-domain`. With `--no-ptp` it leaves `ptp.json` as it is. With `--no-restart` it doesn't change the Mac's sound output. The user chooses "AES67 Device" in System Settings > Sound.
@@ -86,7 +90,7 @@ Don't change `/Library/LaunchDaemons/com.aes67driver.keepalive.plist`. Each inst
 ## Checking a Mac
 
 ```bash
-/usr/local/bin/aes67ctl doctor
+/Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Helpers/aes67ctl doctor
 plutil -extract CFBundleVersion raw /Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Info.plist
 ```
 

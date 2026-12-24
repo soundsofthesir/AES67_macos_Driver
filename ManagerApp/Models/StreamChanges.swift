@@ -379,7 +379,7 @@ extension StreamChanges {
     private func updateSearch() {
         let isShown = model.shownPane == .network || model.shownPane == .newStream
             || model.shownPane == .stream && model.selectedStream?.needsSearch == true
-        guard model.canChange, model.isWindowVisible, model.tab == .streams, isShown else {
+        guard model.canChange, model.isWindowVisible, model.tab == .streams, isShown, !model.showsFirstStart else {
             search.search(on: nil)
             return
         }
