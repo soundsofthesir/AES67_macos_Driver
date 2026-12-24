@@ -6,11 +6,13 @@
 /// again as such a process: it ignores SIGTERM and makes the plug-in.
 
 #include "../NetworkEngine/StreamConfig.h"
+#include "TestPorts.h"
 #include "TestReport.h"
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
+#include <filesystem>
 #include <iostream>
 #include <spawn.h>
 #include <string>
@@ -100,6 +102,26 @@ std::string terminateDriver(const std::string& self, const std::string& saving) 
     return report;
 }
 
+/// The other tests hold configWriteMutex() themselves. This one checks that a
+/// real save takes it, so that the driver's end waits for one.
+void testSaveTakesTheMutex() {
+    using AES67::TestReport::problem;
+    const std::string directory = AES67::TestSupport::laneTempPath("aes67_exit_", "test");
+    std::filesystem::remove_all(directory);
+    std::filesystem::create_directories(directory);
+    bool written = false;
+    AES67::configWriteMutex().lock();
+    std::thread save([&] {
+        written = AES67::StreamConfigManager::writeFileAtomically(directory + "/streams.json", "{}");
+    });
+    std::this_thread::sleep_for(kSaveTime);
+    if (!std::filesystem::is_empty(directory)) problem("a save doesn't wait for configWriteMutex()");
+    AES67::configWriteMutex().unlock();
+    save.join();
+    if (!written || !std::filesystem::exists(directory + "/streams.json")) problem("the save failed");
+    std::filesystem::remove_all(directory);
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -108,6 +130,11 @@ int main(int argc, char** argv) {
     setenv("AES67_PTP_CONFIG_PATH", "/nonexistent/aes67-ptp.json", 1);
     if (argc == 3 && std::string(argv[1]) == "driver") return runDriver(argv[2]);
 
+    // ThreadSanitizer sleeps for 1 s in _exit(), in which a save could still end
+    const char* const given = std::getenv("TSAN_OPTIONS");
+    setenv("TSAN_OPTIONS", (std::string(given ? given : "") + ":atexit_sleep_ms=0").c_str(), 1);
+
+    testSaveTakesTheMutex();
     terminateDriver(argv[0], "no");
     if (terminateDriver(argv[0], "short") != "rs") {
         AES67::TestReport::problem("the driver process ended in the middle of a save");

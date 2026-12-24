@@ -17,8 +17,9 @@ constexpr std::chrono::milliseconds kExitSaveWait{500};
 
 /// Call once in the process that Core Audio runs the driver in.
 ///
-/// That process is macOS's own helper, with this driver as its only plug-in.
-/// When coreaudiod ends, launchd sends the helper SIGTERM. If audio IO ran at
+/// Apple's AudioServerPlugIn.h says that a plug-in runs in a process of its
+/// own, apart from the system daemon. Seen so on macOS 26 and 27, not checked
+/// on 13 to 15. That process is macOS's own helper. When coreaudiod ends, launchd sends the helper SIGTERM. If audio IO ran at
 /// that moment, the helper still holds an XPC transaction, so it doesn't end
 /// until launchd kills it 5 seconds later. Seen on macOS 27.3.1, also with
 /// libASPL's example driver.
