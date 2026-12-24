@@ -19,7 +19,8 @@ struct DriverSettingsRows: View {
             }
             if isAdvanced {
                 LabeledContent("PTP domain") {
-                    TextField("PTP domain", text: $setup.draft.typedDomain)
+                    // With a title too, VoiceOver would read the name twice
+                    TextField(text: $setup.draft.typedDomain) { EmptyView() }
                         .labelsHidden()
                         .accessibilityLabel("PTP domain")
                         .textFieldStyle(.roundedBorder)
