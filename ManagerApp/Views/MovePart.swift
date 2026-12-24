@@ -26,6 +26,7 @@ struct MovePart: View {
             Text(fieldTitle).accessibilityHidden(true)
             TextField(fieldTitle, text: $changes.typedChannel)
                 .labelsHidden()
+                .accessibilityLabel(fieldTitle)
                 .frame(width: 56)
                 .focusPlace(.firstChannel, changes)
                 .onSubmit { move(state) }

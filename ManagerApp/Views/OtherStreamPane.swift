@@ -88,12 +88,16 @@ struct OtherStreamPane: View {
                 Text("Address").accessibilityHidden(true)
                 TextField("Address", text: $address, prompt: Text(verbatim: "239.69.20.1"))
                     .labelsHidden()
+                    .accessibilityLabel("Address")
                     .frame(width: 180)
             }
             GridRow {
                 Text("Channels").accessibilityHidden(true)
                 HStack(spacing: 4) {
-                    TextField("Channels", value: $channels, format: .number).labelsHidden().frame(width: 56)
+                    TextField("Channels", value: $channels, format: .number)
+                        .labelsHidden()
+                        .accessibilityLabel("Channels")
+                        .frame(width: 56)
                     Stepper("Channels", value: $channels, in: Self.channelLimits).labelsHidden()
                 }
             }
