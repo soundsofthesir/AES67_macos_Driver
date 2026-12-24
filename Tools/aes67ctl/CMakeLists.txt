@@ -5,9 +5,11 @@ add_executable(aes67ctl
     main.cpp
     Args.cpp
     Browse.cpp
+    BrowseJson.cpp
     Checks.cpp
     Dante.cpp
     HttpGet.cpp
+    LocalNetwork.cpp
     Mdns.cpp
     Nmos.cpp
     Ravenna.cpp

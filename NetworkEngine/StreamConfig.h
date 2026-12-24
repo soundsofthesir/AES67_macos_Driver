@@ -13,6 +13,7 @@
 #include "Dscp.h"
 #include "StreamTrim.h"
 #include "Clock/ClockSourceSetting.h"
+#include <mutex>
 #include <string>
 #include <vector>
 #include <optional>
@@ -78,6 +79,10 @@ struct LoadedStreamConfig {
     std::vector<SavedStreamEntry> entries;
     std::optional<std::string> text;  ///< the whole file; "" without one, nullopt if it can't be read
 };
+
+/// Held while this process writes a config file. The driver takes it before it
+/// ends the process (Driver/ExitWithCoreAudio.h).
+std::timed_mutex& configWriteMutex();
 
 //
 // Stream Configuration Manager

@@ -98,8 +98,8 @@ void testSamples() {
     checkSample("aesq-add-receive", toJSON(sampleReceive()).dump(0));
     checkSample("aesq-add-send", toJSON(sampleSend()).dump(0));
     checkSample("aesq-remove", toJSON(RemoveRequest{8, {kFirst, kThird}}).dump(0));
-    // And read, each gives the same request again
-    for (const char* name : {"aesq-add-receive", "aesq-add-send"}) {
+    // And read, each gives the same request again. The last one is as the Manager app writes it
+    for (const char* name : {"aesq-add-receive", "aesq-add-send", "aesq-add-send-app"}) {
         const auto parsed = parseAdd(sample(name));
         const auto* const request = std::get_if<AddRequest>(&parsed);
         CHECK(request && toJSON(*request).dump(0) == sample(name), name << " can't be read: " << reasonOf(parsed));

@@ -225,6 +225,14 @@ After each test, run `ifconfig en7` and the report script. Look in `driver.log` 
 
    The first command should print `1 stream started, 0 stopped, 2 unchanged`, the second `0 streams started, 1 stopped, 2 unchanged`, and the last `0 streams started, 0 stopped, 2 unchanged`. None should print `restarting coreaudiod`. The recording, and the tone on the receiving device, should have no gap. While they play, open and quit a few apps that use sound, and run the first two commands again. Then run `aes67ctl reload` without `sudo`: it should print `run with sudo`, and change nothing. From an account that isn't an administrator, `cat "/Library/Application Support/AES67Driver/control/key"` should print `Permission denied`. From an administrator's account it prints the key: don't put that in a report. Report each gap and what you did at that moment, the output if it differs, and your macOS version.
 
+5. **The old driver after a restart.** Only for a release after 0.1.0-alpha.6. Play to "AES67 Device", then run this:
+
+   ```bash
+   sudo aes67ctl restart; for i in 1 2 3 4 5 6 7 8; do pgrep -fl "AES67Driver.driver"; echo; sleep 0.5; done
+   ```
+
+   There should never be two lines between two empty ones. Two lines are two drivers that both send your streams. Report the output if you see that, and your macOS version.
+
 Releases after 0.1.0-alpha.6 have the Manager app in the Applications folder. Check these too:
 
 1. Record from AES67 Device with a receive stream, then unplug the stream's sender. Report how long the window takes to say "No packets for", and whether the symbol in the menu bar gets its warning sign with the window closed. That can take 30 seconds.

@@ -1,0 +1,8 @@
+{
+"command": "add",
+"revision": 7,
+"direction": "receive",
+"networkInterface": "en0",
+"deviceChannelStart": 10,
+"sdp": "v=0\r\no=- 1 1 IN IP4 0.0.0.0\r\ns=239.69.20.1\r\nc=IN IP4 239.69.20.1/32\r\nt=0 0\r\nm=audio 5004 RTP/AVP 97\r\na=rtpmap:97 L24/48000/8\r\na=ptime:1\r\na=recvonly\r\n"
+}

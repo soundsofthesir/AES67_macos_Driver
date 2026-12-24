@@ -25,6 +25,73 @@ struct FaultText: View {
     }
 }
 
+/// Has VoiceOver say what appeared without a step of the user
+func announce(_ text: String) {
+    guard let window = NSApp.mainWindow else { return }
+    NSAccessibility.post(element: window, notification: .announcementRequested, userInfo: [
+        .announcement: text, .priority: NSAccessibilityPriorityLevel.high.rawValue
+    ])
+}
+
+/// Why the driver made no change, beside the button
+struct ReasonText: View {
+    let reason: String
+
+    var body: some View {
+        FaultText(text: reason)
+            .fixedSize(horizontal: false, vertical: true)
+            .onAppear { announce(reason) }
+    }
+}
+
+/// The title of the main part, which VoiceOver goes to when the part is new
+struct PaneTitle: View {
+    let title: String
+    @ObservedObject var changes: StreamChanges
+
+    var body: some View {
+        Text(title)
+            .font(.title)
+            .fontWeight(.semibold)
+            .textSelection(.enabled)
+            .accessibilityAddTraits(.isHeader)
+            .focusPlace(.heading, changes)
+    }
+}
+
+extension View {
+    /// Takes the keyboard and VoiceOver when a step asks for it
+    func focusPlace(_ place: FocusPlace, _ changes: StreamChanges) -> some View {
+        modifier(FocusPlaceModifier(place: place, changes: changes))
+    }
+}
+
+private struct FocusPlaceModifier: ViewModifier {
+    let place: FocusPlace
+    @ObservedObject var changes: StreamChanges
+    @FocusState private var hasKeyboard: Bool
+    @AccessibilityFocusState private var hasVoiceOver: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .focused($hasKeyboard)
+            .accessibilityFocused($hasVoiceOver)
+            .onAppear(perform: takeFocus)
+            .onChange(of: changes.focus) { _ in takeFocus() }
+    }
+
+    private func takeFocus() {
+        guard changes.focus == place else { return }
+        // Not while SwiftUI is updating the views
+        DispatchQueue.main.async {
+            guard changes.focus == place else { return }
+            changes.focus = nil
+            hasKeyboard = true
+            hasVoiceOver = true
+        }
+    }
+}
+
 /// White, as the other text, on the accent colour of a selected row
 private struct FaultColor: ViewModifier {
     func body(content: Content) -> some View {

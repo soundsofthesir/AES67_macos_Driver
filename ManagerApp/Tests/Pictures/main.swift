@@ -3,6 +3,7 @@
 // and keeps no settings. Run it with Tests/pictures.sh.
 
 import AppKit
+import CoreAudio
 import SwiftUI
 
 guard #available(macOS 14, *), CommandLine.arguments.count >= 3,
@@ -34,7 +35,8 @@ func now(_ streams: [StreamReading], ptp clock: DriverMessage.Ptp? = ptp(), at t
          users: [DeviceUser] = [reaper, browser]) -> DriverData {
     var clock = clock
     if clock?.receiving == true { clock?.networkInterface = "en0" }
-    var data = driverData(streams, ptp: clock, at: time, protocolMinor: 2, users: users, ptpInterface: "en0")
+    var data = driverData(streams, ptp: clock, at: time, protocolMinor: 2, users: users, ptpInterface: "en0",
+                          commands: ["add", "remove", "remap"])
     data.descriptions = Dictionary(uniqueKeysWithValues: streams
         .filter { $0.entry.direction == .send && $0.activity == .playing }
         .compactMap { stream in stream.status.map { ($0.id, "v=0") } })
@@ -155,8 +157,214 @@ func draw(_ name: String, _ view: some View, size: CGSize? = nil, hasToolbar: Bo
 }
 
 @available(macOS 14, *)
-func drawWindow(_ name: String, _ model: ManagerModel, size: CGSize = CGSize(width: 900, height: 560)) {
-    draw(name, MainWindow(model: model, device: DeviceControl()), size: size, hasToolbar: true)
+func drawWindow(_ name: String, _ model: ManagerModel, _ changes: StreamChanges? = nil,
+                size: CGSize = CGSize(width: 900, height: 560)) {
+    draw(name, MainWindow(model: model, device: DeviceControl(), changes: changes ?? changing(model)), size: size,
+         hasToolbar: true)
+}
+
+/// Gives every change the same result, without a driver
+final class PictureTarget: ChangeTarget {
+    let result: String
+    private var id = ""
+    init(result: String) { self.result = result }
+    func readKey() -> String? { String(repeating: "0", count: driverKeyLength) }
+    func write(_ request: String) -> RequestAnswer {
+        id = String(request.split(separator: "\n")[1])
+        return .taken
+    }
+    func readResults() -> String? { "{\"results\": [{\"id\": \"\(id)\", \(result)}]}" }
+    func localInterfaces() -> [String] { ["en0"] }
+}
+
+/// A Mac that sends its sound to AES67 Device, and had this output before
+final class PictureSound: SoundOutput {
+    private let earlier: String?
+    init(earlier: String?) { self.earlier = earlier }
+    var current: AudioObjectID? { 9 }
+    var driverDevice: AudioObjectID? { 9 }
+    func uid(of device: AudioObjectID) -> String? { nil }
+    func name(of device: AudioObjectID) -> String? { earlier }
+    func device(withUID uid: String) -> AudioObjectID? { earlier == nil ? nil : 1 }
+    func use(_ device: AudioObjectID) -> Bool { false }
+    func listen(on queue: DispatchQueue, _ changed: @escaping () -> Void) {}
+}
+
+/// Settings that leave no file
+final class PictureDefaults: UserDefaults {
+    override func object(forKey name: String) -> Any? { nil }
+    override func bool(forKey name: String) -> Bool { false }
+    override func string(forKey name: String) -> String? { "earlier" }
+    override func set(_ value: Any?, forKey name: String) {}
+}
+
+/// The window's steps, with a search that has found `lines`
+func changing(_ model: ManagerModel, finds lines: [String] = [], ends: SearchEnd? = nil, old: [OldStream] = [],
+              result: String = "\"applied\": false", sound: PictureSound? = nil,
+              steps: (StreamChanges) -> Void = { _ in }) -> StreamChanges {
+    let search = NetworkSearch(start: { _, line, ended in
+        lines.forEach { line(Data($0.utf8)) }
+        if let ends { DispatchQueue.main.async { ended(ends) } }
+        return {}
+    }, pause: 1000, retryPause: 1000)
+    let settings = AppSettings(defaults: sound == nil ? nil : PictureDefaults())
+    let changes = StreamChanges(model: model, changer: DriverChanger(target: PictureTarget(result: result)),
+                                search: search, settings: settings,
+                                macSound: sound.map { MacSound(output: $0, settings: settings) },
+                                macName: { "Studio Mac" }, oldStreams: { old },
+                                localAddresses: { [("en0", "10.46.70.1")] })
+    model.setVisible(UUID(), true)
+    settle()
+    steps(changes)
+    settle()
+    return changes
+}
+
+func foundLine(_ name: String, _ address: String, _ channels: Int, _ sender: String, rate: Int = 48000) -> String {
+    "{\"stream\": {\"name\": \"\(name)\", \"address\": \"\(address)\", \"port\": 5004, \"channels\": \(channels), "
+        + "\"sampleRate\": \(rate), \"sender\": \"\(sender)\", \"sdp\": \"v=0\"}}"
+}
+
+/// As in the design, with one that is received already
+let onTheNetwork = [
+    foundLine("FOH Mix", "239.69.12.9", 2, "10.46.70.31"),
+    foundLine("Stage Box 9-16", "239.69.12.17", 8, "10.46.70.20"),
+    foundLine("Broadcast Return", "239.69.14.2", 2, "10.46.70.44"),
+    foundLine("Video Wall", "239.69.15.1", 2, "10.46.70.52", rate: 96000),
+    "{\"stream\": {\"name\": \"B\u{FFFD}hne links\", \"address\": \"239.69.16.1\", \"port\": 5004, \"channels\": 2, "
+        + "\"sampleRate\": 48000, \"sender\": \"10.46.70.53\", \"problem\": \"its description isn't valid UTF-8 text\"}}",
+    "{\"silent\": {\"name\": \"FOH-Console\", \"addresses\": [\"10.46.70.60\"]}}",
+    "{\"unreadable\": {\"name\": \"Monitor desk, stage left, wedge 3 and side fill\", \"sender\": \"10.46.70.61\", "
+        + "\"problem\": \"its description can't be read: its line a=ptime:fast\"}}"
+]
+
+let artistSDP = "v=0\no=- 18446744073709551999 1 IN IP4 10.46.70.60\ns=Artist 1-8\nc=IN IP4 239.69.20.1/32\nt=0 0\n"
+    + "m=audio 5004 RTP/AVP 98\na=rtpmap:98 L24/48000/8\na=ptime:1"
+
+/// The panes for new send streams, other channels and an earlier version's streams
+@available(macOS 14, *)
+func drawSending() {
+    let streams = Situation.runningNow.map { listed($0) }
+    for (suffix, isAdvanced, size) in [("", false, CGSize(width: 900, height: 560)),
+                                       ("-advanced", true, CGSize(width: 900, height: 560)),
+                                       ("-smallest", true, MainWindow.smallestSize)] {
+        func window(_ name: String, _ streams: [StreamReading], selected: StreamReading? = nil, latency: Int = 48,
+                    result: String = "\"applied\": false", old: [OldStream] = [], finds: [String] = [],
+                    sound: PictureSound? = nil, _ steps: (StreamChanges) -> Void) {
+            var data = now(streams)
+            data.status?.outputLatencySamples = latency
+            let shown = model(.connected(data), selected: selected?.id, isAdvanced: isAdvanced)
+            drawWindow(name + suffix, shown, changing(shown, finds: finds, old: old, result: result, sound: sound, steps: steps), size: size)
+        }
+        window("50-new-stream", Array(streams[0...1]), latency: 0) { $0.show(.newStream) }
+        window("51-new-stream-later", streams) {
+            $0.show(.newStream)
+            $0.form.channels = 16
+            $0.typeAddress()
+        }
+        window("52-new-stream-problems", streams + [reading("Wall", .send, first: 11, count: 110)]) {
+            $0.show(.newStream)
+            $0.form.channels = 16
+            $0.form.typedAddress = "10.46.70.1"
+        }
+        window("53-change-inputs", streams, selected: streams[1]) { $0.askWhere(toMove: streams[1]) }
+        let refused = "\"applied\": false, \"reason\": \"Outputs 21 to 28 are in use by \\\"Wall\\\"\""
+        window("54-change-outputs-refused", streams, selected: streams[3], result: refused) {
+            $0.askWhere(toMove: streams[3])
+            $0.typedChannel = "21"
+            $0.move(streams[3], to: 21)
+        }
+        window("55-earlier-version", streams, latency: 0, old: earlierStreams) { _ in }
+        let speakers = PictureSound(earlier: "MacBook Pro Speakers")
+        window("56-sound-lost", Array(streams[0...1]), sound: speakers) { _ in }
+        window("57-sound-lost-unplugged", Array(streams[0...1]), sound: PictureSound(earlier: nil)) { _ in }
+        window("58-sound-lost-refused", Array(streams[0...1]), sound: speakers) { $0.sound.takeBack() }
+        window("59-remove-mac-sound", streams, selected: streams[2], sound: speakers) {
+            $0.ask(aboutRemoving: streams[2])
+        }
+        window("60-move-mac-sound", streams, selected: streams[2], sound: speakers) {
+            $0.askWhere(toMove: streams[2])
+            $0.typedChannel = "21"
+        }
+        window("62-mac-sound-too", Array(streams[0...1]), sound: speakers) {
+            $0.show(.newStream)
+            $0.form.sound = .apps
+        }
+        window("61-address-taken", streams, finds: [foundLine("FOH Mix", "239.69.20.2", 2, "10.46.70.31")]) {
+            $0.show(.newStream)
+            $0.form.channels = 16
+            $0.form.typedAddress = "239.69.20.1"
+        }
+    }
+}
+
+/// One that can go either way, one to send, one that the driver has, and one with another rate
+let earlierStreams = [
+    earlier(0, "Monitor desk", nil, "239.69.30.1", 8), earlier(1, "Mac to desk", .send, "239.69.30.2", 2),
+    earlier(2, "FOH Mix", .receive, "239.69.12.9", 2), earlier(3, "Video Wall", .receive, "239.69.30.4", 2, rate: 96000)
+]
+
+func earlier(_ id: Int, _ name: String, _ direction: StreamDirection?, _ address: String, _ channels: Int,
+             rate: Double = 48000) -> OldStream {
+    OldStream(id: id, entry: .init(name: name, direction: direction, address: address, port: 5004, payloadType: 97,
+                                   encoding: "L24", sampleRate: rate, channels: channels))
+}
+
+/// The panes that add and remove streams, each at its usual size and at the smallest one
+@available(macOS 14, *)
+func drawChanges() {
+    let streams = Situation.runningNow.map { listed($0) }
+    let faulty = Situation.faultyNow.map { listed($0) }
+    for (suffix, isAdvanced, size) in [("", false, CGSize(width: 900, height: 560)),
+                                       ("-advanced", true, CGSize(width: 900, height: 560)),
+                                       ("-smallest", true, MainWindow.smallestSize)] {
+        func new(_ streams: [StreamReading], selected: StreamReading? = nil) -> ManagerModel {
+            model(.connected(now(streams)), selected: selected?.id, isAdvanced: isAdvanced)
+        }
+        func window(_ name: String, _ model: ManagerModel, _ changes: StreamChanges) {
+            drawWindow(name + suffix, model, changes, size: size)
+        }
+        var shown = new(streams)
+        window("30-network", shown, changing(shown, finds: onTheNetwork, ends: .complete) { $0.show(.network) })
+        shown = new([])
+        window("31-network-searching", shown, changing(shown, finds: [onTheNetwork[1]]))
+        shown = new(streams)
+        window("32-network-denied", shown,
+               changing(shown, finds: ["{\"denied\": true}"], ends: .failed("")) { $0.show(.network) })
+        shown = new(streams)
+        let refused = "\"applied\": false, \"reason\": \"The streams have changed meanwhile. Look at them again first\""
+        window("33-network-refused", shown, changing(shown, finds: onTheNetwork, ends: .complete, result: refused) {
+            $0.show(.network)
+            settle()
+            $0.add($0.foundStreams[2])
+        })
+        shown = new(streams)
+        window("34-other-stream", shown, changing(shown) { $0.show(.other) })
+        shown = new(streams, selected: streams[1])
+        window("35-remove", shown, changing(shown) { $0.ask(aboutRemoving: streams[1]) })
+        shown = new(faulty, selected: faulty[2])
+        window("36-another-number-of-channels", shown, changing(shown))
+        shown = new(faulty, selected: faulty[1])
+        window("37-still-announced", shown, changing(shown, finds: [onTheNetwork[0]]))
+        shown = new(streams)
+        let unsaved = "\"applied\": true, \"saved\": false, "
+            + "\"saveProblem\": \"Failed to replace streams.json: No space left on device\""
+        window("38-not-saved", shown, changing(shown, finds: onTheNetwork, result: unsaved) {
+            $0.show(.network)
+            settle()
+            $0.add($0.foundStreams[1])
+        })
+    }
+    var data = now(streams)
+    data.hasKey = false
+    drawWindow("39-standard-user", model(.connected(data)))
+    data.streams = []
+    drawWindow("40-standard-user-no-streams", model(.connected(data)))
+    let size = CGSize(width: 640, height: 400)
+    let changes = changing(model(.connected(now(streams))))
+    draw("41-other-stream-sdp", OtherStreamPane(changes: changes, sdp: artistSDP), size: size)
+    draw("42-other-stream-wrong-sdp", OtherStreamPane(changes: changes, sdp: "v=0"), size: size)
+    draw("43-other-stream-address", OtherStreamPane(changes: changes, way: .address), size: size)
 }
 
 // Tests/pictures.sh starts the tool a second time for this one, as AppKit reads
@@ -168,6 +376,16 @@ if #available(macOS 14, *), NSScroller.preferredScrollerStyle == .legacy, UserDe
 }
 
 if #available(macOS 14, *) {
+    // Only these, if asked for
+    if CommandLine.arguments.contains("changes") {
+        drawChanges()
+        drawSending()
+        exit(0)
+    }
+    if CommandLine.arguments.contains("sending") {
+        drawSending()
+        exit(0)
+    }
     let faulty = now(Situation.faultyNow)
     let running = now(Situation.runningNow)
     let long = Situation.many[2].name
@@ -202,4 +420,6 @@ if #available(macOS 14, *) {
     draw("25-menu-ptp-no-network", MenuPanel(model: model(.connected(now(Situation.runningNow, ptp: noNetwork)))) {})
     draw("23-menu-symbol", HStack(spacing: 24) { MenuBarSymbol(faultCount: 0); MenuBarSymbol(faultCount: 2) }.padding(8))
     draw("24-settings", SettingsView(model: model(.connected(running))))
+    drawChanges()
+    drawSending()
 }

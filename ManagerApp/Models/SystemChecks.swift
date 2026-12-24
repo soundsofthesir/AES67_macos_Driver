@@ -179,13 +179,15 @@ func localNetworkInterfaces(hasLink: (String) -> Bool = interfaceHasLink) -> [St
     Set(localNetworkAddresses(hasLink: hasLink).map { $0.interface }).sorted()
 }
 
+typealias LocalAddress = (interface: String, address: String)
+
 /// The IPv4 addresses of the local network interfaces that have a link.
-func localNetworkAddresses(hasLink: (String) -> Bool = interfaceHasLink) -> [(interface: String, address: String)] {
+func localNetworkAddresses(hasLink: (String) -> Bool = interfaceHasLink) -> [LocalAddress] {
     var first: UnsafeMutablePointer<ifaddrs>?
     guard getifaddrs(&first) == 0 else { return [] }
     defer { freeifaddrs(first) }
 
-    var found: [(interface: String, address: String)] = []
+    var found: [LocalAddress] = []
     var next = first
     while let entry = next?.pointee {
         next = entry.ifa_next
