@@ -1,6 +1,9 @@
 /// @file TestStreamsFile.cpp
 /// @brief What StreamManager knows about streams.json between loads and saves (#141),
 /// and the lock between processes that change it (#515).
+///
+/// This binary runs itself again as the other process. A forked copy of it that
+/// goes on without exec can crash, for example when it logs (#664).
 
 #include "../NetworkEngine/ConfigLock.h"
 #include "../NetworkEngine/StreamsFile.h"
@@ -19,12 +22,15 @@
 #include <iterator>
 #include <new>
 #include <optional>
+#include <spawn.h>
 #include <string>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
 
 using namespace AES67;
+
+extern char** environ;
 
 namespace {
 
@@ -175,21 +181,25 @@ void testChangeByOthersIsSeen() {
     check(file.changedSinceUse(), "so its repair is seen");
 }
 
-/// Another process that runs `work`, which returns whether it went well and
-/// calls the function it is given once this process may go on.
+constexpr int kReport = 3;  // the other process's descriptor for its "ready"
+std::string ownProgram;
+
+/// Tells the test that it may go on. Only in the other process.
+void reportReady() { (void)!write(kReport, "r", 1); }
+
+/// This program as another process, which does `work` on `path`: see runOther().
 class OtherProcess {
 public:
-    using Work = std::function<bool(const std::function<void()>& ready)>;
-
-    explicit OtherProcess(const Work& work) {
+    OtherProcess(std::string work, std::string path) {
         int ends[2];
         if (pipe(ends) != 0) return;
-        pid_ = fork();
-        if (pid_ == 0) {
-            close(ends[0]);
-            const bool ok = work([&] { (void)!write(ends[1], "r", 1); });
-            _exit(ok ? 0 : 1);
-        }
+        posix_spawn_file_actions_t files;
+        posix_spawn_file_actions_init(&files);
+        posix_spawn_file_actions_addclose(&files, ends[0]);
+        posix_spawn_file_actions_adddup2(&files, ends[1], kReport);
+        char* const arguments[] = {ownProgram.data(), work.data(), path.data(), nullptr};
+        if (posix_spawn(&pid_, ownProgram.c_str(), &files, nullptr, arguments, environ) != 0) pid_ = -1;
+        posix_spawn_file_actions_destroy(&files);
         close(ends[1]);
         char byte = 0;
         ready_ = read(ends[0], &byte, 1) == 1;
@@ -201,7 +211,7 @@ public:
 
     bool ready() const { return ready_; }
 
-    /// Waits for its end. Whether `work` went well.
+    /// Waits for its end. Whether its work went well.
     bool finish() {
         int status = 1;
         if (pid_ <= 0) return false;
@@ -223,11 +233,20 @@ private:
 };
 
 /// Holds the lock on `path` until it is killed.
-bool holdForever(const std::string& path, const std::function<void()>& ready) {
+bool holdForever(const std::string& path) {
     const ConfigLock lock(path, std::chrono::seconds(30));
     if (lock.state() != ConfigLock::State::Held) return false;
-    ready();
+    reportReady();
     for (;;) pause();
+}
+
+/// Replaces the file while it has the lock, some time after it got that.
+bool saveSlowly(const std::string& path) {
+    const ConfigLock lock(path, std::chrono::seconds(30));
+    if (lock.state() != ConfigLock::State::Held) return false;
+    reportReady();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    return StreamConfigManager::writeFileAtomically(path, R"({"version": "1.0", "latencyMs": 4.5, "streams": []})");
 }
 
 /// Adds an entry as aes67ctl does: lock, read, change, replace.
@@ -246,21 +265,29 @@ bool addEntry(const std::string& path, const std::string& name) {
         path, StreamConfigManager::toJSON({}, entries, StreamConfigManager::fileSettings(text)));
 }
 
+constexpr int kEach = 10;
+
+bool addAll(const std::string& path, const std::string& prefix) {
+    bool ok = true;
+    for (int i = 0; i < kEach; ++i) ok = addEntry(path, prefix + std::to_string(i)) && ok;
+    return ok;
+}
+
+/// What the other process does. Whether it went well.
+bool runOther(const std::string& work, const std::string& path) {
+    if (work == "hold") return holdForever(path);
+    if (work == "save") return saveSlowly(path);
+    if (work != "add") return false;
+    reportReady();
+    return addAll(path, "other-");
+}
+
 void testTwoProcessesKeepEachOthersStreams() {
     std::cout << "Two processes that add streams at the same time keep each other's" << std::endl;
-    constexpr int kEach = 10;
     const std::string path = newPath();
-    const auto addAll = [&path](const std::string& prefix) {
-        bool ok = true;
-        for (int i = 0; i < kEach; ++i) ok = addEntry(path, prefix + std::to_string(i)) && ok;
-        return ok;
-    };
-    OtherProcess other([&](const std::function<void()>& ready) {
-        ready();
-        return addAll("other-");
-    });
+    OtherProcess other("add", path);
     check(other.ready(), "the other process runs");
-    check(addAll("own-"), "every add works here");
+    check(addAll(path, "own-"), "every add works here");
     check(other.finish(), "and there");
 
     const std::string text = readFile(path);
@@ -279,14 +306,7 @@ void testSaveWaitsForAnotherProcess() {
     // that didn't wait would be replaced by the other process's file
     StreamsFile file(std::chrono::minutes(2));
     check(save(file, "Before"), "the first save works");
-    OtherProcess other([&path](const std::function<void()>& ready) {
-        const ConfigLock lock(path, std::chrono::seconds(30));
-        if (lock.state() != ConfigLock::State::Held) return false;
-        ready();
-        std::this_thread::sleep_for(std::chrono::milliseconds(300));
-        return StreamConfigManager::writeFileAtomically(path,
-                                                        R"({"version": "1.0", "latencyMs": 4.5, "streams": []})");
-    });
+    OtherProcess other("save", path);
     check(other.ready(), "the other process has the lock");
     check(save(file, "Ours"), "the save works: " + file.lastSave().problem);
     check(other.finish(), "and so does the other process's");
@@ -298,7 +318,7 @@ void testSaveWaitsForAnotherProcess() {
 void testLockOfDeadProcessIsFree() {
     std::cout << "A process that dies with the lock doesn't keep it" << std::endl;
     const std::string path = newPath();
-    OtherProcess other([&path](const std::function<void()>& ready) { return holdForever(path, ready); });
+    OtherProcess other("hold", path);
     check(other.ready(), "the other process has the lock");
     check(ConfigLock(path, std::chrono::milliseconds(0)).state() == ConfigLock::State::Busy, "nobody else gets it");
     other.kill();
@@ -372,7 +392,7 @@ void testSaveGoesOnWithoutLockOfStuckProcess() {
     constexpr std::chrono::milliseconds kWait{200};
     const std::string path = newPath();
     writeFile(path, fileWithEntry("Before"));
-    OtherProcess other([&path](const std::function<void()>& ready) { return holdForever(path, ready); });
+    OtherProcess other("hold", path);
     check(other.ready(), "the other process has the lock");
 
     StreamsFile file(kWait);
@@ -391,7 +411,7 @@ void testSaveGoesOnWithoutLockOfStuckProcess() {
     const auto onceFree = linesLogged(warning, [&] { check(save(file, "Third"), "a save with the lock works"); });
     check(onceFree.value_or(0) == 0, "and logs nothing");
 
-    OtherProcess next([&path](const std::function<void()>& ready) { return holdForever(path, ready); });
+    OtherProcess next("hold", path);
     check(next.ready(), "another process has the lock");
     const auto heldAgain = linesLogged(warning, [&] { check(save(file, "Fourth"), "a save works again"); });
     check(heldAgain.value_or(1) == 1, "and is logged, as it is a new problem");
@@ -416,7 +436,10 @@ void testDirectoryThatCannotBeLocked() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 3) return runOther(argv[1], argv[2]) ? 0 : 1;
+    ownProgram = argv[0];
+
     testSaveResult();
     testExceptionCountsAsFailedSave();
     testFileThatDidNotLoadIsNotSavedOver();
