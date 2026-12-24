@@ -20,9 +20,9 @@ protocol SoundOutput: AnyObject {
 struct SoundState: Equatable {
     /// AES67 Device is the sound output
     var isHere = false
-    /// The app made it that, and the user has chosen no other output since
+    /// The user chose "All Mac sound", so there is an earlier output
     var isFromApp = false
-    /// The output before that. Nil while it isn't plugged in.
+    /// The last output other than AES67 Device. Nil while it isn't plugged in.
     var earlierName: String?
 }
 
@@ -34,7 +34,9 @@ final class MacSound {
     private let settings: AppSettings
     /// macOS chooses another output while Core Audio restarts, and this one
     /// again. The user didn't.
-    private let settleTime: TimeInterval
+    let settleTime: TimeInterval
+    /// Whether a stream carries the Mac's sound. Nil while the streams aren't known.
+    var isCarried: Bool?
     /// What the app has just set. For a moment macOS can still name the one before.
     private var newest: (device: AudioObjectID, until: Date)?
 
@@ -48,13 +50,21 @@ final class MacSound {
         output.listen(on: queue) { [settleTime] in queue.asyncAfter(deadline: .now() + settleTime, execute: changed) }
     }
 
-    /// Forgets the earlier output once the user has chosen another one
+    /// Remembers another output that the Mac has now as the earlier one, or
+    /// forgets it if no stream carries the sound any more. Only for a look that
+    /// comes `settleTime` after a change.
+    func settle() {
+        guard settings.earlierSoundOutput != nil, let isCarried,
+              let driver = output.driverDevice, let now = output.current, now != driver else { return }
+        // macOS hasn't done what the app asked for yet
+        if let newest, Date() < newest.until, newest.device != now { return }
+        settings.earlierSoundOutput = isCarried ? output.uid(of: now) ?? settings.earlierSoundOutput : nil
+    }
+
+    /// Changes nothing
     func look() -> SoundState {
-        let (driver, current) = (output.driverDevice, self.current)
+        let driver = output.driverDevice
         let isHere = driver != nil && driver == current
-        if driver != nil, current != nil, !isHere, settings.earlierSoundOutput != nil {
-            settings.earlierSoundOutput = nil
-        }
         let earlier = settings.earlierSoundOutput
         let name = earlier.flatMap(output.device).map { singleLine(output.name(of: $0) ?? "") }
         return SoundState(isHere: isHere, isFromApp: earlier != nil, earlierName: name)
@@ -73,13 +83,11 @@ final class MacSound {
         return true
     }
 
-    /// Sets the earlier output, if the app had changed it and nobody has since.
-    /// It stays saved until macOS has taken it. False if macOS didn't.
+    /// Sets the earlier output, if AES67 Device is the output. It stays saved
+    /// until settle() sees it there. False if macOS refuses.
     func takeBack() -> Bool {
         guard look().isHere, let device = settings.earlierSoundOutput.flatMap(output.device) else { return true }
-        guard use(device) else { return false }
-        settings.earlierSoundOutput = nil
-        return true
+        return use(device)
     }
 
     private var current: AudioObjectID? {
@@ -142,6 +150,7 @@ final class SoundSteps: ObservableObject {
     /// Whether macOS has refused the earlier output
     @Published private(set) var isRefused = false
 
+    private var isCarried: Bool?
     private let sound: MacSound?
     private static let queueName = "com.aes67.manager.sound"
     // Core Audio can take a while: only on this queue
@@ -149,7 +158,10 @@ final class SoundSteps: ObservableObject {
 
     init(_ sound: MacSound?) {
         self.sound = sound
-        sound?.listen(on: queue) { [weak self] in self?.look() }
+        sound?.listen(on: queue) { [weak self] in
+            sound?.settle()
+            self?.look()
+        }
         look()
     }
 
@@ -162,6 +174,20 @@ final class SoundSteps: ObservableObject {
                 self.state = state
                 self.isRefused = false
             }
+        }
+    }
+
+    /// Whether a stream carries the Mac's sound, nil if that isn't known. The
+    /// first answer after the app's start is also the first look that can
+    /// remember or forget an output.
+    func take(isCarried: Bool?) {
+        guard let sound, isCarried != self.isCarried else { return }
+        self.isCarried = isCarried
+        queue.async { sound.isCarried = isCarried }
+        guard isCarried != nil else { return }
+        queue.asyncAfter(deadline: .now() + sound.settleTime) { [weak self] in
+            sound.settle()
+            self?.look()
         }
     }
 

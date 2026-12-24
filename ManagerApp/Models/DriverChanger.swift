@@ -3,7 +3,8 @@ import Foundation
 
 enum RequestAnswer {
     case taken, wrongKey, failed
-    /// The driver can't read the request, so it changes nothing
+    /// The driver can't read the request. Core Audio can say the same when it
+    /// ends during the call.
     case unreadable
 }
 
@@ -24,6 +25,8 @@ enum ChangeOutcome: Equatable {
     case refused(String)
     /// Nobody knows whether the driver made it
     case noAnswer(StreamChange)
+    /// The same, but the driver seems to have refused to read it
+    case unreadable(StreamChange)
 }
 
 /// Has the driver change its streams. It sends each change once: without an
@@ -57,7 +60,7 @@ final class DriverChanger {
         switch write(change.json(revision: revision), id: id) {
         case .taken: break
         case .failed: return .noAnswer(change)
-        case .unreadable: return .refused(localized("The driver can't read the request"))
+        case .unreadable: return .unreadable(change)
         case .wrongKey: return .refused(localized("Only administrators can change streams"))
         }
         for read in 0..<Self.reads {

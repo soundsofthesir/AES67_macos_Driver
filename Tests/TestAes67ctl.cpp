@@ -13,6 +13,7 @@
 #include "../Tools/aes67ctl/Dante.h"
 #include "../Tools/aes67ctl/HttpGet.h"
 #include "../Tools/aes67ctl/KeepAlive.h"
+#include "../Tools/aes67ctl/LocalNetwork.h"
 #include "../Tools/aes67ctl/Nmos.h"
 #include "../Tools/aes67ctl/OwnVariables.h"
 #include "../Tools/aes67ctl/PacketProbe.h"
@@ -29,6 +30,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
 #include <csignal>
 #include <fstream>
 #include <functional>
@@ -2401,6 +2403,25 @@ std::string browseJson(const MdnsFinder& dante, const MdnsFinder& ravenna, int* 
     return out.str();
 }
 
+void testLocalNetworkCheck() {
+    int error = 0;
+    LocalNetworkCheck check([&error] { return error; });
+    const LocalNetworkCheck::Clock::time_point start{};
+    const auto at = [start](int ms) { return start + std::chrono::milliseconds(ms); };
+    CHECK(!check.isDenied(at(0)), "a send that works");
+    error = EHOSTUNREACH;
+    CHECK(!check.isDenied(at(1000)) && !check.isDenied(at(1900)), "for a moment while the network changes");
+    CHECK(check.isDenied(at(2000)), "macOS refuses the local network");
+    error = 0;
+    CHECK(!check.isDenied(at(2100)), "the user allows it");
+    error = EHOSTUNREACH;
+    CHECK(!check.isDenied(at(2200)) && check.isDenied(at(3200)), "counted from the last send that worked");
+    error = ENETDOWN;
+    CHECK(!check.isDenied(at(9000)), "another error isn't a refusal");
+    CHECK(trySend("127.0.0.1") != EHOSTUNREACH, "this Mac itself is always allowed");
+    CHECK(trySend("no address") == EINVAL, "no address");
+}
+
 void testBrowseJson() {
     std::cout << "#38: browse --json for the Manager app" << std::endl;
     const auto none = [] { return std::vector<MdnsService>{}; };
@@ -3162,6 +3183,7 @@ int main() {
     testBrowseNmos();
     testBrowseOwnStream();
     testBrowseUnreadable();
+    testLocalNetworkCheck();
     testBrowseJson();
     testAppSamples();
     testListedOnce();

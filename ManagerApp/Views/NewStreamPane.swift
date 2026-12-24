@@ -33,7 +33,10 @@ struct NewStreamPane: View {
     private var nameRow: some View {
         GridRow {
             Text("Name").accessibilityHidden(true)
-            TextField("Name", text: $changes.form.name).labelsHidden().frame(width: 260)
+            TextField("Name", text: $changes.form.name)
+                .labelsHidden()
+                .accessibilityLabel("Name")
+                .frame(width: 260)
         }
     }
 
@@ -83,6 +86,7 @@ struct NewStreamPane: View {
                 VStack(alignment: .leading, spacing: 4) {
                     TextField("Address", text: typedAddress)
                         .labelsHidden()
+                        .accessibilityLabel("Address")
                         .frame(width: 180)
                         .focusPlace(.address, changes)
                     if let problem = plan.addressProblem { FaultText(text: problem) }

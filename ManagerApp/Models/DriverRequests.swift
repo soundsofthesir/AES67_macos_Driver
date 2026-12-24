@@ -66,7 +66,7 @@ extension StreamChange {
             return added.isEmpty ? nil : added
         case .send(let stream, _):
             let added = streams.filter { new in
-                new.entry.direction == .send && new.entry.address == stream.address.address
+                new.entry.direction == .send && new.entry.address.map(usualForm) == usualForm(stream.address.address)
                     && new.entry.port == stream.address.port && !earlier.contains { $0.id == new.id }
             }.compactMap(\.driverID)
             return added.isEmpty ? nil : added
@@ -89,12 +89,37 @@ extension StreamChange {
     }
 }
 
+/// The last change, if nobody said that the driver made it and the list
+/// doesn't have it. Without a list nobody knows what became of it.
+struct UnansweredChange {
+    let change: StreamChange
+    let earlier: [StreamReading]
+    /// What to say if it wasn't made, instead of the usual text
+    let reason: String?
+
+    func result(in streams: [StreamReading]?) -> [UUID]? {
+        streams.flatMap { change.result(from: earlier, to: $0) }
+    }
+
+    func text(with streams: [StreamReading]?) -> String {
+        guard let streams else { return localized("No answer from the driver") }
+        return reason ?? change.missingText(in: streams)
+    }
+}
+
 private extension DriverMessage.Entry {
     func isIn(_ sdp: String) -> Bool {
         guard let address, let port else { return false }
-        let words = sdp.split { $0.isWhitespace || $0 == "/" }
-        return words.contains(Substring(address)) && words.contains(Substring("\(port)"))
+        let words = sdp.split { $0.isWhitespace || $0 == "/" }.map(String.init)
+        return words.contains { usualForm($0) == usualForm(address) } && words.contains("\(port)")
     }
+}
+
+/// 239.69.1.1 for 239.069.1.1. Any other text as it is.
+private func usualForm(_ address: String) -> String {
+    let numbers = address.split(separator: ".", omittingEmptySubsequences: false).map { UInt8($0) }
+    guard numbers.count == 4, !numbers.contains(nil) else { return address }
+    return numbers.compactMap { $0.map(String.init) }.joined(separator: ".")
 }
 
 /// `text` as JSON has it, in quotes

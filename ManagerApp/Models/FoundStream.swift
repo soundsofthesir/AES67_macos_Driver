@@ -122,7 +122,7 @@ extension FoundStream {
     }
 
     /// The address at the end of the SDP's "o=" line
-    private var origin: String? {
+    var origin: String? {
         let line = sdp?.split(whereSeparator: \.isNewline).first { $0.hasPrefix("o=") }
         return line?.split(separator: " ").last.map(String.init)
     }

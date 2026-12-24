@@ -21,6 +21,7 @@ struct DriverSettingsRows: View {
                 LabeledContent("PTP domain") {
                     TextField("PTP domain", text: $setup.draft.typedDomain)
                         .labelsHidden()
+                        .accessibilityLabel("PTP domain")
                         .textFieldStyle(.roundedBorder)
                         .monospacedDigit()
                         .multilineTextAlignment(.trailing)

@@ -72,9 +72,14 @@ struct NewStreamPlan: Equatable {
         offersMacSound = outputs?.first == 1 && form.channels >= 2
         usesMacSound = offersMacSound && form.sound == .mac
         if let typed = form.typedAddress {
-            let parts = StreamAddress(typed)?.inARow(sendStreamCount(form.channels)) ?? []
-            addressProblem = parts.isEmpty ? localized("Not a multicast address")
-                : userOfAddress(parts, among: streams, found: found)
+            let first = StreamAddress(typed).flatMap { $0.isMulticast ? $0 : nil }
+            let parts = first?.inARow(sendStreamCount(form.channels)) ?? []
+            if let first, parts.isEmpty {
+                addressProblem = localized("Too few addresses up to %@", first.lastInRange)
+            } else {
+                addressProblem = first == nil ? localized("Not a multicast address")
+                    : userOfAddress(parts, among: streams, found: found)
+            }
             address = addressProblem == nil ? parts.first : nil
         } else {
             addressProblem = nil
@@ -82,24 +87,26 @@ struct NewStreamPlan: Equatable {
             address = freeSendAddress(count: sendStreamCount(form.channels), ownAddress: ownAddress, taken: taken)
                 .map { StreamAddress(address: $0, port: StreamAddress.usualPort) }
         }
+        let getsMacSound = isMacSoundHere && !usesMacSound && (outputs?.first ?? 3) <= 2
         warnings = [stopsSound(data, samples: newPacketSamples(sampleRate: data?.status?.clock.sampleRate ?? 48000))
                         ? localized("Sound stops for a moment.") : nil,
-                    usesMacSound && !isMacSoundHere ? localized("The Mac's speakers go quiet.") : nil].compactMap { $0 }
+                    usesMacSound && !isMacSoundHere ? localized("The Mac's speakers go quiet.") : nil,
+                    getsMacSound ? localized("The Mac's sound goes to this stream too.") : nil].compactMap { $0 }
     }
 }
 
 private extension StreamAddress {
-    /// The addresses of `count` streams, as the driver gives them to the parts
-    /// of one. Empty if one of them isn't multicast.
+    private var bytes: [Int] { address.split(separator: ".").compactMap { Int($0) } }
+
+    var lastInRange: String { (bytes.dropLast() + [255]).map(String.init).joined(separator: ".") }
+
+    /// The addresses of `count` streams, as sendParts() in
+    /// NetworkEngine/StreamSetup.cpp gives them to the parts of one. Empty if
+    /// they go past the last number, which the driver refuses.
     func inARow(_ count: Int) -> [StreamAddress] {
-        var first = in_addr()
-        guard inet_pton(AF_INET, address, &first) == 1 else { return [] }
-        let all = (0..<count).map { part in
-            let number = UInt32(bigEndian: first.s_addr) &+ UInt32(part)
-            let bytes = [24, 16, 8, 0].map { "\(number >> $0 & 0xff)" }
-            return StreamAddress(address: bytes.joined(separator: "."), port: port)
-        }
-        return all.allSatisfy(\.isMulticast) ? all : []
+        guard let last = bytes.last, last + count - 1 <= 255 else { return [] }
+        let start = bytes.dropLast().map(String.init).joined(separator: ".")
+        return (0..<count).map { StreamAddress(address: "\(start).\(last + $0)", port: port) }
     }
 }
 

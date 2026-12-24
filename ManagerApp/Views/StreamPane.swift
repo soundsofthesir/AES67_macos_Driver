@@ -26,7 +26,7 @@ struct StreamPane: View {
                 if let channels = stream.channels, let direction = stream.entry.direction {
                     VStack(alignment: .leading, spacing: 12) {
                         ChannelTable(channels: channels, direction: direction)
-                        if canMove && stream.driverID != nil {
+                        if canMove && stream.driverID != nil && stream.isReadable {
                             MovePart(stream: stream, direction: direction, changes: changes)
                         }
                     }

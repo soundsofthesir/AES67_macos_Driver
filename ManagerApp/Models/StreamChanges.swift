@@ -50,8 +50,9 @@ final class StreamChanges: ObservableObject {
     private var hasReadOld = false
     /// This Mac's address on the network of a new send stream
     private var ownAddress: String?
-    /// The last change, if the driver gave no answer and the list doesn't have it
-    private var unanswered: (change: StreamChange, earlier: [StreamReading])?
+    /// All of this Mac's addresses when the form opened
+    private var ownAddresses: Set<String> = []
+    private var unanswered: UnansweredChange?
     private var subscriptions: Set<AnyCancellable> = []
 
     init(model: ManagerModel, changer: DriverChanger = DriverChanger(), search: NetworkSearch = NetworkSearch(),
@@ -108,6 +109,7 @@ final class StreamChanges: ObservableObject {
         let local = localAddresses()
         let interface = chosenInterface(model.data, local: local.map(\.interface))
         ownAddress = local.first { $0.interface == interface }?.address
+        ownAddresses = Set(local.map(\.address))
     }
 
     /// Shows the address as a field, with the one that the app chose
@@ -281,6 +283,9 @@ final class StreamChanges: ObservableObject {
                     refusal = Refusal(place: place, reason: reason)
                 case .noAnswer(let change):
                     tellWhatIsTrue(of: change, since: data.streams, at: place, done: done)
+                case .unreadable(let change):
+                    tellWhatIsTrue(of: change, since: data.streams, at: place,
+                                   otherwise: localized("The driver can't read the request"), done: done)
                 }
             }
         }
@@ -293,28 +298,24 @@ final class StreamChanges: ObservableObject {
 
     /// Nobody said whether the driver made the change, so the list has to
     private func tellWhatIsTrue(of change: StreamChange, since earlier: [StreamReading], at place: ChangePlace,
-                                done: ([UUID]) -> Void) {
-        guard let streams = model.data?.streams else {
-            unanswered = (change, earlier)
-            refusal = Refusal(place: place, reason: localized("No answer from the driver"))
-            return
-        }
-        if let added = change.result(from: earlier, to: streams) {
+                                otherwise reason: String? = nil, done: ([UUID]) -> Void) {
+        let last = UnansweredChange(change: change, earlier: earlier, reason: reason)
+        if let added = last.result(in: model.data?.streams) {
             done(added)
         } else {
-            unanswered = (change, earlier)
-            refusal = Refusal(place: place, reason: change.missingText(in: streams))
+            unanswered = last
+            refusal = Refusal(place: place, reason: last.text(with: model.data?.streams))
         }
     }
 
     /// The driver can make the change after that, or have a list only then
     private func lookAgain() {
-        guard let (change, earlier) = unanswered, let refusal, let streams = model.data?.streams else { return }
-        if change.result(from: earlier, to: streams) != nil {
+        guard let last = unanswered, let refusal else { return }
+        if last.result(in: model.data?.streams) != nil {
             unanswered = nil
             self.refusal = nil
         } else {
-            let now = Refusal(place: refusal.place, reason: change.missingText(in: streams))
+            let now = Refusal(place: refusal.place, reason: last.text(with: model.data?.streams))
             if refusal != now { self.refusal = now }
         }
     }
@@ -354,12 +355,15 @@ extension StreamChanges {
     }
 
     var newStreamPlan: NewStreamPlan {
-        NewStreamPlan(form, data: model.data, found: search.streams, ownAddress: ownAddress,
-                      isMacSoundHere: sound.state.isHere)
+        // One that this Mac sent stays in the search for a while after it has gone
+        let others = search.streams.filter { $0.origin.map(ownAddresses.contains) != true }
+        return NewStreamPlan(form, data: model.data, found: others, ownAddress: ownAddress,
+                             isMacSoundHere: sound.state.isHere)
     }
 
     private func update() {
         lookAgain()
+        sound.take(isCarried: model.data?.streams.carryMacSound)
         if model.tab != .streams { forgetQuestions() }
         if model.canChange && model.isWindowVisible && model.tab == .streams { offerOldStreams() }
         // The menu can also show a stream instead of them

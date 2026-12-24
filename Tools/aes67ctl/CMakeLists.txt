@@ -9,6 +9,7 @@ add_executable(aes67ctl
     Checks.cpp
     Dante.cpp
     HttpGet.cpp
+    LocalNetwork.cpp
     Mdns.cpp
     Nmos.cpp
     Ravenna.cpp
