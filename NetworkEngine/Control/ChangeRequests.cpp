@@ -36,17 +36,6 @@ bool isPlainText(const std::string& text) {
     return text.find_first_not_of(' ') != std::string::npos && forLog(text, text.size()) == text;
 }
 
-/// Whether `text` has a line or paragraph separator (U+2028, U+2029) or a mark
-/// that changes the direction of what follows (U+202A to U+202E, U+2066 to
-/// U+2069). They can make a name look like another one in an app.
-bool hasHiddenMarks(const std::string& text) {
-    for (size_t at = text.find('\xE2'); at != std::string::npos; at = text.find('\xE2', at + 1)) {
-        const std::string mark = text.substr(at, 3);
-        if ((mark >= "\xE2\x80\xA8" && mark <= "\xE2\x80\xAE") || (mark >= "\xE2\x81\xA6" && mark <= "\xE2\x81\xA9")) return true;
-    }
-    return false;
-}
-
 /// An SDP has line breaks, and some senders put tabs in it.
 bool hasOtherControls(const std::string& sdp) {
     std::string text = sdp;
@@ -157,7 +146,7 @@ NewSend readSend(Fields& fields) {
     NewSend stream;
     stream.name = fields.text("sessionName", kMaxNewNameBytes);
     if (!isPlainText(stream.name)) fields.refuse("\"sessionName\" must not be blank or have control characters in it");
-    if (hasHiddenMarks(stream.name)) {
+    if (withoutHiddenMarks(stream.name) != stream.name) {
         fields.refuse("\"sessionName\" must not have line separators or marks for the text direction in it");
     }
     stream.channels =

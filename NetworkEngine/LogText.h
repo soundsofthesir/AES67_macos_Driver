@@ -1,7 +1,7 @@
 //
 // LogText.h
 // AES67 macOS Driver
-// Makes text from the network fit for a log line.
+// Makes text from the network fit for a log line, or for an app to show.
 //
 
 #pragma once
@@ -31,5 +31,24 @@ inline std::string forLog(const std::string& text, size_t limit) {
     if (length < text.size()) out += "...";
     return out;
 }
+
+/// `text` without line and paragraph separators (U+2028, U+2029) and the marks
+/// that change the direction of what follows (U+202A to U+202E, U+2066 to
+/// U+2069). They can make a name look like another one in an app.
+inline std::string withoutHiddenMarks(std::string text) {
+    constexpr size_t kMarkBytes = 3;
+    for (size_t at = text.find('\xE2'); at != std::string::npos; at = text.find('\xE2', at)) {
+        const std::string mark = text.substr(at, kMarkBytes);
+        if ((mark >= "\xE2\x80\xA8" && mark <= "\xE2\x80\xAE") || (mark >= "\xE2\x81\xA6" && mark <= "\xE2\x81\xA9")) {
+            text.erase(at, kMarkBytes);
+        } else {
+            ++at;
+        }
+    }
+    return text;
+}
+
+/// Text from the network for a reason that an app shows: forLog() without those marks.
+inline std::string forUser(const std::string& text, size_t limit) { return forLog(withoutHiddenMarks(text), limit); }
 
 } // namespace AES67

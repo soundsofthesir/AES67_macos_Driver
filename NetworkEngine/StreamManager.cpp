@@ -9,6 +9,7 @@
 #include "LogText.h"
 #include "SendDescription.h"
 #include "StreamAddress.h"
+#include "UndoOnExit.h"
 #include "../Driver/DebugLog.h"
 #include <algorithm>
 #include <chrono>
@@ -111,19 +112,6 @@ bool isSameStream(const SDPSession& a, const SDPSession& b) {
 bool isFailedCopyOf(const SavedStreamEntry& entry, const SDPSession& sdp) {
     return entry.config && entry.config->enabled && isSameStream(entry.config->sdp, sdp);
 }
-
-/// Calls a function on leaving scope, unless dismissed first.
-class UndoOnExit {
-public:
-    explicit UndoOnExit(std::function<void()> undo) : undo_(std::move(undo)) {}
-    ~UndoOnExit() { if (undo_) undo_(); }
-    UndoOnExit(const UndoOnExit&) = delete;
-    UndoOnExit& operator=(const UndoOnExit&) = delete;
-    void dismiss() { undo_ = nullptr; }
-
-private:
-    std::function<void()> undo_;
-};
 
 } // namespace
 
@@ -598,7 +586,7 @@ bool StreamManager::moveLoaded(ManagedStream& managed, uint16_t firstDeviceChann
 bool StreamManager::moveKept(std::vector<KeptStream>::iterator kept, uint16_t firstDeviceChannel) {
     // NOTE: Caller must hold streamsMutex_ lock, and reserve the kept entries' channels afterwards
     channels_.releaseKeptChannels(*kept);
-    PersistedStreamConfig& config = *kept->entry.config;  // whyNotMove() refuses one that can't be read
+    PersistedStreamConfig& config = *kept->entry.config;  // moveStream() refuses one that can't be read
     config.mapping.deviceChannelStart = firstDeviceChannel;
     config.modifiedTimestamp = StreamConfigManager::getCurrentTimestamp();
     kept->entry.raw = StreamConfigManager::configToJSON(config);
@@ -1049,7 +1037,14 @@ std::unique_ptr<RTPReceiver> StreamManager::createReceiver(
         if (isUnicastStream(sdp) && usesForRtcp(managed.sdp, managed.isTransmit, sdp.port)) stopRtcp(id);
     }
     // Receivers place decoded network audio by timestamp (Network → Core Audio)
-    return std::make_unique<RTPReceiver>(sdp, mapping, rxContext_, networkInterface, trimDb);
+    auto receiver = std::make_unique<RTPReceiver>(sdp, mapping, rxContext_, networkInterface, trimDb);
+#ifdef AES67_STREAM_MANAGER_TEST_HOOK
+    if (failingReceiversForTesting_ > 0) {
+        --failingReceiversForTesting_;
+        receiver->failStartsForTesting = true;
+    }
+#endif
+    return receiver;
 }
 
 void StreamManager::followRtcp(const StreamID& id, const ManagedStream& managed) {
@@ -1164,6 +1159,11 @@ bool StreamManager::failTransmitterStartsForTesting(const StreamID& id, bool fai
 void StreamManager::failNewTransmitterStartsForTesting(bool fail, size_t after) {
     std::lock_guard<std::mutex> lock(streamsMutex_);
     transmittersBeforeFailingForTesting_ = fail ? std::make_optional(after) : std::nullopt;
+}
+
+void StreamManager::failNextReceiversForTesting(size_t count) {
+    std::lock_guard<std::mutex> lock(streamsMutex_);
+    failingReceiversForTesting_ = count;
 }
 #endif
 

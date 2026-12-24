@@ -30,7 +30,7 @@ constexpr size_t kMaxShownProblem = 256;  // of the parser's, which quotes the S
 
 std::string shownName(const SavedStreamEntry& entry) {
     const std::string name = entry.config ? entry.config->sdp.sessionName : rawText(entry.raw, "sdp", "sessionName");
-    return name.empty() ? "a stream without a name" : "\"" + forLog(name, kMaxShownName) + "\"";
+    return name.empty() ? "a stream without a name" : "\"" + forUser(name, kMaxShownName) + "\"";
 }
 
 /// The address in its usual form. macOS reads "239.069.1.1" as 239.69.1.1, and
@@ -53,9 +53,9 @@ struct Place {
 };
 
 /// Where `count` channels go: from `wanted`, or in the first gap they fit in.
-/// The channels that `moved` holds are free for it.
+/// The channels that `own` holds, the entry that moves or is replaced, are free.
 Place placeFor(const std::vector<SavedStreamEntry>& existing, Direction direction, uint16_t count,
-               std::optional<uint16_t> wanted, const SavedStreamEntry* moved = nullptr) {
+               std::optional<uint16_t> wanted, const SavedStreamEntry* own = nullptr) {
     constexpr size_t kAll = StreamChannelMapper::kMaxDeviceChannels;
     std::vector<const SavedStreamEntry*> holders(kAll, nullptr);
     for (const auto& entry : existing) {
@@ -66,6 +66,7 @@ Place placeFor(const std::vector<SavedStreamEntry>& existing, Direction directio
             if (!holders[channel]) holders[channel] = &entry;
         }
     }
+    const auto isFree = [own](const SavedStreamEntry* holder) { return !holder || holder == own; };
     const std::string kind = direction == Direction::Transmit ? "outputs" : "inputs";
     if (wanted) {
         const size_t end = size_t{*wanted} + count;
@@ -75,7 +76,7 @@ Place placeFor(const std::vector<SavedStreamEntry>& existing, Direction directio
         }
         for (size_t channel = *wanted; channel < end; ++channel) {
             const SavedStreamEntry* const holder = holders[channel];
-            if (!holder || holder == moved) continue;
+            if (isFree(holder)) continue;
             const ChannelMapping held = *keptMapping(*holder);
             return {0, Refusal{Code::kChannels,
                                channelsText(direction, held.deviceChannelStart, held.deviceChannelCount) +
@@ -85,10 +86,10 @@ Place placeFor(const std::vector<SavedStreamEntry>& existing, Direction directio
     }
     size_t run = 0;
     for (size_t channel = 0; channel < kAll; ++channel) {
-        run = holders[channel] ? 0 : run + 1;
+        run = isFree(holders[channel]) ? run + 1 : 0;
         if (run == count) return {static_cast<uint16_t>(channel + 1 - run), std::nullopt};
     }
-    const auto free = static_cast<size_t>(std::count(holders.begin(), holders.end(), nullptr));
+    const auto free = static_cast<size_t>(std::count_if(holders.begin(), holders.end(), isFree));
     return {0, Refusal{Code::kChannels, "The stream needs " + std::to_string(count) + " " + kind + " in a row, and " +
                                             (free < count ? "only " + std::to_string(free) + " are free"
                                                           : "the free ones aren't next to each other")}};
@@ -96,10 +97,13 @@ Place placeFor(const std::vector<SavedStreamEntry>& existing, Direction directio
 
 /// Why a new stream can't be at this address and port, if a stream there is in
 /// its way. A send stream and a receive stream can share them, unless `eitherWay`.
+/// `replaced` isn't in the way.
 std::optional<Refusal> takenBy(const std::vector<SavedStreamEntry>& existing, Direction direction,
-                               const std::string& group, uint16_t port, bool eitherWay = false) {
+                               const std::string& group, uint16_t port, bool eitherWay = false,
+                               const SavedStreamEntry* replaced = nullptr) {
     const bool receives = direction == Direction::Receive;
     for (const auto& entry : existing) {
+        if (&entry == replaced) continue;
         const bool sameWay = keptDirection(entry) == direction;
         if ((!sameWay && !eitherWay) || Setup::portOf(entry) != std::optional<uint64_t>(port)) continue;
         const std::string other = plainAddress(Setup::groupOf(entry));
@@ -130,26 +134,66 @@ Refusal noInterface(const std::string& setting) {
     return {Code::kInterface, "The network interface " + setting + " isn't there or has no IPv4 address"};
 }
 
+/// Why the receive stream in `old` can't have the description `sdp` in its place.
+std::optional<Refusal> whyNotReplace(const SavedStreamEntry& old, const SDPSession& sdp) {
+    const std::string cannot = shownName(old) + " can't be replaced: ";
+    if (keptDirection(old) != Direction::Receive) return Refusal{Code::kStream, cannot + "it is a send stream"};
+    if (!old.config) return Refusal{Code::kStream, cannot + "its entry in streams.json can't be read"};
+    const std::string group = plainAddress(old.config->sdp.connectionAddress);
+    if (group == sdp.connectionAddress && old.config->sdp.port == sdp.port) return std::nullopt;
+    return Refusal{Code::kStream, "The SDP is for " + sdp.connectionAddress + ":" + std::to_string(sdp.port) + ", and " +
+                                      shownName(old) + " is on " + forUser(group, kMaxShownName) + ":" +
+                                      std::to_string(old.config->sdp.port)};
+}
+
+/// `old` with the description and the channels of `added`, on the interface `setting`.
+PersistedStreamConfig inPlaceOf(PersistedStreamConfig old, const PersistedStreamConfig& added,
+                                const std::string& setting, const Setup::InterfaceOf& interfaceOf) {
+    old.sdp.connectionAddress = added.sdp.connectionAddress;  // the same one, perhaps in another form
+    PersistedStreamConfig stream = old;
+    stream.sdp = added.sdp;
+    stream.mapping = added.mapping;
+    stream.mapping.streamID = old.mapping.streamID;
+    stream.networkInterface = setting;
+    stream.modifiedTimestamp = added.modifiedTimestamp;
+    return Setup::withSavedFields(std::move(stream), {{std::move(old), {}}}, interfaceOf);
+}
+
 using Plan = std::variant<std::vector<PersistedStreamConfig>, Refusal>;
 
 Plan planReceive(const Control::AddRequest& request, const Control::NewReceive& stream,
                  const std::vector<SavedStreamEntry>& existing, const AddSite& site) {
+    const SavedStreamEntry* const old = stream.replaced ? entryWith(existing, *stream.replaced) : nullptr;
+    if (stream.replaced && !old) return noStreamWith(*stream.replaced);
     std::string problem;
     auto sdp = SDPParser::parseString(stream.sdp, &problem);
-    if (!sdp) return Refusal{Code::kStream, "The SDP can't be used: " + forLog(problem, kMaxShownProblem)};
+    if (!sdp) return Refusal{Code::kStream, "The SDP can't be used: " + forUser(problem, kMaxShownProblem)};
     const auto address = parseStreamAddress(sdp->connectionAddress);
     if (!address || (!IN_MULTICAST(*address) && !isUnicastHostAddress(*address))) {
         return Refusal{Code::kStream, "The driver can't receive a stream at the address " +
-                                          forLog(sdp->connectionAddress, kMaxShownName)};
+                                          forUser(sdp->connectionAddress, kMaxShownName)};
     }
     sdp->connectionAddress = plainAddress(sdp->connectionAddress);
-    if (site.addressFor(sdp->connectionAddress).empty()) return noInterface(request.networkInterface);
+    if (old) {
+        if (auto refusal = whyNotReplace(*old, *sdp)) return *refusal;
+    }
+    const std::string setting =
+        old && request.networkInterface.empty() ? old->config->networkInterface : request.networkInterface;
+    if (site.addressFor(setting, sdp->connectionAddress).empty()) return noInterface(setting);
     if (auto refusal = otherRate(sdp->sampleRate, site.deviceRate)) return *refusal;
-    if (auto refusal = takenBy(existing, Direction::Receive, sdp->connectionAddress, sdp->port)) return *refusal;
-    const Place place = placeFor(existing, Direction::Receive, sdp->numChannels, request.firstDeviceChannel);
+    if (auto refusal = takenBy(existing, Direction::Receive, sdp->connectionAddress, sdp->port, false, old)) {
+        return *refusal;
+    }
+    const auto placeAt = [&](std::optional<uint16_t> first) {
+        return placeFor(existing, Direction::Receive, sdp->numChannels, first, old);
+    };
+    Place place = placeAt(request.firstDeviceChannel || !old ? request.firstDeviceChannel
+                                                             : std::make_optional(old->config->mapping.deviceChannelStart));
+    if (place.refusal && old && !request.firstDeviceChannel) place = placeAt(std::nullopt);
     if (place.refusal) return *place.refusal;
-    auto config = Setup::buildReceive(*sdp, request.networkInterface, place.first, &problem);
-    if (!config) return Refusal{Code::kStream, "The stream can't be added: " + forLog(problem, kMaxShownProblem)};
+    auto config = Setup::buildReceive(*sdp, setting.empty() ? "auto" : setting, place.first, &problem);
+    if (!config) return Refusal{Code::kStream, "The stream can't be added: " + forUser(problem, kMaxShownProblem)};
+    if (old) config = inPlaceOf(*old->config, *config, setting, site.interfaceOf);
     return std::vector<PersistedStreamConfig>{std::move(*config)};
 }
 
@@ -163,9 +207,10 @@ Plan planSend(const Control::AddRequest& request, const Control::NewSend& stream
     Setup::StreamRequest whole;
     whole.direction = Setup::Direction::Send;
     whole.group = stream.group ? plainAddress(*stream.group)
-                               : freeSendGroup(existing, (stream.channels + kPart - 1) / kPart, site.addressFor(""));
+                               : freeSendGroup(existing, (stream.channels + kPart - 1) / kPart,
+                                               site.addressFor(request.networkInterface, ""));
     if (whole.group.empty()) return Refusal{Code::kExists, "No multicast address is free for the stream"};
-    const std::string interfaceAddress = site.addressFor(whole.group);
+    const std::string interfaceAddress = site.addressFor(request.networkInterface, whole.group);
     if (interfaceAddress.empty()) return noInterface(request.networkInterface);
     whole.port = stream.port;
     whole.channels = stream.channels;
@@ -178,7 +223,7 @@ Plan planSend(const Control::AddRequest& request, const Control::NewSend& stream
 
     std::string problem;
     const auto parts = Setup::sendParts(whole, &problem);
-    if (!parts) return Refusal{Code::kStream, "The stream can't be added: " + forLog(problem, kMaxShownProblem)};
+    if (!parts) return Refusal{Code::kStream, "The stream can't be added: " + forUser(problem, kMaxShownProblem)};
     for (const auto& part : *parts) {
         // Nobody chose the later parts' addresses, so they don't go where this Mac receives either
         const bool eitherWay = &part != &parts->front();
@@ -186,7 +231,7 @@ Plan planSend(const Control::AddRequest& request, const Control::NewSend& stream
     }
     // Nothing is replaced, so the new ones are at the end
     const auto all = Setup::addSendStream(existing, whole, interfaceAddress, &problem);
-    if (!all) return Refusal{Code::kStream, "The stream can't be added: " + forLog(problem, kMaxShownProblem)};
+    if (!all) return Refusal{Code::kStream, "The stream can't be added: " + forUser(problem, kMaxShownProblem)};
     std::vector<PersistedStreamConfig> added;
     std::transform(all->end() - static_cast<std::ptrdiff_t>(parts->size()), all->end(), std::back_inserter(added),
                    [](const SavedStreamEntry& entry) { return *entry.config; });
@@ -213,6 +258,16 @@ std::string freeSendGroup(const std::vector<SavedStreamEntry>& existing, uint32_
         }
     }
     return "";
+}
+
+const SavedStreamEntry* entryWith(const std::vector<SavedStreamEntry>& existing, const StreamID& id) {
+    const auto found = std::find_if(existing.begin(), existing.end(),
+                                    [&id](const SavedStreamEntry& entry) { return savedStreamID(entry) == id; });
+    return found == existing.end() ? nullptr : &*found;
+}
+
+Control::Refusal noStreamWith(const StreamID& id) {
+    return {Code::kNotFound, "There is no stream with the ID " + id.toString()};
 }
 
 std::optional<Control::Refusal> whyNotMove(const std::vector<SavedStreamEntry>& existing, const SavedStreamEntry& moved,

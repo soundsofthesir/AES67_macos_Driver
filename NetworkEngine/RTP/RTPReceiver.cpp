@@ -76,6 +76,13 @@ bool RTPReceiver::start() {
         return false;
     }
 
+#ifdef AES67_STREAM_MANAGER_TEST_HOOK
+    if (failStartsForTesting) {
+        startFailure_ = "A test made this start fail";
+        return false;
+    }
+#endif
+
     // Validate SDP configuration
     if (sdp_.connectionAddress.empty() || sdp_.port == 0) {
         startFailure_ = StartFailure::noAddress();

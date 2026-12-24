@@ -1,11 +1,13 @@
 //
 // StreamManagerChange.cpp
 // AES67 macOS Driver
-// Adding, removing and moving streams for a request (#27)
+// Adding, replacing, removing and moving streams for a request (#27)
 //
 
 #include "StreamManager.h"
+#include "LogText.h"
 #include "NewStreams.h"
+#include "UndoOnExit.h"
 #include "../Driver/DebugLog.h"
 #include <algorithm>
 #include <memory>
@@ -16,22 +18,17 @@
 namespace AES67 {
 
 namespace {
+constexpr size_t kMaxShownName = 128;
+constexpr size_t kMaxShownProblem = 512;  // it can have the name of another stream in it
 
-/// The entry with `id`: of two, the first.
-const SavedStreamEntry* entryWith(const std::vector<SavedStreamEntry>& entries, const StreamID& id) {
-    const auto found = std::find_if(entries.begin(), entries.end(),
-                                    [&id](const SavedStreamEntry& entry) { return savedStreamID(entry) == id; });
-    return found == entries.end() ? nullptr : &*found;
+// The planner refuses such an entry already, but the streams weren't locked between the two
+Control::Refusal unreadable() {
+    return {Control::RefusalCode::kStream, "The stream can't be changed: its entry in streams.json can't be read"};
 }
-
-Control::Refusal noStreamWith(const StreamID& id) {
-    return {Control::RefusalCode::kNotFound, "There is no stream with the ID " + id.toString()};
-}
-
 } // namespace
 
 StreamManager::ChangeResult StreamManager::changeStreams(
-    const std::function<std::optional<Control::Refusal>(const std::vector<SavedStreamEntry>&)>& plan,
+    const StreamPlan& plan,
     const std::function<std::optional<Control::Refusal>(StreamsEditLock&, ChangeResult&)>& apply) {
     ChangeResult result;
     {
@@ -73,26 +70,26 @@ StreamManager::ChangeResult StreamManager::changeStreams(
     return result;
 }
 
+std::string StreamManager::loadNewStream(const PersistedStreamConfig& config) {
+    // NOTE: Caller must hold streamsMutex_ lock, and reserve the kept entries' channels afterwards
+    std::string problem;
+    if (!loadSavedStream(config, &problem)) return problem.empty() ? "The driver couldn't load the stream" : problem;
+    // One that was there before is tried again. A new one is refused, so that who asked hears of it
+    const auto stream = streams_.find(config.mapping.streamID);
+    problem = stream->second.lifecycle.startFailure();
+    if (!problem.empty()) stopAndErase(stream);
+    return problem;
+}
+
 StreamManager::ChangeResult StreamManager::addStreams(const StreamPlanner& planner) {
     std::vector<PersistedStreamConfig> wanted;
-    const auto plan = [&](const std::vector<SavedStreamEntry>& existing) -> std::optional<Control::Refusal> {
-        auto planned = planner(existing, currentDeviceSampleRate_.load());
-        if (auto* refusal = std::get_if<Control::Refusal>(&planned)) return std::move(*refusal);
-        wanted = std::move(std::get<std::vector<PersistedStreamConfig>>(planned));
-        return std::nullopt;
-    };
     const auto apply = [&](StreamsEditLock& lock, ChangeResult& result) -> std::optional<Control::Refusal> {
         std::string problem;
         for (const auto& config : wanted) {
             if (!result.added.empty()) lock.letOthersIn();
-            if (!loadSavedStream(config, &problem)) {
-                if (problem.empty()) problem = "The driver couldn't load the stream";
-                break;
-            }
-            result.added.push_back(config);
-            // One that was there before is tried again. A new one is refused, so that who asked hears of it
-            problem = streams_.at(config.mapping.streamID).lifecycle.startFailure();
+            problem = loadNewStream(config);
             if (!problem.empty()) break;
+            result.added.push_back(config);
         }
         if (problem.empty()) {
             result.started = result.added.size();
@@ -107,9 +104,83 @@ StreamManager::ChangeResult StreamManager::addStreams(const StreamPlanner& plann
         }
         result.added.clear();
         AES67_NOTICEF("A new stream was refused: %s", problem.c_str());
-        return Control::Refusal{Control::RefusalCode::kNotStarted, problem};
+        return Control::Refusal{Control::RefusalCode::kNotStarted, forUser(problem, kMaxShownProblem)};
     };
-    return changeStreams(plan, apply);
+    return changeStreams(planInto(wanted, planner), apply);
+}
+
+StreamManager::StreamPlan StreamManager::planInto(std::vector<PersistedStreamConfig>& wanted,
+                                                  const StreamPlanner& planner) const {
+    return [this, &wanted, &planner](const std::vector<SavedStreamEntry>& existing) -> std::optional<Control::Refusal> {
+        auto planned = planner(existing, currentDeviceSampleRate_.load());
+        if (auto* refusal = std::get_if<Control::Refusal>(&planned)) return std::move(*refusal);
+        wanted = std::move(std::get<std::vector<PersistedStreamConfig>>(planned));
+        return std::nullopt;
+    };
+}
+
+StreamManager::ChangeResult StreamManager::replaceStream(const StreamPlanner& planner) {
+    std::vector<PersistedStreamConfig> wanted;
+    const auto apply = [&](StreamsEditLock&, ChangeResult& result) {
+        auto refusal = putInPlace(wanted.front(), result);
+        if (refusal) {
+            AES67_NOTICEF("A stream was not replaced: %s", refusal->reason.c_str());
+        } else {
+            result.added = wanted;
+        }
+        return refusal;
+    };
+    return changeStreams(planInto(wanted, planner), apply);
+}
+
+std::optional<Control::Refusal> StreamManager::putInPlace(const PersistedStreamConfig& config, ChangeResult& result) {
+    // NOTE: Caller must hold streamsMutex_ lock, and reserve the kept entries'
+    // channels afterwards. It is held from the stop to the end, so nobody can
+    // take the address or the channels that the old one may need again
+    const StreamID id = config.mapping.streamID;
+    const auto kept = findKept(id);
+    std::optional<PersistedStreamConfig> before;
+    if (const auto stream = streams_.find(id); stream != streams_.end()) {
+        before = persistedConfig(stream->second);
+        stopAndErase(stream);
+    } else if (kept == keptEntries_.end()) {
+        return noStreamWith(id);
+    } else if (!kept->entry.config) {
+        return unreadable();
+    } else {
+        channels_.releaseKeptChannels(*kept);
+        if (!config.enabled) {
+            *kept = KeptStream{{config, StreamConfigManager::configToJSON(config)}};
+            return std::nullopt;
+        }
+    }
+
+    // As at a load, a stream that is turned off isn't in the way of the old one.
+    // The planner has checked them for the new one
+    loadingSavedStreams_ = true;
+    UndoOnExit loaded([this] { loadingSavedStreams_ = false; });
+    const std::string problem = loadNewStream(config);
+    if (problem.empty()) {
+        result.stopped = before ? 1 : 0;
+        result.started = 1;
+        if (!before) keptEntries_.erase(kept);
+        return std::nullopt;
+    }
+
+    std::string stillWrong;
+    const PersistedStreamConfig& old = before ? *before : *kept->entry.config;
+    if (before) {
+        if (loadSavedStream(*before, &stillWrong)) {
+            stillWrong = streams_.at(id).lifecycle.startFailure();
+        } else {
+            keptEntries_.push_back({{*before, StreamConfigManager::configToJSON(*before)}, false, stillWrong});
+        }
+    }
+    const std::string name = "\"" + forUser(old.sdp.sessionName, kMaxShownName) + "\"";
+    return Control::Refusal{Control::RefusalCode::kNotStarted,
+                            (stillWrong.empty() ? name + " is as it was before"
+                                                : name + " is back, but doesn't run now: " + forUser(stillWrong, kMaxShownProblem)) +
+                                ". The new one didn't start: " + forUser(problem, kMaxShownProblem)};
 }
 
 StreamManager::ChangeResult StreamManager::removeStreams(const std::vector<StreamID>& ids) {
@@ -143,6 +214,7 @@ StreamManager::ChangeResult StreamManager::moveStream(const StreamID& id, uint16
         }
         const auto kept = findKept(id);
         if (kept == keptEntries_.end()) return noStreamWith(id);
+        if (!kept->entry.config) return unreadable();
         if (moveKept(kept, firstDeviceChannel)) result.started = 1;
         return std::nullopt;
     };
