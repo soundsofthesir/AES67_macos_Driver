@@ -178,6 +178,16 @@ final class StreamChanges: ObservableObject {
         add(sdp: sdp)
     }
 
+    /// Receives the stream as it is announced now
+    func use(_ found: FoundStream, for stream: StreamReading) {
+        // The window has no button without these
+        guard let id = stream.driverID, let sdp = found.sdp, let channels = found.channels else { return }
+        change(at: .stream(stream.id), { _ in .replace(id, sdp: sdp, channels: channels) }, done: { [self] _ in
+            // The button has gone
+            if model.selectedStream?.id == stream.id { focus = .heading }
+        })
+    }
+
     func remove(_ stream: StreamReading) {
         // The window has no button for one without
         guard let id = stream.driverID else { return }
@@ -350,8 +360,24 @@ extension StreamChanges {
 
     /// The announcement of a stream that doesn't play
     func announcement(of stream: StreamReading) -> FoundStream? {
-        guard model.canChange, stream.needsSearch else { return nil }
-        return search.streams.first { $0.isSame(as: stream, .receive) && $0.isFromSender(of: stream) }
+        announcements(of: stream).first
+    }
+
+    private func announcements(of stream: StreamReading) -> [FoundStream] {
+        guard model.canChange, stream.needsSearch else { return [] }
+        return search.streams.filter { $0.isSame(as: stream, .receive) && $0.isFromSender(of: stream) }
+    }
+
+    /// The announcement to use for a stream with a wrong format. Only another
+    /// number of channels is certain to be the reason.
+    func correction(of stream: StreamReading) -> FoundStream? {
+        guard stream.activity == .wrongFormat, stream.driverID != nil else { return nil }
+        let announced = announcements(of: stream)
+        // Of an unknown sender there can be two that differ
+        guard let found = announced.first, announced.allSatisfy({ $0.channels == found.channels }),
+              found.sdp != nil, found.problem == nil, let channels = found.channels,
+              channels != stream.entry.channels else { return nil }
+        return found
     }
 
     var newStreamPlan: NewStreamPlan {
@@ -394,6 +420,6 @@ extension StreamChanges {
 
 private extension StreamReading {
     var needsSearch: Bool {
-        entry.direction == .receive && activity == .noPackets
+        entry.direction == .receive && (activity == .noPackets || activity == .wrongFormat)
     }
 }

@@ -231,29 +231,6 @@ bool canKeepSource(const PersistedStreamConfig& saved, const PersistedStreamConf
     return now.empty() || now == stream.networkInterface;
 }
 
-/// `stream` with what it keeps of the entry it replaces, if there is one. The
-/// trim belongs to the device at the other end, which stays the same (#172).
-/// Receivers know a send stream by its session ID, and with a new one could
-/// list it twice; its version goes up, as the description can differ (#629)
-PersistedStreamConfig withSavedFields(PersistedStreamConfig stream, const std::vector<SavedStreamEntry>& existing,
-                                      const InterfaceOf& interfaceOf = {}) {
-    const Direction direction = directionOf({stream, {}});
-    std::string source = stream.sdp.sourceAddress;
-    for (const auto& entry : existing) {
-        if (!isReplacedBy(entry, stream, direction)) continue;
-        const SDPSession& saved = entry.config->sdp;
-        stream.trimDb = entry.config->trimDb;
-        if (direction == Direction::Receive) {
-            if (canKeepSource(*entry.config, stream, interfaceOf)) source = saved.sourceAddress;
-        } else if (saved.sessionID != 0) {
-            stream.sdp.sessionID = saved.sessionID;
-            stream.sdp.sessionVersion = saved.sessionVersion + 1;
-        }
-    }
-    stream.sdp.sourceAddress = source;
-    return stream;
-}
-
 /// Whether no send stream in `others`, besides the one that `first` replaces,
 /// has the session ID of `first` or of one of the `count` parts it starts
 bool areSessionIDsFree(const std::vector<SavedStreamEntry>& others, const PersistedStreamConfig& first, size_t count) {
@@ -345,6 +322,28 @@ std::optional<std::string> acceptedPtpText(const JsonValue& settings, std::strin
 }
 
 }  // namespace
+
+// The trim belongs to the device at the other end, which stays the same (#172).
+// Receivers know a send stream by its session ID, and with a new one could
+// list it twice; its version goes up, as the description can differ (#629)
+PersistedStreamConfig withSavedFields(PersistedStreamConfig stream, const std::vector<SavedStreamEntry>& existing,
+                                      const InterfaceOf& interfaceOf) {
+    const Direction direction = directionOf({stream, {}});
+    std::string source = stream.sdp.sourceAddress;
+    for (const auto& entry : existing) {
+        if (!isReplacedBy(entry, stream, direction)) continue;
+        const SDPSession& saved = entry.config->sdp;
+        stream.trimDb = entry.config->trimDb;
+        if (direction == Direction::Receive) {
+            if (canKeepSource(*entry.config, stream, interfaceOf)) source = saved.sourceAddress;
+        } else if (saved.sessionID != 0) {
+            stream.sdp.sessionID = saved.sessionID;
+            stream.sdp.sessionVersion = saved.sessionVersion + 1;
+        }
+    }
+    stream.sdp.sourceAddress = source;
+    return stream;
+}
 
 std::string addressText(uint32_t host) {
     in_addr addr{};

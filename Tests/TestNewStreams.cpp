@@ -5,6 +5,7 @@
 // be added. Nothing here opens a socket.
 //
 
+#include "../NetworkEngine/ChannelAllocator.h"
 #include "../NetworkEngine/NewStreams.h"
 #include "../NetworkEngine/StreamSetup.h"
 #include <cstdint>
@@ -37,7 +38,7 @@ int checksFailed = 0;
 using Entries = std::vector<SavedStreamEntry>;
 
 AddSite siteWith(uint32_t rate, const std::string& address) {
-    return {rate, [address](const std::string&) { return address; }};
+    return {rate, [address](const std::string&, const std::string&) { return address; }};
 }
 const AddSite kSite = siteWith(48000, "192.168.1.20");
 
@@ -260,6 +261,126 @@ void testRefusals() {
     }
 }
 
+Control::AddRequest replacing(const SavedStreamEntry& old, Control::AddRequest request) {
+    request.networkInterface.clear();
+    std::get<Control::NewReceive>(request.stream).replaced = savedStreamID(old);
+    return request;
+}
+
+void testReplace() {
+    std::cout << "A stream that replaces another keeps its ID, its place and what the user chose" << std::endl;
+    auto old = receives("239.69.9.1", 4, 8);
+    old.config->trimDb = -6.5;
+    old.config->description = "From the hall";
+    old.config->createdTimestamp = 12345;
+    old.config->modifiedTimestamp = 12345;
+    old.config->sdp.ptpDomain = 3;
+    old.config->otherFields.push_back({"colour", JsonValue::string("red")});
+    old.config->otherMappingFields.push_back({"label", JsonValue::string("a")});
+    old.config->otherSdpFields.push_back({"note", JsonValue::string("b")});
+    const Entries existing{receives("239.69.9.2", 0, 2), old, receives("239.69.9.3", 14, 2), sends("239.69.9.1", 2, 2)};
+    const auto two = planned(replacing(old, receiveFrom("239.69.9.1", 2)), existing);
+    CHECK(places(two) == "239.69.9.1:5004 4+2" && two.size() == 1, "on its first input: " << places(two));
+    if (two.size() != 1) return;
+    PersistedStreamConfig expected = *old.config;
+    expected.sdp = two[0].sdp;
+    expected.mapping = two[0].mapping;
+    expected.modifiedTimestamp = two[0].modifiedTimestamp;
+    // configToJSON() has the fields of all three kinds, but the SDP's own are a part of the new description
+    CHECK(StreamConfigManager::configToJSON(two[0]).dump(0) == StreamConfigManager::configToJSON(expected).dump(0),
+          "all but the description and the channels stays: " << StreamConfigManager::configToJSON(two[0]).dump(0));
+    CHECK(two[0].mapping.streamID == old.config->mapping.streamID && two[0].modifiedTimestamp > 12345 &&
+              two[0].sdp.sessionName == "Stage box" && two[0].sdp.numChannels == 2 &&
+              two[0].mapping.streamName == "Stage box" && two[0].sdp.ptpDomain != 3,
+          "and the description is the new one");
+    CHECK(two[0].otherMappingFields.size() == 1 && two[0].otherSdpFields.size() == 1, "with the fields of both parts");
+
+    std::cout << "  Inputs" << std::endl;
+    const auto placeOf = [&](int channels) {
+        std::string text = sdpText("c=IN IP4 239.69.9.1/32\r\n", channels);
+        const std::string packetTime = "a=ptime:1";
+        text.replace(text.find(packetTime), packetTime.size(), "a=ptime:0.125");  // so that a packet has room for them
+        return places(planned(replacing(old, receive(text)), existing));
+    };
+    CHECK(placeOf(10) == "239.69.9.1:5004 4+10", "it can grow where there is room: " << placeOf(10));
+    // 2 to 13 are free with its own
+    CHECK(placeOf(12) == "239.69.9.1:5004 2+12", "its own old ones count as free: " << placeOf(12));
+    CHECK(placeOf(16) == "239.69.9.1:5004 16+16", "else the first free ones: " << placeOf(16));
+    CHECK(places(planned(at(replacing(old, receiveFrom("239.69.9.1", 2)), 11), existing)) == "239.69.9.1:5004 11+2",
+          "where the request says, over its own old end");
+    expectRefused("where the request says, but not free", at(replacing(old, receiveFrom("239.69.9.1", 2)), 13), existing,
+                  Code::kChannels, "Inputs 15 to 16 are in use by \"Old 15\"");
+    expectRefused("no room for so many", replacing(old, receiveFrom("239.69.9.1", 120)), existing, Code::kChannels,
+                  "needs 120 inputs in a row");
+
+    std::cout << "  What can't be replaced" << std::endl;
+    const auto refuse = [&](const char* what, const SavedStreamEntry& entry, const std::string& reason) {
+        expectRefused(what, replacing(entry, receiveFrom("239.69.9.1", 2)), existing, Code::kStream, reason);
+    };
+    refuse("another address", existing[2], "The SDP is for 239.69.9.1:5004, and \"Old 15\" is on 239.69.9.3:5004");
+    refuse("a send stream on the same address", existing[3], "\"Old 3\" can't be replaced: it is a send stream");
+    expectRefused("another port", replacing(old, receive(sdpText("c=IN IP4 239.69.9.1/32\r\n", 2, 48000, 5006))), existing,
+                  Code::kStream, "The SDP is for 239.69.9.1:5006");
+    expectRefused("an entry that can't be read", replacing(old, receiveFrom("239.69.9.1", 2)), {unreadable(old)}, Code::kStream,
+                  "its entry in streams.json can't be read");
+    expectRefused("one that isn't there", replacing(receives("239.69.9.1", 0, 2), receiveFrom("239.69.9.1", 2)), existing,
+                  Code::kNotFound, "no stream with the ID");
+    expectRefused("another rate", replacing(old, receiveFrom("239.69.9.1", 2, 96000)), existing, Code::kRate, "96");
+    expectRefused("no SDP", replacing(old, receive("hello")), existing, Code::kStream, "The SDP can't be used");
+    expectRefused("a copy of it is there too", replacing(old, receiveFrom("239.69.9.1", 2)),
+                  {old, receives("239.69.9.1", 20, 2)}, Code::kExists, "\"Old 21\"");
+    expectRefused("its interface has gone", replacing(old, receiveFrom("239.69.9.1", 2)), existing, Code::kInterface,
+                  "en0 isn't there", siteWith(48000, ""));
+}
+
+void testNamesInReasons() {
+    std::cout << "A reason has no marks that hide or reorder text, whatever the sender wrote" << std::endl;
+    auto old = receives("239.69.9.1", 0, 2);
+    old.config->sdp.sessionName = "\u202EA\u2028\u2029\u202A\u202B\u202C\u202D\u2066\u2067\u2068\u2069B\u200Fc\u2013\u05D0\xE2";
+    expectRefused("the name of the one in the way", at(receiveFrom("239.69.1.1", 2), 0), {old}, Code::kChannels,
+                  "in use by \"AB\u200Fc\u2013\u05D0\xE2\"");
+}
+
+void testReplaceInterface() {
+    std::cout << "The interface stays unless the request names one, and the source filter goes by it" << std::endl;
+    AddSite site{48000, [](const std::string& setting, const std::string&) -> std::string {
+        return setting == "en7" ? "" : "192.168.1.20";
+    }};
+    site.interfaceOf = [](const std::string& setting, const std::string&) -> std::string {
+        return setting.empty() || setting == "auto" ? "en0" : setting;
+    };
+    // The SDP's sender is 192.168.1.9
+    const auto after = [&](const std::string& saved, const std::string& source, const std::string& asked,
+                           const std::string& more = "") {
+        auto old = receives("239.69.9.1", 4, 8);
+        old.config->networkInterface = saved;
+        old.config->sdp.sourceAddress = source;
+        auto request = replacing(old, receive(sdpText("c=IN IP4 239.69.9.1/32\r\n", 2, 48000, 5004, more)));
+        request.networkInterface = asked;
+        const auto stream = planned(request, {old}, site);
+        return stream.empty() ? "" : stream[0].networkInterface + " " + stream[0].sdp.sourceAddress;
+    };
+    CHECK(after("en1", "192.168.1.9", "") == "en1 192.168.1.9", "both stay: " << after("en1", "192.168.1.9", ""));
+    CHECK(after("", "192.168.1.9", "") == " 192.168.1.9", "so does an empty setting");
+    CHECK(after("auto", "192.168.1.9", "") == "auto 192.168.1.9", "and \"auto\"");
+    CHECK(after("en1", "192.168.1.9", "en0") == "en0 ", "another network has other addresses");
+    CHECK(after("auto", "192.168.1.9", "en0") == "en0 192.168.1.9", "the same one by its name");
+    CHECK(after("auto", "192.168.1.9", "en1") == "en1 ", "another one than \"auto\" gives");
+    CHECK(after("en1", "192.168.1.8", "") == "en1 ", "the new SDP is another sender's");
+    const std::string filter = "a=source-filter: incl IN IP4 239.69.9.1 192.168.1.7\r\n";
+    CHECK(after("en1", "192.168.1.9", "", filter) == "en1 192.168.1.7", "the new SDP has one of its own");
+    auto gone = receives("239.69.9.1", 4, 8);
+    gone.config->networkInterface = "en7";
+    expectRefused("the old one isn't there now", replacing(gone, receiveFrom("239.69.9.1", 2)), {gone}, Code::kInterface,
+                  "en7 isn't there", site);
+    // As streams.json can have anything there
+    gone.config->networkInterface = "e\u202En\n" + std::string(300, 'x');
+    AddSite none = site;
+    none.addressFor = [](const std::string&, const std::string&) { return std::string(); };
+    expectRefused("a setting that is no name", replacing(gone, receiveFrom("239.69.9.1", 2)), {gone}, Code::kInterface,
+                  "The network interface en?" + std::string(125, 'x') + "... isn't there", none);
+}
+
 void testSend() {
     std::cout << "A send stream, in parts of 8 channels" << std::endl;
     const auto one = planned(send(2), {});
@@ -283,7 +404,7 @@ void testSend() {
 void testAuto() {
     std::cout << "\"auto\" is saved as it is, and means the interface with the route to the stream" << std::endl;
     // As on a Mac with a route of its own for one group
-    const AddSite site{48000, [](const std::string& destination) -> std::string {
+    const AddSite site{48000, [](const std::string&, const std::string& destination) -> std::string {
         if (destination == "239.69.1.9") return "10.0.0.9";
         return destination == "239.69.1.10" ? "" : "192.168.1.20";
     }};
@@ -327,6 +448,9 @@ int main() {
     testChannelsInUse();
     testMoves();
     testRefusals();
+    testReplace();
+    testReplaceInterface();
+    testNamesInReasons();
     testSend();
     testAuto();
     testFreeAddresses();

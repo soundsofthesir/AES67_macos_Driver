@@ -42,6 +42,7 @@
 // DriverRequests.swift
 "No answer from the driver. The stream wasn't added" = "No answer from the driver. The stream wasn't added";
 "No answer from the driver. The stream is still there" = "No answer from the driver. The stream is still there";
+"No answer from the driver. The stream hasn't changed" = "No answer from the driver. The stream hasn't changed";
 "No answer from the driver. The stream hasn't moved" = "No answer from the driver. The stream hasn't moved";
 "No answer from the driver. The stream is no longer there" = "No answer from the driver. The stream is no longer there";
 
@@ -302,6 +303,7 @@
 "Still announced" = "Still announced";
 "Yes" = "Yes";
 "Remove %@?" = "Remove %@?";
+"Use %lld ch" = "Use %lld ch";
 "Keep" = "Keep";
 "Remove" = "Remove";
 

@@ -1,7 +1,7 @@
 //
 // TestChanges.cpp
 // AES67 macOS Driver
-// Requests that add streams to a running device, remove or move them (#27). The
+// Requests that add streams to a running device, replace, remove or move them (#27). The
 // tests make the calls the HAL makes, and send only on the loopback interface.
 //
 
@@ -44,6 +44,17 @@ Control::AddRequest addReceive(const Rig& rig, const char* group, int channels =
                                          " RTP/AVP 97\r\na=rtpmap:97 L24/" + std::to_string(rate) + "/" +
                                          std::to_string(channels) + "\r\na=ptime:1\r\n"};
     return request;
+}
+
+// The same with the description corrected. The interface stays
+Control::AddRequest replaceWith(const Rig& rig, const StreamID& id, const char* group, int channels = 2, int rate = 48000) {
+    Control::AddRequest request = addReceive(rig, group, channels, rate);
+    request.networkInterface.clear();
+    std::get<Control::NewReceive>(request.stream).replaced = id;
+    return request;
+}
+JsonValue replace(Rig& rig, const StreamID& id, const char* group, int channels = 2) {
+    return rig.ask(Control::toJSON(replaceWith(rig, id, group, channels)));
 }
 
 // Without a group the driver takes one from 239.69.1.x, as the last number of 127.0.0.1 is 1
@@ -303,6 +314,216 @@ void testPartsThatDoNotStart() {
 }
 
 // ---------------------------------------------------------------------------
+// Replacing
+// ---------------------------------------------------------------------------
+
+// A receiver set up with 8 channels, whose sender sends 2
+PersistedStreamConfig wrongReceiver(const std::string& name, const char* group, uint16_t first) {
+    auto stream = receiver(name, group, first);
+    stream.sdp.numChannels = stream.mapping.streamChannelCount = stream.mapping.deviceChannelCount = 8;
+    return stream;
+}
+
+// Sends stereo to `group` until it goes
+class StageBox {
+public:
+    explicit StageBox(const char* group, uint16_t channels = 2) : thread_([this, group, channels] {
+        LoopbackSender out(group, rigPort, "lo0");
+        SendPacer pacer;
+        while (!done_) {
+            const uint32_t n = packets_++;
+            out.sendL24(static_cast<uint16_t>(n), 1000 + n * kFramesPerPacket, channels, 0.25f);
+            pacer.wait();
+        }
+    }) {}
+    ~StageBox() { stop(); }
+    StageBox(const StageBox&) = delete;
+    StageBox& operator=(const StageBox&) = delete;
+    uint32_t stop() {
+        done_ = true;
+        if (thread_.joinable()) thread_.join();
+        return packets_;
+    }
+
+private:
+    std::atomic<bool> done_{false};
+    std::atomic<uint32_t> packets_{0};
+    std::thread thread_;  // last: it uses the others
+};
+
+bool receives(Rig& rig, const StreamID& id) {
+    const uint64_t before = received(rig.manager(), id).packetsReceived;
+    return waitUntil([&] { return received(rig.manager(), id).packetsReceived > before + 5; });
+}
+
+void testReplace() {
+    std::cout << "A corrected description takes the place of the old one" << std::endl;
+    auto wrong = wrongReceiver("Wrong", kPlaying, 4);
+    wrong.trimDb = -6.0;
+    wrong.description = "From the hall";
+    writeStreams({wrong, receiver("Other", kOther, 0)});
+    Rig rig;
+    startIO(rig);
+    StageBox stageBox(kPlaying);
+    const StreamID id = wrong.mapping.streamID;
+    const JsonValue result = replace(rig, id, kPlaying);
+    CHECK(wasApplied(result) && wasSaved(result) && countsIn(result) == "1 1 1 0", "in one step: " << result.dump(0));
+    CHECK(placesIn(result) == std::string(kPlaying) + " 4+2" && idsIn(result) == std::vector<StreamID>{id} && isAt(rig, id, 4),
+          "in the same place, with the same ID: " << result.dump(0));
+    CHECK(receives(rig, id), "the sound is there");
+    for (const std::string& text : {textOf(streamsPath()), rig.read(Control::kStreamsPropertySelector)}) {
+        CHECK(text.find("From the hall") != std::string::npos && text.find("\"trimDb\": -6") != std::string::npos &&
+                  text.find("Stage box") != std::string::npos && text.find("Wrong") == std::string::npos,
+              "what the user chose is there, and the old description isn't");
+    }
+    CHECK(countsIn(rig.reload()) == "2 0 0 0", "a reload finds nothing changed");
+    CHECK(placesIn(rig.ask(Control::toJSON(addReceive(rig, kExtra, 6)))) == std::string(kExtra) + " 6+6",
+          "the inputs that it gave up are free");
+    const JsonValue wide = replace(rig, id, kPlaying, 8);
+    CHECK(placesIn(wide) == std::string(kPlaying) + " 12+8", "without room it goes to the first free ones: " << wide.dump(0));
+    stopIO(rig);
+}
+
+// The inputs with sound now, as an app reads them: "4+8" is 8 from the fifth on
+std::string inputsWithSound(Rig& rig) {
+    constexpr UInt32 kFrames = 256;
+    std::vector<float> samples(kFrames * AES67Device::kNumChannels, 1.0f);
+    const auto clock = rig.device->GetMediaClock().snapshot();
+    AudioServerPlugInIOCycleInfo cycle{};
+    cycle.mInputTime.mSampleTime = static_cast<Float64>(clock.sampleAt(hostTimeNow()) - clock.origin);
+    rig.device->DoIOOperation(rig.device->GetID(), rig.device->GetInputStream()->GetID(), 0,
+                              kAudioServerPlugInIOOperationReadInput, kFrames, &cycle, samples.data(), nullptr);
+    std::string text;
+    int count = 0;
+    for (size_t channel = 0; channel <= AES67Device::kNumChannels; ++channel) {
+        bool sounds = false;
+        for (size_t at = channel; channel < AES67Device::kNumChannels && at < samples.size(); at += AES67Device::kNumChannels) {
+            sounds = sounds || samples[at] != 0.0f;
+        }
+        if (sounds) {
+            if (count++ == 0) text += (text.empty() ? "" : ", ") + std::to_string(channel);
+        } else if (count > 0) {
+            text += "+" + std::to_string(count);
+            count = 0;
+        }
+    }
+    return text;
+}
+
+void testOldInputsAreSilent() {
+    std::cout << "After a replacement no sound is left on the inputs it gave up" << std::endl;
+    const auto wide = wrongReceiver("Wide", kPlaying, 4);
+    writeStreams({wide, receiver("Other", kOther, 12)});
+    Rig rig;
+    startIO(rig);
+    const StreamID id = wide.mapping.streamID;
+    const auto soundsOn = [&](const char* inputs) {
+        return waitUntil([&] { return inputsWithSound(rig) == inputs; });
+    };
+    {
+        StageBox stageBox(kPlaying, 8);
+        CHECK(soundsOn("4+8"), "8 inputs have sound: " << inputsWithSound(rig));
+    }
+    CHECK(wasApplied(replace(rig, id, kPlaying)), "it gets narrower");
+    // Nothing is sent now, so what is there would be from before
+    CHECK(inputsWithSound(rig).empty(), "all are silent at once: " << inputsWithSound(rig));
+    {
+        StageBox stageBox(kPlaying);
+        CHECK(soundsOn("4+2"), "only its 2 have sound: " << inputsWithSound(rig));
+        CHECK(placesIn(rig.ask(Control::toJSON(addReceive(rig, kExtra, 2)))) == std::string(kExtra) + " 0+2" &&
+                  placesIn(rig.ask(Control::toJSON(addReceive(rig, "239.69.91.5", 6)))) == "239.69.91.5 6+6",
+              "others get what is free next to it");
+        CHECK(soundsOn("4+2"), "and are silent: " << inputsWithSound(rig));
+    }
+    CHECK(placesIn(replace(rig, id, kPlaying, 8)) == std::string(kPlaying) + " 14+8", "it gets wider and moves");
+    CHECK(inputsWithSound(rig).empty(), "its old ones are silent at once: " << inputsWithSound(rig));
+    StageBox stageBox(kPlaying, 8);
+    CHECK(soundsOn("14+8"), "and the new ones have the sound: " << inputsWithSound(rig));
+    stopIO(rig);
+}
+
+void testReplaceRefusals() {
+    std::cout << "A replacement that can't be made leaves the old stream playing" << std::endl;
+    const auto playing = receiver("Playing", kPlaying, 0);
+    const auto sending = sender("Sending", kSending, 0);
+    const auto broken = receiver("Broken", kExtra, 8);
+    std::string text = StreamConfigManager::toJSON({playing, sending, receiver("Other", kOther, 2), broken}, {}, {});
+    const std::string rate = "\"sampleRate\": 48000";
+    text.replace(text.rfind(rate), rate.size(), "\"sampleRate\": \"48000\"");
+    writeFile(streamsPath(), text);
+    Rig rig;
+    startIO(rig);
+    const StreamID id = playing.mapping.streamID;
+    StageBox stageBox(kPlaying);
+    CHECK(receives(rig, id), "it plays");
+    Before before(rig);
+    const auto refuse = [&](const char* what, const Control::AddRequest& request, const char* code, const std::string& reason) {
+        before.expectRefused(what, Control::toJSON(request), code, reason);
+    };
+    auto request = replaceWith(rig, id, kPlaying);
+    --request.revision;
+    refuse("an old revision", request, Code::kListChanged, "changed meanwhile");
+    refuse("another address", replaceWith(rig, id, "239.69.91.9"), Code::kStream, "\"Playing\" is on 239.69.91.1");
+    refuse("a send stream", replaceWith(rig, sending.mapping.streamID, kSending), Code::kStream, "it is a send stream");
+    refuse("an entry that can't be read", replaceWith(rig, broken.mapping.streamID, kExtra), Code::kStream, "can't be read");
+    refuse("no such stream", replaceWith(rig, StreamID::generate(), kPlaying), Code::kNotFound, "no stream with the ID");
+    refuse("another rate", replaceWith(rig, id, kPlaying, 2, 96000), Code::kRate, "96");
+    refuse("too many channels", replaceWith(rig, id, kPlaying, 129), Code::kChannels, "needs 129 inputs");
+    request = replaceWith(rig, id, kPlaying);
+    std::get<Control::NewReceive>(request.stream).sdp = "v=0";
+    refuse("no description", request, Code::kStream, "The SDP can't be used");
+    request = replaceWith(rig, id, kPlaying);
+    request.firstDeviceChannel = 1;
+    refuse("channels in use", request, Code::kChannels, "Inputs 3 to 4 are in use by \"Other\"");
+    request = replaceWith(rig, id, kPlaying);
+    request.networkInterface = "nosuch0";
+    refuse("no such interface", request, Code::kInterface, "nosuch0");
+    refuse("without the ID", addReceive(rig, kPlaying), Code::kExists, "\"Playing\"");
+
+    const auto counters = received(rig.manager(), id);
+    CHECK(counters.packetsLost == 0 && counters.packetsReceived > 0, "it lost nothing so far");
+    rig.manager().failNextReceiversForTesting(1);
+    refuse("one that doesn't start", replaceWith(rig, id, kPlaying), Code::kNotStarted,
+           "\"Playing\" is as it was before. The new one didn't start: A test made this start fail");
+    CHECK(receives(rig, id) && isAt(rig, id, 0), "the old one plays again");
+
+    rig.manager().failNextReceiversForTesting(2);
+    const JsonValue both = replace(rig, id, kPlaying);
+    CHECK(textIn(both, "code") == Code::kNotStarted &&
+              reasonIn(both).find("\"Playing\" is back, but doesn't run now: A test made") == 0,
+          "if the old one doesn't start either, the reason says so: " << both.dump(0));
+    CHECK(rig.manager().hasStream(id) && isAt(rig, id, 0), "it isn't lost");
+    CHECK(countsIn(replace(rig, id, kPlaying)) == "2 1 1 1" && receives(rig, id), "a later one works");
+    stopIO(rig);
+}
+
+void testReplaceOfStreamsThatDoNotRun() {
+    std::cout << "A stream that is off or not loaded can be replaced too" << std::endl;
+    auto off = wrongReceiver("Off", kOther, 8);
+    off.enabled = false;
+    const auto clash = wrongReceiver("Clash", kExtra, 1);
+    writeStreams({receiver("Playing", kPlaying, 0), off, clash});
+    Rig rig;
+    startIO(rig);
+    CHECK(rig.manager().getStreamCount() == 1, "one is loaded");
+    const JsonValue one = replace(rig, off.mapping.streamID, kOther);
+    CHECK(wasSaved(one) && countsIn(one) == "1 0 0 1" && placesIn(one) == std::string(kOther) + " 8+2" &&
+              isAt(rig, off.mapping.streamID, 8) && !rig.manager().hasStream(off.mapping.streamID),
+          "one that is off changes in the file, and stays off: " << one.dump(0));
+    Before before(rig);
+    rig.manager().failNextReceiversForTesting(1);
+    before.expectRefused("one that wasn't loaded and doesn't start",
+                         Control::toJSON(replaceWith(rig, clash.mapping.streamID, kExtra)), Code::kNotStarted,
+                         "\"Clash\" is as it was before");
+    const JsonValue two = replace(rig, clash.mapping.streamID, kExtra);
+    CHECK(wasSaved(two) && countsIn(two) == "1 0 1 0" && placesIn(two) == std::string(kExtra) + " 2+2" &&
+              rig.manager().hasStream(clash.mapping.streamID),
+          "one whose channels were taken plays now, on free ones: " << two.dump(0));
+    CHECK(countsIn(rig.reload()) == "2 0 0 0", "a reload finds nothing changed");
+    stopIO(rig);
+}
+
+// ---------------------------------------------------------------------------
 // Removing
 // ---------------------------------------------------------------------------
 
@@ -456,6 +677,7 @@ void testFileEditedMeanwhile() {
         before.expectRefused(what, Control::toJSON(Control::RemoveRequest{revisionOf(rig), {playing.mapping.streamID}}), code,
                              reason);
         before.expectRefused(what, remapTo(rig, playing.mapping.streamID, 40), code, reason);
+        before.expectRefused(what, Control::toJSON(replaceWith(rig, playing.mapping.streamID, kPlaying)), code, reason);
     };
     writeStreams({playing, receiver("By hand", kOther, 2)});
     refuseAll("an edited file", Code::kFileChanged, "aes67ctl reload");
@@ -495,6 +717,9 @@ void testFailedSave() {
     CHECK(wasApplied(moved) && !wasSaved(moved) && !textIn(moved, "saveProblem").empty() &&
               firstChannelIn(rig.read(Control::kStreamsPropertySelector), playing.mapping.streamID) == 40,
           "so does a move: " << moved.dump(0));
+    const JsonValue replaced = replace(rig, playing.mapping.streamID, kPlaying, 4);
+    CHECK(wasApplied(replaced) && !wasSaved(replaced) && placesIn(replaced) == std::string(kPlaying) + " 40+4",
+          "so does a replacement: " << replaced.dump(0));
     CHECK(chflags(streamsPath().c_str(), 0) == 0, "can't take the protection away");
     const JsonValue saved = rig.ask(Control::toJSON(addReceive(rig, kOther)));
     CHECK(wasSaved(saved) && savedIDs().size() == 3, "the next save has all of them: " << saved.dump(0));
@@ -557,6 +782,9 @@ void testTheOthersPlayOn() {
         const JsonValue in = rig.ask(Control::toJSON(addReceive(rig, kOther, 8)));
         const JsonValue out = rig.ask(Control::toJSON(addSend(rig, nullptr, 32)));
         auto ids = idsIn(in);
+        if (!ids.empty()) {
+            CHECK(countsIn(replace(rig, ids[0], kOther)) == "6 1 1 0", "round " << i << ": one of them is replaced");
+        }
         for (const auto& id : idsIn(out)) ids.push_back(id);
         const JsonValue gone = remove(rig, ids);
         CHECK(countsIn(in) == "2 0 1 0" && countsIn(out) == "3 0 4 0" && countsIn(gone) == "2 5 0 0",
@@ -606,6 +834,12 @@ void testChangesDuringIO() {
                           wasApplied(move(rig, sending.mapping.streamID, first)),
                       "round " << i << ": both move to " << first);
             }
+            // The one that packets come to. Each second time the old one has to come back
+            rig.manager().failNextReceiversForTesting(static_cast<size_t>(i % 2));
+            CHECK(wasApplied(replace(rig, playing.mapping.streamID, kPlaying, i % 2 ? 4 : 2)) == (i % 2 == 0),
+                  "round " << i << ": it is replaced, or stays");
+            CHECK(receives(rig, playing.mapping.streamID), "round " << i << ": and receives");
+            before = 0;  // it counts from its start
         }
         CHECK(waitUntil([&] { return received(rig.manager(), playing.mapping.streamID).packetsReceived > before; }),
               "and still receives");
@@ -633,13 +867,17 @@ void testDeviceGoesWhileRequestsWait() {
 } // namespace
 
 int main() {
-    std::cout << "=== Tests of adding, removing and moving streams (#27) ===" << std::endl;
+    std::cout << "=== Tests of adding, replacing, removing and moving streams (#27) ===" << std::endl;
     if (!setUpRig("changes", rowPort(kChangesRtpRow, kFirstPort))) return EXIT_FAILURE;
     testAddReceive();
     testAddSend();
     testLatency();
     testRefusals();
     testPartsThatDoNotStart();
+    testReplace();
+    testOldInputsAreSilent();
+    testReplaceRefusals();
+    testReplaceOfStreamsThatDoNotRun();
     testRemove();
     testMoveRefusals();
     testMoveOfStreamsThatDoNotRun();

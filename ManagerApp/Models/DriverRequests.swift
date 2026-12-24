@@ -5,6 +5,9 @@ import Foundation
 enum StreamChange: Equatable {
     /// The driver takes the first free inputs without `firstInput`, which counts from 1
     case receive(sdp: String, interface: String, firstInput: Int?)
+    /// Puts the stream of an SDP, with that number of channels, in the place of
+    /// one that is received. That one keeps its ID and what the user has set.
+    case replace(UUID, sdp: String, channels: Int)
     case send(NewSendStream, interface: String)
     case remove([UUID])
     /// Gives a stream other channels, from `first`, which counts from 1
@@ -12,7 +15,7 @@ enum StreamChange: Equatable {
 
     var command: String {
         switch self {
-        case .receive, .send: return "add"
+        case .receive, .replace, .send: return "add"
         case .remove: return "remove"
         case .move: return "remap"
         }
@@ -26,6 +29,10 @@ enum StreamChange: Equatable {
             fields += [("direction", jsonText("receive")), ("networkInterface", jsonText(interface))]
             if let firstInput { fields.append(("deviceChannelStart", "\(firstInput - 1)")) }
             fields.append(("sdp", jsonText(sdp)))
+        case .replace(let id, let sdp, _):
+            // Without an interface and channels: the old ones stay, if they are free
+            fields += [("direction", jsonText("receive")),
+                       ("replacesStreamID", jsonText(id.uuidString.lowercased())), ("sdp", jsonText(sdp))]
         case .send(let stream, let interface):
             fields += [("direction", jsonText("send")), ("networkInterface", jsonText(interface))]
             if let first = stream.firstOutput { fields.append(("deviceChannelStart", "\(first - 1)")) }
@@ -64,6 +71,8 @@ extension StreamChange {
                 stream.entry.direction == .receive && stream.entry.isIn(sdp) && !earlier.contains { $0.id == stream.id }
             }.compactMap(\.driverID)
             return added.isEmpty ? nil : added
+        case .replace(let id, _, let channels):
+            return streams.contains { $0.driverID == id && $0.entry.channels == channels } ? [id] : nil
         case .send(let stream, _):
             let added = streams.filter { new in
                 new.entry.direction == .send && new.entry.address.map(usualForm) == usualForm(stream.address.address)
@@ -80,9 +89,11 @@ extension StreamChange {
     /// What is true if it wasn't made
     func missingText(in streams: [StreamReading]) -> String {
         switch self {
-        case .move(let id, _) where !streams.contains { $0.driverID == id }:
+        case .move(let id, _) where !streams.contains { $0.driverID == id },
+             .replace(let id, _, _) where !streams.contains { $0.driverID == id }:
             return localized("No answer from the driver. The stream is no longer there")
         case .move: return localized("No answer from the driver. The stream hasn't moved")
+        case .replace: return localized("No answer from the driver. The stream hasn't changed")
         case .receive, .send: return localized("No answer from the driver. The stream wasn't added")
         case .remove: return localized("No answer from the driver. The stream is still there")
         }

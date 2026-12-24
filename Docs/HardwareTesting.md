@@ -244,6 +244,7 @@ Releases after 0.1.0-alpha.6 have the Manager app in the Applications folder. Ch
 7. In Settings, turn on Advanced view, choose a send stream and click Copy SDP. Report if another device can't use the copied text.
 8. Change Receive latency in Settings and click Apply. Cancel the password first, then try again. Report if a cancelled password changes anything, if Settings doesn't close by itself after the restart, or if another setting changed.
 9. Open Settings, unplug a network adapter and plug it in again. Report if the Network menu doesn't follow.
+10. While a receive stream plays, give it another number of channels on its sender. The window should say "Wrong format" and, within about a minute, have a button such as "Use 2 ch". Click it. Report if the button doesn't come, if the sound doesn't come back, or if another stream has a gap.
 
 ## PTP tests
 

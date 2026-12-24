@@ -1,0 +1,126 @@
+{"results":[{
+"id": "replaced",
+"applied": true,
+"saved": true,
+"added": [
+{
+"streamID": "11111111-2222-3333-4444-555555555555",
+"sessionName": "Bühne \"Links\"",
+"connectionAddress": "239.69.1.1",
+"port": 5004,
+"deviceChannelStart": 4,
+"numChannels": 2
+}
+],
+"streams": {
+"kept": 3,
+"stopped": 1,
+"started": 1,
+"notLoaded": 0,
+"unreadable": 0
+},
+"needsRestart": []
+},{
+"id": "replaced-on-other-inputs",
+"applied": true,
+"saved": true,
+"added": [
+{
+"streamID": "11111111-2222-3333-4444-555555555555",
+"sessionName": "Bühne \"Links\"",
+"connectionAddress": "239.69.1.1",
+"port": 5004,
+"deviceChannelStart": 16,
+"numChannels": 8
+}
+],
+"streams": {
+"kept": 3,
+"stopped": 1,
+"started": 1,
+"notLoaded": 0,
+"unreadable": 0
+},
+"needsRestart": []
+},{
+"id": "replaced-not-saved",
+"applied": true,
+"saved": false,
+"saveProblem": "Failed to replace streams.json: No space left on device",
+"added": [
+{
+"streamID": "11111111-2222-3333-4444-555555555555",
+"sessionName": "Bühne \"Links\"",
+"connectionAddress": "239.69.1.1",
+"port": 5004,
+"deviceChannelStart": 16,
+"numChannels": 8
+}
+],
+"streams": {
+"kept": 3,
+"stopped": 1,
+"started": 1,
+"notLoaded": 0,
+"unreadable": 0
+},
+"needsRestart": []
+},{
+"id": "replaced-while-off",
+"applied": true,
+"saved": true,
+"added": [
+{
+"streamID": "11111111-2222-3333-4444-555555555555",
+"sessionName": "Bühne \"Links\"",
+"connectionAddress": "239.69.1.1",
+"port": 5004,
+"deviceChannelStart": 16,
+"numChannels": 8
+}
+],
+"streams": {
+"kept": 3,
+"stopped": 0,
+"started": 0,
+"notLoaded": 0,
+"unreadable": 0
+},
+"needsRestart": []
+},{
+"id": "not-found",
+"applied": false,
+"code": "notFound",
+"reason": "There is no stream with the ID 11111111-2222-3333-4444-555555555555",
+"needsRestart": []
+},{
+"id": "another-address",
+"applied": false,
+"code": "stream",
+"reason": "The SDP is for 239.69.1.2:5004, and \"Stage box\" is on 239.69.1.1:5004",
+"needsRestart": []
+},{
+"id": "a-send-stream",
+"applied": false,
+"code": "stream",
+"reason": "\"Mac to desk\" can't be replaced: it is a send stream",
+"needsRestart": []
+},{
+"id": "not-readable",
+"applied": false,
+"code": "stream",
+"reason": "\"Stage box\" can't be replaced: its entry in streams.json can't be read",
+"needsRestart": []
+},{
+"id": "no-room",
+"applied": false,
+"code": "channels",
+"reason": "The stream needs 8 inputs in a row, and the free ones aren't next to each other",
+"needsRestart": []
+},{
+"id": "not-started",
+"applied": false,
+"code": "notStarted",
+"reason": "\"Stage box\" is as it was before. The new one didn't start: The driver couldn't start the stream",
+"needsRestart": []
+}]}

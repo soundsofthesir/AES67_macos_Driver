@@ -70,6 +70,11 @@ std::optional<PersistedStreamConfig> buildReceive(const SDPSession& announced, c
 /// or "" if that isn't known.
 using InterfaceOf = std::function<std::string(const std::string& setting, const std::string& destination)>;
 
+/// `stream` with what it keeps of the entry in `existing` that it replaces, one
+/// with the same group, port and direction, if there is one: see addStream().
+PersistedStreamConfig withSavedFields(PersistedStreamConfig stream, const std::vector<SavedStreamEntry>& existing,
+                                      const InterfaceOf& interfaceOf = {});
+
 /// `existing` with `stream` added. An entry on the same group, port and
 /// direction is replaced (as the driver does); every other entry, readable
 /// or not, is kept as written. nullopt with `error` set if `stream`'s

@@ -758,12 +758,17 @@ Control::CommandResult AES67Device::RunRequest(const std::string& json, uint64_t
 }
 
 Control::CommandResult AES67Device::AddStreams(const Control::AddRequest& request) {
-    const auto addressFor = [&request](const std::string& destination) {
-        return NetworkInterfaceDetection::resolveIPv4Address(request.networkInterface, destination);
+    const auto interfaceOf = [](const std::string& setting, const std::string& destination) {
+        const auto state = NetworkInterfaceDetection::currentState(setting, destination);
+        return state ? state->name : std::string();
     };
-    const auto added = streamManager_->addStreams([&](const std::vector<SavedStreamEntry>& existing, double rate) {
-        return planStreams(request, existing, {static_cast<uint32_t>(std::lround(rate)), addressFor});
-    });
+    const auto planner = [&](const std::vector<SavedStreamEntry>& existing, double rate) {
+        return planStreams(request, existing, {static_cast<uint32_t>(std::lround(rate)),
+                                               NetworkInterfaceDetection::resolveIPv4Address, interfaceOf});
+    };
+    const auto* const receive = std::get_if<Control::NewReceive>(&request.stream);
+    const auto added = receive && receive->replaced ? streamManager_->replaceStream(planner)
+                                                    : streamManager_->addStreams(planner);
     // No lock is held here: Core Audio may read any property from inside SetLatencyAsync()
     if (!added.refusal) UpdateOutputLatency(true);
     return ResultOf(added);

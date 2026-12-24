@@ -3038,6 +3038,9 @@ void testNetworkTextInLogLines() {
     CHECK(forLog("a\xC2\x9B" "2Jb\x9B", 64) == "a??2Jb?", "so are U+0080 to U+009F");
     CHECK(forLog(std::string(1000, 'x'), 8) == "xxxxxxxx...", "long text is cut");
     CHECK(forLog("abc\xC3\x9C" "def", 4) == "abc...", "and never inside a character");
+    CHECK(forUser("a\xE2\x80\xAE" "b", 64) == "ab", "marks that turn the text around are taken out");
+    CHECK(forUser("a\xE2\xE2\x80\xAE\x80\xAE" "b", 64) == "ab", "also one that is there only after another is out");
+    CHECK(forUser("a\xE2\x80\xE2\x80\xAE\xAE" "b", 64) == "ab", "wherever the other was in it");
 }
 
 // ---------------------------------------------------------------------------
