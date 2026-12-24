@@ -20,3 +20,12 @@ struct AppSettings {
         nonmutating set { defaults?.set(newValue, forKey: Key.showInMenuBar) }
     }
 }
+
+/// The copyright line of the Settings window, from the app's Info.plist. The
+/// text there starts with "Copyright", which the sign already says.
+func copyrightLine(_ info: [String: Any]?) -> String? {
+    guard let text = info?["NSHumanReadableCopyright"] as? String else { return nil }
+    let word = "Copyright "
+    let line = text.hasPrefix(word) ? String(text.dropFirst(word.count)) : text
+    return line.isEmpty ? nil : line
+}
