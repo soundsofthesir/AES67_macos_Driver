@@ -199,7 +199,7 @@ func drawSetup() {
         }
         settings("72-settings-other-network", isAdvanced: isAdvanced) { $0.draft.networkInterface = "en7" }
         settings("73-settings-failed", isAdvanced: isAdvanced,
-                 outcome: .failed("PTP stays off: \"clockSource\" in streams.json is \"mac\". Change that first")) {
+                 outcome: .failed(localized("Not only root can change %@", "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver"))) {
             $0.draft.clock = .thisMac
             $0.apply {}
         }
@@ -233,7 +233,7 @@ func drawSetup() {
         first("80-first-start")
         first("80-first-start-clock", isChoosingClock: true)
         first("81-first-start-no-network", NetworkReading())
-        first("82-first-start-failed", outcome: .failed("The driver isn't installed")) { $0.setUp() }
+        first("82-first-start-failed", outcome: .failed(localized("Driver too old"))) { $0.setUp() }
         drawWindow("83-use-domain" + suffix, model(.connected(now(Situation.runningNow, ptp: noClock)),
                                                    isAdvanced: isAdvanced), size: size)
         let failed = model(.connected(now(Situation.runningNow, ptp: noClock)), isAdvanced: isAdvanced)

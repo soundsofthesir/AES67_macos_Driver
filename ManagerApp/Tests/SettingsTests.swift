@@ -9,9 +9,12 @@ func testSettings() {
     testWrongValues()
     testDrafts()
     testScript()
+    testCleanEnvironment()
+    testWhatRunsAsRoot()
     testSetupOutcomes()
     testNetworkChoices()
     testNetworkList()
+    testNetworkWatcher()
     testFirstStartRule()
 }
 
@@ -30,7 +33,12 @@ private func testSettingsFiles() {
     for source in ["mac", "239.1.1.1:5004"] {
         expectTrue(settings(#"{"enabled": true}"#, "{\"clockSource\": \"\(source)\"}").clock == .off, "no PTP with \(source)")
     }
-    expectTrue(settings(#"{"enabled": true}"#, #"{"clockSource": "ptp"}"#).clock == .network, "PTP as the source")
+    for source in ["auto", "ptp", "foo:bar", "239.1.1.1", "239.1.1.1:0", "239.1.1.1:05004", "239.1.1.1:65536",
+                   "239.1.1.1:5004:1", "239.1.1:5004", " 239.1.1.1:5004", "Mac", ":", ""] {
+        expectTrue(settings(#"{"enabled": true}"#, "{\"clockSource\": \"\(source)\"}").clock == .network, "PTP with \(source)")
+    }
+    expectTrue(settings(#"{"enabled": true, "hybrid": true, "peerDelay": true}"#).clock == .off, "two ways to measure the delay")
+    expectTrue(settings(#"{"enabled": true, "hybrid": false, "peerDelay": true}"#).clock == .network, "and one")
     expectTrue(settings("{", "[]") == DriverSettings(hasFiles: true), "damaged files are there")
     expectTrue(settings(#"{"domain": 200, "interface": ""}"#, #"{"latencyMs": 500}"#) == DriverSettings(hasFiles: true),
                "values that the driver can't use")
@@ -107,7 +115,17 @@ private func testDrafts() {
     let offOnEn0 = DriverSettings(hasFiles: true, networkInterface: "192.168.1.20")
     expectEqual(after(offOnEn0) { $0.clock = .network }, "setup --keep --no-ptp-grandmaster", "or keeps its own")
     let odd = SettingsDraft(DriverSettings(latencyMs: 5), networkInterface: nil)
-    expectTrue(odd.latencies == [2, 4, 5, 8, 12, 20], "a latency that the menu lacks")
+    expectTrue(odd.latencies(longerThan: 0) == [2, 4, 5, 8, 12, 20], "a latency that the menu lacks")
+    expectTrue(odd.latencies(longerThan: 4) == [5, 8, 12, 20], "none as short as the packets")
+    expectTrue(odd.latencies(longerThan: 5.3) == [5, 8, 12, 20], "but the set one stays")
+
+    var draft = SettingsDraft(saved, networkInterface: "en0")
+    draft.latencyMs = 2
+    draft.typedDomain = "x"
+    let newer = DriverSettings(hasFiles: true, networkInterface: "en7", clock: .off, domain: 9, latencyMs: 12)
+    let moved = draft.moved(to: newer, networkInterface: "en7")
+    expectTrue(moved.latencyMs == 2 && moved.typedDomain == "x" && moved.networkInterface == "en7" && moved.clock == .off
+        && !moved.isHybrid && moved.saved == newer, "newer settings leave the user's changes")
 }
 
 /// osascript itself, with a harmless command and without the administrator part
@@ -128,6 +146,81 @@ private func testScript() {
     let other = scriptArguments(running: ["c"], asAdministrator: true)
     expectTrue(asRoot[1] == other[1] && asRoot.dropFirst(2) == ["a", "$(b)"], "the same script for all words")
     expectTrue(asRoot[1].contains("do shell script theCommand with administrator privileges"), "asks for the password")
+}
+
+/// The variables that a program of the user could set for the apps
+private func testCleanEnvironment() {
+    let names = ["AES67_CONFIG_PATH", "AES67_IFCONFIG_PATH", "AES67_DRIVER_PATH", "http_proxy"]
+    names.forEach { setenv($0, "/tmp/aes67-other", 1) }
+    defer { names.forEach { unsetenv($0) } }
+    /// The names of all variables that a command sees
+    func variables(_ words: [String], _ environment: [String: String]?) -> Set<String> {
+        guard let result = try? runCommand("/usr/bin/osascript", scriptArguments(running: words, asAdministrator: false),
+                                           environment: environment),
+              case .failed(let text) = restartOutcome(result) else { return ["no answer"] }
+        return Set(text.components(separatedBy: .newlines).flatMap { $0.components(separatedBy: "\r") }
+            .compactMap { $0.contains("=") ? $0.components(separatedBy: "=")[0] : nil })
+    }
+    let tool = ["-c", "/usr/bin/env >&2; exit 3"]
+    let ofShell: Set<String> = ["PATH", "PWD", "SHLVL", "_", "OLDPWD"]
+    expectTrue(variables(["/bin/sh"] + tool, nil).isSuperset(of: names), "a command gets the app's variables")
+    let small = variables(["/bin/sh"] + tool, smallEnvironment)
+    expectTrue(small.isDisjoint(with: names) && small.contains("PATH"), "osascript gets none of them: \(small)")
+    let ofTool = variables(setupWords(tool, tool: "/bin/sh"), nil)
+    expectTrue(ofTool.contains("PATH") && ofTool.isSubset(of: ofShell), "nor does aes67ctl, whoever starts it: \(ofTool)")
+    expectEqual(setupWords(["setup", "--keep"]).joined(separator: " "),
+                "/usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin "
+                    + "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Helpers/aes67ctl setup --keep",
+                "only the driver's own aes67ctl")
+}
+
+private func testWhatRunsAsRoot() {
+    let tool = "/Library/D.driver/Contents/aes67ctl"
+    let folders = ["/Library/D.driver/Contents", "/Library/D.driver", "/Library", "/"]
+    func reason(_ path: String, _ change: (inout FileFacts) -> Void) -> String? {
+        whyNotAsRoot(tool) { item in
+            var facts = FileFacts(mode: (item == tool ? S_IFREG : S_IFDIR) | 0o755)
+            if item == path { change(&facts) }
+            return .found(facts)
+        }
+    }
+    expectTrue(reason("") { _ in } == nil, "all of root")
+    for path in [tool] + folders {
+        let changes: [(inout FileFacts) -> Void] = [{ $0.owner = 501 }, { $0.mode |= S_IWGRP }, { $0.mode |= S_IWOTH },
+                                                    { $0.isOpenByList = true }]
+        for change in changes { expectEqual(reason(path, change) ?? "nil", "Not only root can change \(path)", "others") }
+        expectEqual(reason(path) { $0.mode = S_IFLNK | 0o755 } ?? "nil", "\(path) can't be used", "a link")
+        expectTrue(whyNotAsRoot(tool) { $0 == path ? .failed : .found(FileFacts(mode: ($0 == tool ? S_IFREG : S_IFDIR) | 0o755)) }
+            == "\(path) can't be used", "one that can't be looked at")
+    }
+    expectEqual(reason(tool) { $0.mode = S_IFREG | 0o644 } ?? "nil", "\(tool) can't be used", "no program")
+    expectTrue(whyNotAsRoot(tool) { _ in .missing } == "Driver too old", "a driver without the copy")
+    expectTrue(whyNotAsRoot("aes67ctl") { _ in .found(FileFacts(mode: S_IFREG | 0o755)) } != nil, "not a whole path")
+
+    // This Mac's own files
+    expectTrue(whyNotAsRoot("/usr/bin/true") == nil, "a program of macOS")
+    expectTrue(whyNotAsRoot("/usr/bin/aes67-never") == "Driver too old", "none there")
+    let folder = "/tmp/aes67-\(UUID().uuidString)"
+    defer { try? FileManager.default.removeItem(atPath: folder) }
+    let copy = folder + "/true"
+    do {
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: false)
+        try Data("#!/bin/sh\n".utf8).write(to: URL(fileURLWithPath: copy))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: copy)
+        // As root, which CI is, the file is good and the folder above, /tmp, is a link
+        expectTrue(whyNotAsRoot(copy) == (getuid() == 0 ? "/tmp can't be used" : "Not only root can change \(copy)"), "the user's own")
+        func isOpen(_ list: String) throws -> Bool? {
+            _ = try runCommand("/bin/chmod", ["-N", copy])
+            _ = try runCommand("/bin/chmod", ["+a", list, copy])
+            guard case .found(let facts) = lookAtFile(copy) else { return nil }
+            return facts.isOpenByList
+        }
+        expectTrue(try isOpen("everyone allow write") == true, "a list that lets others write")
+        expectTrue(try isOpen("everyone allow read,execute") == false, "one that lets them read")
+        expectTrue(try isOpen("everyone deny delete") == false, "one that forbids")
+    } catch {
+        expectTrue(false, "a file of the test: \(error)")
+    }
 }
 
 private func testSetupOutcomes() {
@@ -221,6 +314,24 @@ private func testNetworkList() {
     // This Mac's own, which can be any
     expectTrue(readNetworks().choices.allSatisfy { isInterfaceName($0.id) && isInterfaceHere($0.id) }, "this Mac's networks")
     expectTrue(!isInterfaceHere("en99"), "not one of this Mac")
+}
+
+/// The real one, which had a context that was freed too early: opening and
+/// closing the Settings some twenty times ended the app
+private func testNetworkWatcher() {
+    let queue = DispatchQueue(label: "test.networks")
+    for _ in 0..<500 {
+        autoreleasepool { withExtendedLifetime(NetworkWatcher(on: queue) {}) {} }
+    }
+    let list = NetworkList(read: { NetworkReading() })
+    for _ in 0..<300 {
+        list.follow(true)
+        list.follow(false)
+    }
+    list.follow(true)
+    waitUntil("the networks after many times") { list.reading != nil }
+    list.follow(false)
+    queue.sync {}
 }
 
 // MARK: - The first start

@@ -75,9 +75,22 @@ struct SettingsDraft: Equatable {
         return domain
     }
 
-    var latencies: [Double] {
-        Self.usualLatencies.contains(saved.latencyMs) ? Self.usualLatencies
-            : (Self.usualLatencies + [saved.latencyMs]).sorted()
+    /// The saved one and the chosen one always. Of the others only those longer
+    /// than `packetTime`, as sound can't play before its packet is complete.
+    func latencies(longerThan packetTime: Double) -> [Double] {
+        Set(Self.usualLatencies.filter { $0 > packetTime } + [saved.latencyMs, latencyMs]).sorted()
+    }
+
+    /// The same changes to newer settings. What the user hasn't changed is as
+    /// the new ones have it.
+    func moved(to settings: DriverSettings, networkInterface newInterface: String?) -> SettingsDraft {
+        var draft = SettingsDraft(settings, networkInterface: newInterface)
+        if networkInterface != savedInterface { draft.networkInterface = networkInterface }
+        if clock != saved.clock { draft.clock = clock }
+        if typedDomain != "\(saved.domain)" { draft.typedDomain = typedDomain }
+        if isHybrid != saved.isHybrid { draft.isHybrid = isHybrid }
+        if latencyMs != saved.latencyMs { draft.latencyMs = latencyMs }
+        return draft
     }
 
     /// Only what differs. The domain and the delay requests count only while

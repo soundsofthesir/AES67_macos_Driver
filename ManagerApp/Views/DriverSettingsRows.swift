@@ -15,7 +15,7 @@ struct DriverSettingsRows: View {
             if let streams = setup.stayingStreams { Text(streams).foregroundColor(.secondary) }
             ClockPicker(clock: $setup.draft.clock)
             Picker("Receive latency", selection: $setup.draft.latencyMs) {
-                ForEach(setup.draft.latencies, id: \.self) { Text(localized("%@ ms", latencyText($0))).tag($0) }
+                ForEach(setup.latencies, id: \.self) { Text(localized("%@ ms", latencyText($0))).tag($0) }
             }
             if isAdvanced {
                 LabeledContent("PTP domain") {

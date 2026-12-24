@@ -245,6 +245,10 @@
 // DriverSetup.swift
 "Your streams stay on %@." = "Your streams stay on %@.";
 
+// SetupCommand.swift
+"%@ can't be used" = "%@ can't be used";
+"Not only root can change %@" = "Not only root can change %@";
+
 // DriverSettingsRows.swift
 "Receive latency" = "Receive latency";
 "0 to 127" = "0 to 127";

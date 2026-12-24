@@ -33,7 +33,7 @@ final class DriverSetup: ObservableObject {
     private let queue = DispatchQueue(label: queueName, qos: .userInitiated)
     private var seenLoadID: String?
     private var subscriptions: Set<AnyCancellable> = []
-    private var waiting: (loadID: String?, done: () -> Void)?
+    private var waiting: (loadID: String?, done: () -> Void, limit: DispatchWorkItem)?
 
     /// `run` is on a queue of its own, as it waits for the password. After it,
     /// the driver gets `longestWait` seconds to come back.
@@ -56,9 +56,14 @@ final class DriverSetup: ObservableObject {
 
     // MARK: - The Settings window
 
-    /// Also each time that the window gets the keyboard again
+    /// Also each time that the window gets the keyboard again. The files can
+    /// have changed since, as with aes67ctl.
     func openSettings() {
-        guard !areSettingsOpen else { return }
+        guard !areSettingsOpen else {
+            // After a failure the changes stay as they are, to try them again
+            if applying == nil, failure?.place != .settings { readDraft(keepsChanges: true) }
+            return
+        }
         areSettingsOpen = true
         if failure != nil { failure = nil }
         networks.follow(true)
@@ -72,13 +77,16 @@ final class DriverSetup: ObservableObject {
         networks.follow(false)
     }
 
-    private func readDraft() {
+    private func readDraft(keepsChanges: Bool = false) {
         let settings = read()
         let local = localAddresses()
         // The file can have an address instead
         let set = settings.networkInterface.map { set in local.first { $0.address == set }?.interface ?? set }
-        draft = SettingsDraft(settings, networkInterface: set.flatMap { isInterfaceName($0) ? $0 : nil }
-            ?? chosenInterface(model.data, local: local.map(\.interface)))
+        let interface = set.flatMap { isInterfaceName($0) ? $0 : nil }
+            ?? chosenInterface(model.data, local: local.map(\.interface))
+        let new = keepsChanges ? draft.moved(to: settings, networkInterface: interface)
+            : SettingsDraft(settings, networkInterface: interface)
+        if new != draft { draft = new }
     }
 
     /// Nil while a field has something that the driver can't use
@@ -141,20 +149,23 @@ final class DriverSetup: ObservableObject {
             finish()
             failure = Failure(place: place, reason: reason)
         case .restarted:
-            waiting = (earlier, done)
             // If the driver doesn't come, the window says so
-            DispatchQueue.main.asyncAfter(deadline: .now() + longestWait) { [weak self] in self?.stopWaiting() }
+            let limit = DispatchWorkItem { [weak self] in self?.stopWaiting() }
+            waiting = (earlier, done, limit)
+            DispatchQueue.main.asyncAfter(deadline: .now() + longestWait, execute: limit)
             modelChanged()
         }
     }
 
     private func stopWaiting() {
-        guard let done = waiting?.done else { return }
+        guard let ended = waiting else { return }
+        // Or it would end the wait of the next change
+        ended.limit.cancel()
         waiting = nil
         // The bar can have changed what the open Settings show
-        if areSettingsOpen, applying == .settings || !hasChanges { readDraft() }
+        if areSettingsOpen { readDraft(keepsChanges: applying != .settings) }
         finish()
-        done()
+        ended.done()
     }
 
     private func finish() {
@@ -202,6 +213,11 @@ extension DriverSetup {
         var ids = reading.choices.map(\.id)
         if let saved = draft.savedInterface, !ids.contains(saved) { ids.insert(saved, at: 0) }
         return ids.map { ($0, name(of: $0)) }
+    }
+
+    var latencies: [Double] {
+        let received = (model.data?.streams ?? []).filter { $0.entry.direction == .receive }
+        return draft.latencies(longerThan: received.compactMap(\.entry.packetTimeMs).max() ?? 0)
     }
 
     /// The driver leaves the streams on the network that each was added on

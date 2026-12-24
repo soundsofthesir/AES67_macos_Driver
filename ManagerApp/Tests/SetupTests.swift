@@ -12,6 +12,9 @@ func testSetup() {
     testNetworkThatGoes()
     testStayingStreams()
     testInterfaceOfSettings()
+    testWindowInFront()
+    testTwoWaits()
+    testLatenciesOfStreams()
 }
 
 /// The window and the Settings with a driver, whose restart is played by the test
@@ -283,4 +286,73 @@ private func testInterfaceOfSettings() {
     window.connect()
     window.openSettings()
     expectTrue(window.setup.draft.networkInterface == "en0" && !window.setup.hasChanges, "an address in the file")
+}
+
+/// Somebody changes a file with aes67ctl while the Settings are open
+private func testWindowInFront() {
+    let window = SetupWindow(saved)
+    let setup = window.setup
+    window.connect(Situation.runningNow)
+    window.openSettings()
+    setup.draft.latencyMs = 12
+    window.file.domain = 9
+    window.file.latencyMs = 4
+    setup.openSettings()
+    expectTrue(setup.draft.latencyMs == 12 && setup.draft.domain == 9 && setup.draft.saved.latencyMs == 4,
+               "the new domain, and the user's latency")
+    window.file.latencyMs = 12
+    setup.openSettings()
+    expectTrue(!setup.hasChanges, "the same change made elsewhere")
+
+    setup.draft.latencyMs = 20
+    setup.apply {}
+    window.file.latencyMs = 20
+    setup.openSettings()
+    expectTrue(setup.hasChanges, "not during a change")
+    window.end(.failed("Core Audio didn't load the driver"))
+    waitUntil("failed") { setup.reason(at: .settings) != nil }
+    setup.openSettings()
+    expectTrue(setup.canApply && setup.reason(at: .settings) != nil, "it can be tried again")
+}
+
+/// The driver comes back at once from the first change, and slowly from the second
+private func testTwoWaits() {
+    let window = SetupWindow(saved, longestWait: 0.6)
+    let setup = window.setup
+    window.connect(Situation.runningNow)
+    func change(_ domain: Int) {
+        setup.use(domain: domain)
+        window.disconnect()
+        window.end(.restarted)
+        waitUntil("the restart") { setup.isRestarting }
+        window.settle()
+    }
+    change(3)
+    window.connect(Situation.runningNow)
+    waitUntil("the first end") { setup.applying == nil }
+    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
+    change(4)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+    expectTrue(setup.isRestarting, "the first wait doesn't end the second")
+    waitUntil("the second ends by itself") { setup.applying == nil }
+}
+
+private func testLatenciesOfStreams() {
+    let window = SetupWindow(saved)
+    let setup = window.setup
+    func stream(_ direction: StreamDirection, _ packetTime: Double?) -> StreamReading {
+        var entry = Situation.mix.entry
+        entry.direction = direction
+        entry.packetTimeMs = packetTime
+        return StreamReading(id: "\(direction) \(packetTime ?? 0)", entry: entry, isReadable: true, status: nil,
+                             activity: nil, change: nil)
+    }
+    window.connect([stream(.receive, 1), stream(.send, 4)])
+    window.openSettings()
+    expectTrue(setup.latencies == [2, 4, 8, 12, 20], "usual packets")
+    window.connect([stream(.receive, 4), stream(.receive, nil)])
+    expectTrue(setup.latencies == [8, 12, 20], "longer than packets of 4 ms")
+    window.file.latencyMs = 2
+    setup.openSettings()
+    expectTrue(setup.latencies == [2, 8, 12, 20] && !setup.hasChanges, "one that is set already stays")
 }

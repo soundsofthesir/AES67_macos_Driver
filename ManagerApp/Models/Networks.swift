@@ -164,15 +164,19 @@ final class NetworkWatcher {
     private var store: SCDynamicStore?
 
     init(on queue: DispatchQueue, _ changed: @escaping () -> Void) {
-        // The store keeps the target for as long as it can call it
-        var context = SCDynamicStoreContext(
-            version: 0, info: Unmanaged.passUnretained(Target(changed)).toOpaque(),
-            retain: { UnsafeRawPointer(Unmanaged<Target>.fromOpaque($0).retain().toOpaque()) },
-            release: { Unmanaged<Target>.fromOpaque($0).release() }, copyDescription: nil)
-        store = SCDynamicStoreCreate(nil, "AES67 Manager" as CFString, { _, _, info in
-            guard let info else { return }
-            Unmanaged<Target>.fromOpaque(info).takeUnretainedValue().changed()
-        }, &context)
+        let target = Target(changed)
+        // The store keeps the target for as long as it can call it, but only
+        // from SCDynamicStoreCreate() on
+        store = withExtendedLifetime(target) {
+            var context = SCDynamicStoreContext(
+                version: 0, info: Unmanaged.passUnretained(target).toOpaque(),
+                retain: { UnsafeRawPointer(Unmanaged<Target>.fromOpaque($0).retain().toOpaque()) },
+                release: { Unmanaged<Target>.fromOpaque($0).release() }, copyDescription: nil)
+            return SCDynamicStoreCreate(nil, "AES67 Manager" as CFString, { _, _, info in
+                guard let info else { return }
+                Unmanaged<Target>.fromOpaque(info).takeUnretainedValue().changed()
+            }, &context)
+        }
         guard let store else { return }
         let patterns = ["State:/Network/Interface", "State:/Network/Interface/.*/Link",
                         "State:/Network/Interface/.*/IPv4", "Setup:/Network/Service/.*"]

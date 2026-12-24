@@ -48,13 +48,23 @@ extension DriverSettings {
         networkInterface = (ptp["interface"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         if let domain = ptp["domain"] as? Int, Self.domains.contains(domain) { self.domain = domain }
         isHybrid = ptp["hybrid"] as? Bool ?? false
-        // "mac" or a stream's address there keeps PTP off
-        let source = streams["clockSource"] as? String ?? "auto"
-        if ptp["enabled"] as? Bool == true, !(source == "mac" || source.contains(":")) {
+        // The driver can't measure the delay in both ways, and leaves PTP off
+        let isRefused = isHybrid && ptp["peerDelay"] as? Bool == true
+        if ptp["enabled"] as? Bool == true, !isRefused, !keepsPTPOff(streams["clockSource"] as? String ?? "auto") {
             clock = ptp["grandmaster"] as? Bool == true ? .thisMac : .network
         }
         if let latency = streams["latencyMs"] as? Double, Self.latencies.contains(latency) { latencyMs = latency }
     }
+}
+
+/// "mac" does, and the address of a stream: "239.69.1.1:5004", written as the
+/// driver writes it. With any other text the driver uses "auto".
+private func keepsPTPOff(_ clockSource: String) -> Bool {
+    if clockSource == "mac" { return true }
+    let parts = clockSource.split(separator: ":", omittingEmptySubsequences: false)
+    guard parts.count == 2, let port = UInt16(parts[1]), port > 0, "\(port)" == parts[1] else { return false }
+    var address = in_addr()
+    return inet_pton(AF_INET, String(parts[0]), &address) == 1
 }
 
 let driverSettingsFolder = "/Library/Application Support/AES67Driver"
