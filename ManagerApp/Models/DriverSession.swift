@@ -43,6 +43,8 @@ protocol DriverSource: AnyObject {
     func isInstalled() -> Bool
     /// Whether this user has access to the driver's key, which changes need
     func canReadKey() -> Bool
+    /// What the driver's files say, which it reads when it is loaded
+    func readSettings() -> DriverSettings?
     func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer
     /// The processes that play or record through the device. Nil if this macOS can't tell.
     func users(of device: AudioObjectID) -> [DeviceUser]?
@@ -82,6 +84,8 @@ struct DriverData: Equatable {
     /// for a list that the user hasn't seen.
     var revision: UInt64 = 0
     var hasKey = false
+    /// As the files were when the app found this driver. Nil if not known.
+    var settings: DriverSettings?
 
     /// Whether the driver has the commands for adding and removing streams. An
     /// older one hasn't.
@@ -258,7 +262,7 @@ final class DriverSession {
         list = newList
         return .connected(DriverData(version: version, info: info, status: status, streams: readings,
                                      loadSeenAt: loadSeenAt, ptpInterface: ptpInterface, revision: list.revision,
-                                     hasKey: source.canReadKey()))
+                                     hasKey: source.canReadKey(), settings: source.readSettings()))
     }
 
     private func readStreamList() {

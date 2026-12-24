@@ -234,6 +234,8 @@ The package doesn't have the Manager app. If you [built](../CONTRIBUTING.md#buil
 5. Choose Driver > System Checks and click Firewall Settings. Report which pane opens, and your macOS version.
 6. Play through AES67 Device from an app, then from a browser, and stop each again. Do the same with a recording. Report if a name after Playing or Recording in the sidebar is wrong or stays, or is there while no app uses the device. A browser can show the name of its helper, such as "Safari Graphics and Media".
 7. In Settings, turn on Advanced view, choose a send stream and click Copy SDP. Report if another device can't use the copied text.
+8. Change Receive latency in Settings and click Apply. Cancel the password first, then try again. Report if a cancelled password changes anything, if Settings doesn't close by itself after the restart, or if another setting changed.
+9. Open Settings, unplug a network adapter and plug it in again. Report if the Network menu doesn't follow.
 
 ## PTP tests
 

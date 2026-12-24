@@ -56,6 +56,19 @@ sudo aes67ctl setup --interface en0 --no-ptp   # turns PTP off
 
 If PTP is already off, the second one changes and restarts nothing. Turning PTP on again sets domain 0 and no hybrid mode, unless you pass `--ptp-domain` and `--ptp-hybrid` again. With one of the grandmaster options, both stay as they are in `ptp.json`. Use the first one after `add receive --session`, which doesn't turn PTP on.
 
+### Changing one setting
+
+With `--keep`, `setup` changes only the settings that you give. It leaves every stream, the default output and all other settings as they are:
+
+```bash
+sudo aes67ctl setup --keep --ptp-domain 3        # another domain
+sudo aes67ctl setup --keep --latency 4           # the receive latency, 2 to 20 ms
+sudo aes67ctl setup --keep --interface en7       # PTP on another interface
+sudo aes67ctl setup --keep --no-ptp-hybrid       # Delay_Req multicast again
+```
+
+The domain, the interface and the hybrid mode don't turn PTP on. Both grandmaster options do, and `--no-ptp` turns it off. Streams stay on the interface they were added on. If one of the settings can't be used, `setup` says why and writes nothing. Otherwise it restarts Core Audio, unless you add `--no-restart`. The Manager app changes its settings with this command.
+
 ## Running setup again
 
 Running `setup` again with the same group replaces that stream; other streams stay. If the stream was on another interface, `setup` and `add` name that interface: one group can't be used on two networks at once. It refuses to replace a receive stream that has another format or channel count, such as one from `add receive --session`: run the command that `setup` prints to keep that stream, or remove it first. To change a stream's group, remove the old one first, for example with `sudo aes67ctl remove 239.69.1.2 --no-restart`. Otherwise `setup` refuses, because the old stream still uses the device channels. Unless you pass `--no-ptp` or one of the grandmaster options, it also sets the domain and hybrid mode in `ptp.json` again, so pass `--ptp-domain` and `--ptp-hybrid` every time if you need them.

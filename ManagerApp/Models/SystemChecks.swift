@@ -170,6 +170,8 @@ func networkInterfaceNames() -> [String: String] {
               let name = SCNetworkInterfaceGetLocalizedDisplayName(interface) else { continue }
         names[device as String] = name as String
     }
+    // The user can have given a service another name
+    for service in networkServices().reversed() { names[service.networkInterface] = singleLine(service.name) }
     for (interface, address) in localNetworkAddresses() { names[address] = names[interface] }
     return names
 }

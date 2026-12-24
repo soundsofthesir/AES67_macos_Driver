@@ -4,20 +4,27 @@ struct SettingsView: View {
     private static let projectAddress = "https://github.com/soundsofthesir/AES67_macos_Driver"
 
     @ObservedObject var model: ManagerModel
+    @ObservedObject var setup: DriverSetup
+    @State private var window = WindowLife.Window()
     @State private var opensAtLogin = LaunchAtLogin.isEnabled
 
     var body: some View {
         VStack(spacing: 0) {
             Form {
-                Toggle("Advanced view", isOn: $model.isAdvanced)
-                Toggle("Show in menu bar", isOn: $model.isInMenuBar)
-                Toggle("Open at login", isOn: Binding(get: { opensAtLogin }, set: setOpensAtLogin))
+                Section { DriverSettingsRows(setup: setup, isAdvanced: model.isAdvanced) }
+                Section {
+                    Toggle("Advanced view", isOn: $model.isAdvanced)
+                    Toggle("Show in menu bar", isOn: $model.isInMenuBar)
+                    Toggle("Open at login", isOn: Binding(get: { opensAtLogin }, set: setOpensAtLogin))
+                }
             }
             .formStyle(.grouped)
             copyright
+            SettingsEnd(setup: setup, close: window.close).padding([.horizontal, .bottom], 20)
         }
         .frame(width: 400)
         .fixedSize()
+        .background(WindowLife(window: window, opened: setup.openSettings, closed: setup.closeSettings))
         // System Settings can change it too
         .onAppear { opensAtLogin = LaunchAtLogin.isEnabled }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

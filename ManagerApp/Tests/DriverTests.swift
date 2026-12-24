@@ -28,6 +28,8 @@ private final class FakeDriver: DriverSource {
     func isInstalled() -> Bool { installed }
     var hasKey = true
     func canReadKey() -> Bool { hasKey }
+    var settings: DriverSettings?
+    func readSettings() -> DriverSettings? { settings }
     var userAnswer: [DeviceUser]? = [reaper]
     func users(of device: AudioObjectID) -> [DeviceUser]? { userAnswer }
 
