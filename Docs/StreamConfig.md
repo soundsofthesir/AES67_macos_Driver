@@ -14,7 +14,7 @@ The driver reads both files when Core Audio loads it. After editing the streams 
 
 `ptp.json` is looked for in `$AES67_PTP_CONFIG_PATH`, then in the same two folders.
 
-`aes67ctl` uses the system folder (3), or the two environment variables if they are set.
+`aes67ctl` uses the system folder (3), or the two environment variables if they are set. As root it ignores them, and every other variable that starts with `AES67_`.
 
 ## streams.json
 
@@ -157,7 +157,7 @@ It works for receive and send streams, and on all channels of the stream. Other 
 | `"239.69.1.1:5004"` | Only the receive stream with this `connectionAddress` and `port`. The driver doesn't run PTP, whatever `ptp.json` says. |
 | `"mac"` | Nothing: it is the Mac's own clock. The driver doesn't run PTP. |
 
-Any other value is ignored: the driver logs a warning and uses `"auto"`. The driver's saves and `aes67ctl` keep the setting. With a value other than `"auto"`, the driver logs it on a line that starts `Clock source:`. When it keeps PTP off, `aes67ctl status` and `browse` say so, and `setup` doesn't wait for a lock.
+Any other value is ignored: the driver logs a warning and uses `"auto"`. The driver's saves and `aes67ctl` keep the setting, with one exception: if it keeps PTP off, `aes67ctl setup --keep` with a grandmaster option [sets it back to `"auto"`](StreamSetup.md#changing-one-setting), and so does Clock in the Manager app's Settings. With a value other than `"auto"`, the driver logs it on a line that starts `Clock source:`. When it keeps PTP off, `aes67ctl status` and `browse` say so, and `setup` doesn't wait for a lock.
 
 Two Macs that send to each other without PTP each follow the other's stream. They stay together, but no clock decides the rate they share. The driver pulls that rate back when it is more than 100 ppm from nominal. In simulation it then stayed within about 330 ppm on a cable and 500 ppm with delays as on Wi-Fi. That hasn't been measured on two Macs yet. For a rate that one clock decides, make one Mac the [PTP grandmaster](#when-there-is-no-grandmaster), or set `"clockSource": "mac"` on one of them.
 

@@ -706,7 +706,7 @@ void testLatencyText() {
     const std::string before = R"({"version": "1.0", "latencyMs": 8, "rtcp": true, "clockSource": "auto", "deviceName": "Desk",
         "other": {"a": [1]}, "streams": [{"sdp": {"sessionID": 18446744073709551615}, "later": 1.50}, 7]})";
     const auto entries = StreamConfigManager::fromJSON(before);
-    const std::string text = toFileText(entries.value_or(std::vector<SavedStreamEntry>{}), before, 4.5);
+    const std::string text = toFileText(entries.value_or(std::vector<SavedStreamEntry>{}), before, {4.5, false});
     const auto old = JsonValue::parse(before);
     const auto now = JsonValue::parse(text);
     CHECK(now && now->asObject()->size() == old->asObject()->size(), "as many fields: " << text);
@@ -716,7 +716,26 @@ void testLatencyText() {
         const JsonValue* const field = now->find(member.key);
         CHECK(field && field->dump(0) == expected, member.key << " is " << expected << " in " << text);
     }
-    CHECK(toFileText({}, "", 4).find("\"latencyMs\": 4,") != std::string::npos, "a new file has it too");
+    CHECK(toFileText({}, "", {4, false}).find("\"latencyMs\": 4,") != std::string::npos, "a new file has it too");
+}
+
+void testClockSourceText() {
+    std::cout << "\"clockSource\" goes back to \"auto\", and every other setting and stream stays" << std::endl;
+    const std::string before = R"({"version": "1.0", "clockSource": "239.1.1.1:5004", "latencyMs": 4.5, "rtcp": true,
+        "other": {"a": [1]}, "streams": [{"sdp": {"sessionID": 18446744073709551615}, "later": 1.50}, 7]})";
+    const auto entries = StreamConfigManager::fromJSON(before);
+    CHECK(!clockSourceOf(before).usesPtp(), "it keeps PTP off");
+    const std::string text = toFileText(entries.value_or(std::vector<SavedStreamEntry>{}), before, {std::nullopt, true});
+    CHECK(clockSourceOf(text).kind == ClockSourceSetting::Kind::Automatic, "and doesn't now: " << text);
+    const auto old = JsonValue::parse(before);
+    const auto now = JsonValue::parse(text);
+    CHECK(now && now->asObject()->size() == old->asObject()->size(), "as many fields: " << text);
+    if (!now) return;
+    for (const auto& member : *old->asObject()) {
+        const std::string expected = member.key == "clockSource" ? "\"auto\"" : member.value.dump(0);
+        const JsonValue* const field = now->find(member.key);
+        CHECK(field && field->dump(0) == expected, member.key << " is " << expected << " in " << text);
+    }
 }
 
 // #591: --ptp-grandmaster and --no-ptp-grandmaster change one setting
@@ -1335,6 +1354,7 @@ int main() {
     testPtpFileOff();
     testPtpFileChange();
     testLatencyText();
+    testClockSourceText();
     testPtpFileGrandmaster();
     testReplacedReceiveFormat();
     testHasEnabledSend();

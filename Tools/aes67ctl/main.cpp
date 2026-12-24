@@ -28,6 +28,7 @@
 #include "Checks.h"
 #include "DriverChange.h"
 #include "KeepAlive.h"
+#include "OwnVariables.h"
 #include "PacketProbe.h"
 #include "PlayCheck.h"
 #include "SendSdp.h"
@@ -135,7 +136,8 @@ unless you give new ones.
 
 setup --keep changes only the settings you give, and leaves the others and
 all streams alone. Only an option for the grandmaster turns PTP on, and only
---no-ptp turns it off. --latency is how far behind the current time received
+--no-ptp turns it off. If "clockSource" in streams.json keeps PTP off, an option
+for the grandmaster also sets that back to "auto". --latency is how far behind the current time received
 audio plays, 2 to 20 ms. Streams stay on their own interface.
 
 browse lists the streams other devices announce (SAP) on the interface,
@@ -298,14 +300,14 @@ std::unique_ptr<ConfigLock> lockStreams() {
 }
 
 /// The lock is the one from lockStreams(), held since before `entries` were read.
-/// `latencyMs` is a new receive latency.
+/// `change` has the file's own settings that are new.
 bool saveStreams(const std::vector<SavedStreamEntry>& entries, const ConfigLock& /*held*/,
-                 std::optional<double> latencyMs = std::nullopt) {
+                 const Setup::FileChange& change = {}) {
     std::string error;
     std::optional<std::string> existing;
     if (!readConfigFile(streamsPath(), StreamConfigManager::kMaxFileBytes, existing)) return false;
     if (existing && !canUse(streamsPath(), *existing, true)) return false;
-    const std::string text = Setup::toFileText(entries, existing.value_or(""), latencyMs);
+    const std::string text = Setup::toFileText(entries, existing.value_or(""), change);
     if (text.size() > StreamConfigManager::kMaxFileBytes) {
         std::cerr << streamsPath() << " would be " << text.size() << " bytes, and the driver reads at most "
                   << StreamConfigManager::kMaxFileBytes << "; it was left as it is" << std::endl;
@@ -806,22 +808,24 @@ int changeSettings(const Args& args) {
     if (!change.isEmpty() && !(ptpText = changedPtpText(change))) return kFailed;
     std::optional<std::vector<SavedStreamEntry>> entries;
     // Turning PTP off needs no good streams.json
+    Setup::FileChange streamsChange{latency, false};
     if (latency || change.enabled == true) {
         ClockSourceSetting clockSource;
         entries = loadStreams(std::cerr, &clockSource, O_NOFOLLOW, latency.has_value());
         if (!entries) return kFailed;
-        if (const std::string off = ptpOffText(clockSource); change.enabled == true && !off.empty()) {
-            std::cerr << "PTP stays " << forLog(off, kMaxErrorText) << ". Change that first" << std::endl;
-            return kFailed;
-        }
+        streamsChange.resetsClockSource = change.enabled == true && !clockSource.usesPtp();
+        // Now the file has to be one that can be written too
+        if (streamsChange.resetsClockSource && !loadStreamsToChange()) return kFailed;
     }
 
+    // ptp.json first: if streams.json then fails, its "clockSource" still keeps
+    // PTP off, as before
     std::string error;
     if (ptpText && !writeFile(ptpPath(), *ptpText, &error)) {
         std::cerr << error << std::endl;
         return kFailed;
     }
-    if (latency && !saveStreams(*entries, *lock, latency)) {
+    if (!streamsChange.isEmpty() && !saveStreams(*entries, *lock, streamsChange)) {
         if (ptpText) std::cerr << "ptp.json was updated; streams.json was not" << std::endl;
         return kFailed;
     }
@@ -829,6 +833,9 @@ int changeSettings(const Args& args) {
     if (ptpText) {
         const Ptp::Settings ptp = Ptp::Settings::parse(*ptpText);
         std::cout << "ptp      " << (ptp.enabled ? "on" : "off") << std::endl;
+    }
+    if (streamsChange.resetsClockSource) {
+        std::cout << "clock    \"clockSource\" in streams.json kept PTP off, and is now \"auto\"" << std::endl;
     }
     if (latency) std::cout << "latency  " << *latency << " ms" << std::endl;
     return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
@@ -1204,6 +1211,7 @@ int leave(int code) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    dropOwnVariables(geteuid());
     if (argc < 2 || std::string(argv[1]) == "help" || std::string(argv[1]) == "--help") {
         std::cout << kUsageText;
         return argc < 2 ? kUsage : kOk;

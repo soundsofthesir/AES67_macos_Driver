@@ -43,6 +43,8 @@ inline std::string keepProblem(const Args& args) {
         return "--latency must be " + std::to_string(static_cast<int>(StreamConfigManager::kMinLatencyMs)) + " to " +
                std::to_string(static_cast<int>(StreamConfigManager::kMaxLatencyMs));
     }
+    // As from a script's unset variable
+    if (args.values.count("--ptp-domain") && args.value("--ptp-domain").empty()) return "--ptp-domain must be 0 to 127";
     for (const char* option : {"--interface", "--ptp-domain", "--latency"}) {
         if (args.values.count(option)) return "";
     }

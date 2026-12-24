@@ -164,11 +164,20 @@ std::vector<SavedStreamEntry> removeStreams(const std::vector<SavedStreamEntry>&
                                             const std::string& group,
                                             size_t* removed = nullptr);
 
+/// The settings of streams.json, besides its streams, that change
+struct FileChange {
+    std::optional<double> latencyMs;
+    /// "clockSource" becomes "auto", with which PTP can steer the device
+    bool resetsClockSource{false};
+
+    bool isEmpty() const { return !latencyMs && !resetsClockSource; }
+};
+
 /// The file text for `entries`, in their order, with the settings that
 /// `existing`, the file's text now, has besides its streams ("latencyMs").
-/// With `latencyMs`, that one is new.
+/// `change` is made to those settings.
 std::string toFileText(const std::vector<SavedStreamEntry>& entries, const std::string& existing = "",
-                       std::optional<double> latencyMs = std::nullopt);
+                       const FileChange& change = {});
 
 /// ptp.json text for following PTP on `networkInterface`, with "dscp",
 /// "kernelSendTime", "grandmaster", "peerDelay", "expectedGrandmasters" and "servo" as

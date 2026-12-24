@@ -67,7 +67,7 @@ sudo aes67ctl setup --keep --interface en7       # PTP on another interface
 sudo aes67ctl setup --keep --no-ptp-hybrid       # Delay_Req multicast again
 ```
 
-The domain, the interface and the hybrid mode don't turn PTP on. Both grandmaster options do, and `--no-ptp` turns it off. Streams stay on the interface they were added on. If one of the settings can't be used, `setup` says why and writes nothing. Otherwise it restarts Core Audio, unless you add `--no-restart`. The Manager app changes its settings with this command.
+The domain, the interface and the hybrid mode don't turn PTP on. Both grandmaster options do, and `--no-ptp` turns it off. If [`clockSource`](StreamConfig.md#clock-source) in `streams.json` keeps PTP off, a grandmaster option also sets it back to `"auto"`, and `setup` prints a line that says so. Streams stay on the interface they were added on. If one of the settings can't be used, `setup` says why and writes nothing. Otherwise it restarts Core Audio, unless you add `--no-restart`. The Manager app changes its settings with this command, in the copy of `aes67ctl` that is in the driver's own bundle.
 
 ## Running setup again
 

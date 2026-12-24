@@ -687,18 +687,20 @@ std::vector<SavedStreamEntry> removeStreams(const std::vector<SavedStreamEntry>&
 }
 
 std::string toFileText(const std::vector<SavedStreamEntry>& entries, const std::string& existing,
-                       std::optional<double> latencyMs) {
+                       const FileChange& change) {
     std::vector<JsonValue> raw;
     raw.reserve(entries.size());
     for (const auto& entry : entries) {
         raw.push_back(entry.raw);  // as written: fields this version doesn't know survive
     }
     JsonValue::Object settings = StreamConfigManager::fileSettings(existing);
-    if (latencyMs) {
-        const auto isLatency = [](const JsonValue::Member& setting) { return setting.key == "latencyMs"; };
-        settings.erase(std::remove_if(settings.begin(), settings.end(), isLatency), settings.end());
-        settings.push_back({"latencyMs", JsonValue::number(*latencyMs)});
-    }
+    const auto set = [&settings](const std::string& key, const JsonValue& value) {
+        const auto isOld = [&key](const JsonValue::Member& setting) { return setting.key == key; };
+        settings.erase(std::remove_if(settings.begin(), settings.end(), isOld), settings.end());
+        settings.push_back({key, value});
+    };
+    if (change.latencyMs) set("latencyMs", JsonValue::number(*change.latencyMs));
+    if (change.resetsClockSource) set("clockSource", JsonValue::string("auto"));
     return StreamConfigManager::toJSON({}, raw, settings);
 }
 

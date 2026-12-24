@@ -14,6 +14,7 @@
 #include "../Tools/aes67ctl/HttpGet.h"
 #include "../Tools/aes67ctl/KeepAlive.h"
 #include "../Tools/aes67ctl/Nmos.h"
+#include "../Tools/aes67ctl/OwnVariables.h"
 #include "../Tools/aes67ctl/PacketProbe.h"
 #include "../Tools/aes67ctl/PlayCheck.h"
 #include "../Tools/aes67ctl/Ravenna.h"
@@ -23,6 +24,8 @@
 #include "ArtistSdp.h"
 #include "FakeInterfaces.h"
 #include "RtspTestServer.h"
+#include <sys/wait.h>
+#include <unistd.h>
 #include <algorithm>
 #include <atomic>
 #include <chrono>
@@ -222,6 +225,10 @@ void testSetupPlan() {
     for (const char* bad : {"1.9", "20.1", "x", "-4", "4e0", "1000"}) {
         CHECK(setupProblem(setup({"--keep", "--latency", bad})) == "--latency must be 2 to 20", "latency " << bad);
     }
+    CHECK(setupProblem(setup({"--keep", "--ptp-domain", ""})) == "--ptp-domain must be 0 to 127" &&
+              !setupProblem(setup({"--keep", "--latency", "4", "--ptp-domain", ""})).empty() &&
+              !setupProblem(setup({"--keep", "--latency", ""})).empty(),
+          "an empty value isn't left out");
     for (const char* option : {"--send", "--receive", "--send-channels", "--receive-channels", "--port", "--ttl"}) {
         CHECK(setupProblem(setup({"--keep", "--no-ptp", option, "4"})) == std::string(option) + " can't be used with --keep",
               option << " is for a stream");
@@ -3084,11 +3091,34 @@ void testSdpRefusedStreams() {
     printed({kUnreadable, desk}, "an entry that can't be read");
 }
 
+// Another process, as the other tests need their own variables
+void testOwnVariables() {
+    std::cout << "#27: aes67ctl as root doesn't use the variables that move its files" << std::endl;
+    const auto codeAfter = [](uid_t user) {
+        const pid_t child = fork();
+        if (child == 0) {
+            setenv("AES67_CONFIG_PATH", "/tmp/other.json", 1);
+            setenv("AES67_IFCONFIG_PATH", "/tmp/program", 1);
+            setenv("AES67_", "", 1);
+            setenv("NOT_AES67_CONFIG_PATH", "kept", 1);
+            dropOwnVariables(user);
+            const int left = (getenv("AES67_CONFIG_PATH") ? 1 : 0) + (getenv("AES67_IFCONFIG_PATH") ? 1 : 0) +
+                             (getenv("AES67_") ? 1 : 0);
+            _exit(getenv("NOT_AES67_CONFIG_PATH") ? left : 9);
+        }
+        int status = -1;
+        return child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    };
+    CHECK(codeAfter(0) == 0, "root has none of them, and all others");
+    CHECK(codeAfter(501) == 3, "another user keeps them");
+}
+
 int main() {
     std::signal(SIGPIPE, SIG_IGN);  // RtspTestServer writes to connections the client has closed
     testArgs();
     testNewProblems();
     testSetupPlan();
+    testOwnVariables();
     testParsers();
     testHealthyMac();
     testProblems();
