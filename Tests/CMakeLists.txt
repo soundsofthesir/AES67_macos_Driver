@@ -273,15 +273,18 @@ add_executable(TestAes67ctl
     TestAes67ctl.cpp
     ../Tools/aes67ctl/Args.cpp
     ../Tools/aes67ctl/Browse.cpp
+    ../Tools/aes67ctl/BrowseJson.cpp
     ../Tools/aes67ctl/Checks.cpp
     ../Tools/aes67ctl/Dante.cpp
     ../Tools/aes67ctl/HttpGet.cpp
+    ../Tools/aes67ctl/LocalNetwork.cpp
     ../Tools/aes67ctl/Nmos.cpp
     ../Tools/aes67ctl/PacketProbe.cpp
     ../Tools/aes67ctl/PlayCheck.cpp
     ../Tools/aes67ctl/Ravenna.cpp
     ../Tools/aes67ctl/RunCommand.cpp
     ../Tools/aes67ctl/SendSdp.cpp
+    ../NetworkEngine/Control/ControlMessages.cpp
     ../NetworkEngine/ChannelAllocator.cpp
     ../NetworkEngine/SendDescription.cpp
     ../NetworkEngine/Discovery/SAPListener.cpp
@@ -303,6 +306,9 @@ target_include_directories(TestAes67ctl PRIVATE
 )
 
 target_compile_features(TestAes67ctl PRIVATE cxx_std_17)
+
+target_compile_definitions(TestAes67ctl PRIVATE
+    "AES67_CONTROL_MESSAGES_DIR=\"${CMAKE_CURRENT_SOURCE_DIR}/ControlMessages\"")
 
 target_link_libraries(TestAes67ctl PRIVATE curl)
 
@@ -1363,11 +1369,23 @@ if(APPLE)
         ${MANAGER_APP_DIR}/Models/AppNames.swift
         ${MANAGER_APP_DIR}/Models/ManagerModel.swift
         ${MANAGER_APP_DIR}/Models/SystemChecks.swift
+        ${MANAGER_APP_DIR}/Models/DriverRequests.swift
+        ${MANAGER_APP_DIR}/Models/DriverChanger.swift
+        ${MANAGER_APP_DIR}/Models/ReceiveChoices.swift
+        ${MANAGER_APP_DIR}/Models/FoundStream.swift
+        ${MANAGER_APP_DIR}/Models/MacSound.swift
+        ${MANAGER_APP_DIR}/Models/NetworkSearch.swift
+        ${MANAGER_APP_DIR}/Models/OldStreams.swift
+        ${MANAGER_APP_DIR}/Models/SendChoices.swift
+        ${MANAGER_APP_DIR}/Models/StreamChanges.swift
         ${MANAGER_APP_DIR}/Tests/Situations.swift
         ${MANAGER_APP_DIR}/Tests/WindowTests.swift
         ${MANAGER_APP_DIR}/Tests/HistoryTests.swift
         ${MANAGER_APP_DIR}/Tests/ModelTests.swift
         ${MANAGER_APP_DIR}/Tests/DriverTests.swift
+        ${MANAGER_APP_DIR}/Tests/ChangeTests.swift
+        ${MANAGER_APP_DIR}/Tests/SendTests.swift
+        ${MANAGER_APP_DIR}/Tests/SearchTests.swift
         ${MANAGER_APP_DIR}/Tests/main.swift)
     add_custom_command(
         OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/TestManagerAppHelpers

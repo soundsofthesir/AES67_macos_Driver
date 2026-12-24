@@ -190,6 +190,8 @@ testDriver(messagesFolder: CommandLine.arguments[2])
 testWindow(messagesFolder: CommandLine.arguments[2])
 testHistory()
 testModel()
+testChanges(messagesFolder: CommandLine.arguments[2])
+testSearch(messagesFolder: CommandLine.arguments[2])
 
 if failures > 0 {
     exit(1)

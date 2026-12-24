@@ -35,6 +35,16 @@
 "Core Audio Not Restarted" = "Core Audio Not Restarted";
 "The device can't be changed to %@ kHz" = "The device can't be changed to %@ kHz";
 
+// DriverChanger.swift
+"Only administrators can change streams" = "Only administrators can change streams";
+"The driver gave no reason" = "The driver gave no reason";
+
+// DriverRequests.swift
+"No answer from the driver. The stream wasn't added" = "No answer from the driver. The stream wasn't added";
+"No answer from the driver. The stream is still there" = "No answer from the driver. The stream is still there";
+"No answer from the driver. The stream hasn't moved" = "No answer from the driver. The stream hasn't moved";
+"No answer from the driver. The stream is no longer there" = "No answer from the driver. The stream is no longer there";
+
 // DriverProblem.swift
 "Version" = "Version";
 "Driver not loaded" = "Driver not loaded";
@@ -55,6 +65,25 @@
 "could not start" = "could not start";
 "%1$@, %2$@" = "%1$@, %2$@";
 "Clock" = "Clock";
+
+// FoundStream.swift
+"Announces no AES67 streams" = "Announces no AES67 streams";
+"%1$@ kHz, this Mac runs at %2$@ kHz" = "%1$@ kHz, this Mac runs at %2$@ kHz";
+"Not enough free inputs" = "Not enough free inputs";
+
+// MacSound.swift
+"The Mac's sound goes back to %@." = "The Mac's sound goes back to %@.";
+
+// OldStreams.swift
+"Not a multicast address" = "Not a multicast address";
+"Not enough free outputs" = "Not enough free outputs";
+
+// SendChoices.swift
+"Sound stops for a moment." = "Sound stops for a moment.";
+"The Mac's speakers go quiet." = "The Mac's speakers go quiet.";
+"The Mac's sound goes to this stream too." = "The Mac's sound goes to this stream too.";
+"Too few addresses up to %@" = "Too few addresses up to %@";
+"%1$@ used by %2$@" = "%1$@ used by %2$@";
 
 // Stats.swift
 "%1$@ (+%2$@)" = "%1$@ (+%2$@)";
@@ -80,6 +109,11 @@
 "Errors" = "Errors";
 "Faults" = "Faults";
 "Since" = "Since";
+
+// StreamChanges.swift
+"The driver can't read the request" = "The driver can't read the request";
+"The Mac's sound output didn't change" = "The Mac's sound output didn't change";
+"This stream can't be added" = "This stream can't be added";
 
 // StreamText.swift
 "No packets for %@" = "No packets for %@";
@@ -142,6 +176,9 @@
 "Settings" = "Settings";
 "Restart Core Audio" = "Restart Core Audio";
 "Sound stops for a moment" = "Sound stops for a moment";
+"Not saved" = "Not saved";
+"No stream carries the Mac's sound" = "No stream carries the Mac's sound";
+"Use %@" = "Use %@";
 
 // ManagerCommands.swift
 "Sample Rate" = "Sample Rate";
@@ -154,6 +191,50 @@
 "Recording" = "Recording";
 "Playing" = "Playing";
 
+// MovePart.swift
+"Change input" = "Change input";
+"Change inputs" = "Change inputs";
+"Change output" = "Change output";
+"Change outputs" = "Change outputs";
+"First input" = "First input";
+"First output" = "First output";
+"Move" = "Move";
+"Cancel" = "Cancel";
+
+// NetworkPane.swift
+"On the network" = "On the network";
+"Searching, up to 40 s" = "Searching, up to 40 s";
+"Other stream" = "Other stream";
+"No access to the local network" = "No access to the local network";
+"Open System Settings" = "Open System Settings";
+"The search failed" = "The search failed";
+"Add" = "Add";
+"Add %@" = "Add %@";
+
+// NewStreamPane.swift
+"New stream" = "New stream";
+"Name" = "Name";
+"Sent as %lld streams" = "Sent as %lld streams";
+"Sound" = "Sound";
+"All Mac sound" = "All Mac sound";
+"Only apps that use AES67 Device" = "Only apps that use AES67 Device";
+"No free address" = "No free address";
+"Change" = "Change";
+"Change address" = "Change address";
+"Start sending" = "Start sending";
+
+// OldStreamsPane.swift
+"From an earlier version" = "From an earlier version";
+"Receive %@" = "Receive %@";
+"Send %@" = "Send %@";
+"Done" = "Done";
+
+// OtherStreamPane.swift
+"Add by" = "Add by";
+"No audio stream in this file" = "No audio stream in this file";
+"No audio stream in this text" = "No audio stream in this text";
+"Choose file" = "Choose file";
+
 // SettingsView.swift
 "Advanced view" = "Advanced view";
 "Show in menu bar" = "Show in menu bar";
@@ -165,6 +246,8 @@
 "Other" = "Other";
 "Recording: %@" = "Recording: %@";
 "Playing: %@" = "Playing: %@";
+"Add a receive stream" = "Add a receive stream";
+"Add a send stream" = "Add a send stream";
 
 // StatsTables.swift
 "How long before its playout time the latest packet of the last second arrived" = "How long before its playout time the latest packet of the last second arrived";
@@ -188,6 +271,11 @@
 "Output" = "Output";
 "Channels %@" = "Channels %@";
 "Channel %@" = "Channel %@";
+"Still announced" = "Still announced";
+"Yes" = "Yes";
+"Remove %@?" = "Remove %@?";
+"Keep" = "Keep";
+"Remove" = "Remove";
 
 // SystemChecksView.swift
 "PTP event" = "PTP event";

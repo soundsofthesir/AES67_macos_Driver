@@ -218,13 +218,6 @@ private func testDescriptionReads() {
     expectNoReads("nobody looks")
 }
 
-/// For what comes from another queue, however busy the Mac is
-private func waitUntil(_ name: String, _ condition: () -> Bool) {
-    let deadline = Date().addingTimeInterval(10)
-    while !condition() && Date() < deadline { run(0.005) }
-    expectTrue(condition(), name)
-}
-
 private func run(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
 
 /// The last view closes: the next reading comes only half a minute later
@@ -283,6 +276,7 @@ private final class CountingDriver: DriverSource {
     func listenToStreamList(of device: AudioObjectID) {}
     func findDevice() -> AudioObjectID? { hasDevice ? 7 : nil }
     func isInstalled() -> Bool { lock.withLock { installed } }
+    func canReadKey() -> Bool { false }
     func users(of device: AudioObjectID) -> [DeviceUser]? {
         lock.withLock {
             userCount += 1
@@ -293,6 +287,7 @@ private final class CountingDriver: DriverSource {
     func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer {
         switch property {
         case .version: return .text("1")
+        case .requests: return .missing
         case .info: return .text(#"{"protocolMajor": 1, "protocolMinor": 2, "commands": [], "loadID": "a"}"#)
         case .streams: return .text(#"{"revision": 1, "streams": [\#(streams)]}"#)
         case .descriptions:

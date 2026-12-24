@@ -7,16 +7,16 @@ struct StreamPane: View {
     let isAdvanced: Bool
     /// To copy. Nil without one.
     let sdp: String?
+    let canChange: Bool
+    let canMove: Bool
+    @ObservedObject var changes: StreamChanges
+    @ObservedObject var search: NetworkSearch
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 HStack(alignment: .firstTextBaseline, spacing: 16) {
-                    Text(stream.name)
-                        .font(.title)
-                        .fontWeight(.semibold)
-                        .textSelection(.enabled)
-                        .accessibilityAddTraits(.isHeader)
+                    PaneTitle(title: stream.name, changes: changes)
                     if let sdp {
                         Spacer(minLength: 0)
                         CopyButton(title: localized("Copy SDP")) { sdp }.fixedSize()
@@ -24,9 +24,18 @@ struct StreamPane: View {
                 }
                 if let fault = stream.fault { faultPart(fault) }
                 if let channels = stream.channels, let direction = stream.entry.direction {
-                    ChannelTable(channels: channels, direction: direction)
+                    VStack(alignment: .leading, spacing: 12) {
+                        ChannelTable(channels: channels, direction: direction)
+                        if canMove && stream.driverID != nil && stream.isReadable {
+                            MovePart(stream: stream, direction: direction, changes: changes)
+                        }
+                    }
                 }
                 if !facts.isEmpty { FactList(facts: facts) }
+                if let reason = changes.reason(at: .stream(stream.id)) ?? changes.reasonOfGoneStream {
+                    ReasonText(reason: reason)
+                }
+                if canChange && stream.driverID != nil { removePart }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 24)
@@ -39,7 +48,35 @@ struct StreamPane: View {
             FaultText(text: fault.text)
                 .font(.title3.weight(.semibold))
                 .monospacedDigit()
-            FactList(facts: stream.faultFacts(among: streams))
+            FactList(facts: stream.faultFacts(among: streams) + announcedFact)
+        }
+    }
+
+    private var announcedFact: [Fact] {
+        guard stream.activity == .noPackets, changes.announcement(of: stream) != nil else { return [] }
+        return [Fact(label: localized("Still announced"), value: localized("Yes"))]
+    }
+
+    /// Asks once, as the sound stops
+    @ViewBuilder private var removePart: some View {
+        if changes.askedStream == stream.id {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    Text(localized("Remove %@?", stream.name)).fixedSize(horizontal: false, vertical: true)
+                    Button("Keep") { changes.keep() }
+                        .keyboardShortcut(.cancelAction)
+                        .focusPlace(.keep, changes)
+                    Button("Remove", role: .destructive) { changes.remove(stream) }
+                        .foregroundColor(.fault)
+                }
+                if let warning = changes.soundWarning(removing: stream) { Text(warning) }
+            }
+            .disabled(changes.isChanging)
+        } else {
+            Button("Remove") { changes.ask(aboutRemoving: stream) }
+                .buttonStyle(.borderless)
+                .disabled(changes.isChanging)
+                .focusPlace(.remove, changes)
         }
     }
 

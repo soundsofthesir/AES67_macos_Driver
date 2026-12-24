@@ -8,6 +8,7 @@ enum DriverProperty: AudioObjectPropertySelector {
     case status = 0x61657373   // 'aess'
     case streams = 0x6165736c  // 'aesl'
     case descriptions = 0x61657364  // 'aesd'
+    case requests = 0x61657371  // 'aesq', see ControlRequests.h. Only DriverChanger uses it.
 }
 
 enum DriverAnswer: Equatable {
@@ -40,6 +41,8 @@ protocol DriverSource: AnyObject {
     func findDevice() -> AudioObjectID?
     /// Whether the driver's files are there, which Core Audio may not have loaded
     func isInstalled() -> Bool
+    /// Whether this user has access to the driver's key, which changes need
+    func canReadKey() -> Bool
     func read(_ property: DriverProperty, of device: AudioObjectID) -> DriverAnswer
     /// The processes that play or record through the device. Nil if this macOS can't tell.
     func users(of device: AudioObjectID) -> [DeviceUser]?
@@ -75,6 +78,18 @@ struct DriverData: Equatable {
     /// load. It stays after the interface has gone, when the driver names
     /// none. Nil if PTP can choose: it could have moved to another one since.
     var ptpInterface: String?
+    /// Of the stream list. A change names it, so that the driver refuses one
+    /// for a list that the user hasn't seen.
+    var revision: UInt64 = 0
+    var hasKey = false
+
+    /// Whether the driver has the commands for adding and removing streams. An
+    /// older one hasn't.
+    var takesChanges: Bool { info.commands.contains("add") && info.commands.contains("remove") }
+    /// Whether it can give a stream other channels, and this user may have it do so
+    var canMove: Bool { info.commands.contains("remap") && hasKey }
+    /// Whether this user can have it make one
+    var canChange: Bool { takesChanges && hasKey }
 
     /// Whether the driver says which interfaces are in use. If not, only the
     /// settings of the streams are known.
@@ -242,7 +257,8 @@ final class DriverSession {
               !isWatched || takeStatus(from: device) else { return .noValidAnswer(version: version) }
         list = newList
         return .connected(DriverData(version: version, info: info, status: status, streams: readings,
-                                     loadSeenAt: loadSeenAt, ptpInterface: ptpInterface))
+                                     loadSeenAt: loadSeenAt, ptpInterface: ptpInterface, revision: list.revision,
+                                     hasKey: source.canReadKey()))
     }
 
     private func readStreamList() {
@@ -320,6 +336,7 @@ final class DriverSession {
         data.descriptions = descriptions
         data.users = users
         data.ptpInterface = ptpInterface
+        data.revision = list.revision
         connection = .connected(data)
     }
 

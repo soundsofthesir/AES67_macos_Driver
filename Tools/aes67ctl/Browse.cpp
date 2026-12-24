@@ -87,6 +87,8 @@ bool startListening(SAPListener& listener, std::string* error) {
 /// must not wait for the checks, or it would miss announcements.
 class Waiting {
 public:
+    explicit Waiting(bool asJson) : asJson_(asJson) {}
+
     void add(const DiscoveredSession& session, ListedStreams::Over over) {
         std::lock_guard<std::mutex> lock(mutex_);
         // As many as the listener keeps, so a flood can't grow memory
@@ -97,7 +99,13 @@ public:
 
     void addUnreadable(const UnreadableStream& stream, ListedStreams::Over over) {
         std::lock_guard<std::mutex> lock(mutex_);
-        unreadableText_ += unreadable_.add(stream, over, ListedUnreadable::Clock::now());
+        const std::string text = unreadable_.add(stream, over, ListedUnreadable::Clock::now());
+        // It can also be the line that says there are too many
+        const bool isStream = text == stream.text;
+        if (!asJson_) unreadableText_ += text;
+        if (asJson_ && isStream && !text.empty()) {
+            unreadableText_ += unreadableLine(outlineOf(stream.sdpText).name, stream);
+        }
     }
 
     std::string takeUnreadable() {
@@ -123,6 +131,7 @@ public:
     }
 
 private:
+    const bool asJson_;
     std::mutex mutex_;
     ListedStreams listed_;
     std::vector<DiscoveredSession> sessions_;
@@ -306,9 +315,10 @@ std::vector<DiscoveredSession> sessionsNamed(const std::vector<DiscoveredSession
 }
 
 int browse(const std::string& interfaceAddress, std::chrono::seconds duration, const std::function<ThisMac()>& look,
-           const MdnsFinder& dante, const MdnsFinder& ravenna, const NmosFinders& nmos) {
+           const MdnsFinder& dante, const MdnsFinder& ravenna, const NmosFinders& nmos,
+           const std::optional<JsonOutput>& json) {
     using Clock = std::chrono::steady_clock;
-    Waiting waiting;  // outlives the listener, whose thread adds to it
+    Waiting waiting(json.has_value());  // outlives the listener, whose thread adds to it
     SAPListener::Config config;
     config.interfaceAddress = interfaceAddress;
     SAPListener listener(config);
@@ -335,27 +345,43 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
     NmosStreams nmosStreams(nmos, interfaceAddress);
     SilentDante silentDante;
     std::string lastDante;
-    const auto addRead = [&waiting](const RavennaStreams::Found& found, ListedStreams::Over over) {
+    const auto addRead = [&waiting, &json](const RavennaStreams::Found& found, ListedStreams::Over over) {
         for (const auto& session : found.sessions) waiting.add(session, over);
         for (const auto& stream : found.unreadable) waiting.addUnreadable(stream, over);
-        std::cout << found.failures << std::flush;
+        if (!json) std::cout << found.failures << std::flush;
+    };
+    const auto printSilent = [&] {
+        const auto sessions = waiting.withUnreadable(listener.discoveredSessions());
+        if (json) {
+            for (const auto& device : silentDante.take(dante(), sessions, Clock::now())) std::cout << silentLine(device);
+        } else {
+            std::cout << silentDante.report(dante(), sessions, Clock::now());
+        }
+        std::cout << std::flush;
     };
     for (bool listening = true;;) {
         if (listening && duration.count() > 0 && Clock::now() >= deadline) {
             listener.stop();  // what was heard by now is still checked and printed
             listening = false;
-            lastDante =
-                silentDante.report(dante(), waiting.withUnreadable(listener.discoveredSessions()), Clock::now(), true);
+            if (json) {
+                printSilent();
+            } else {
+                lastDante = silentDante.report(dante(), waiting.withUnreadable(listener.discoveredSessions()),
+                                               Clock::now(), true);
+            }
             // Side by side, so the two together take no longer than one
             auto nmosRest = std::async(std::launch::async, [&nmosStreams] { return nmosStreams.finish(); });
             addRead(ravennaStreams.finish(), ListedStreams::Over::Rtsp);
             addRead(nmosRest.get(), ListedStreams::Over::Nmos);
         }
         if (listening) {
-            std::cout << silentDante.report(dante(), waiting.withUnreadable(listener.discoveredSessions()), Clock::now())
-                      << std::flush;
+            printSilent();
             addRead(ravennaStreams.take(Clock::now()), ListedStreams::Over::Rtsp);
             addRead(nmosStreams.take(Clock::now()), ListedStreams::Over::Nmos);
+            if (json && json->isDenied()) {
+                std::cout << deniedLine() << std::flush;
+                return 1;
+            }
         }
         const std::string unreadable = waiting.takeUnreadable();
         anyUnreadable = anyUnreadable || !unreadable.empty();
@@ -366,6 +392,11 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
             std::this_thread::sleep_for(kPollInterval);
             continue;
         }
+        if (json) {
+            for (const auto& session : sessions) std::cout << streamLine(session, json->networkInterface);
+            std::cout << std::flush;
+            continue;
+        }
         if (!mac || Clock::now() - looked >= kLookAgainAfter) {
             mac = look();
             looked = Clock::now();
@@ -373,7 +404,7 @@ int browse(const std::string& interfaceAddress, std::chrono::seconds duration, c
         checkAndPrint(sessions, *mac, count);
         printed += sessions.size();
     }
-    if (printed == 0 && !anyUnreadable) {
+    if (!json && printed == 0 && !anyUnreadable) {
         std::cout << "no streams announced in " << duration.count() << " s" << std::endl;
     }
     std::cout << lastDante << std::flush;
