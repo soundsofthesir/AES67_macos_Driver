@@ -286,6 +286,10 @@ func drawSending() {
             $0.askWhere(toMove: streams[2])
             $0.typedChannel = "21"
         }
+        window("62-mac-sound-too", Array(streams[0...1]), sound: speakers) {
+            $0.show(.newStream)
+            $0.form.sound = .apps
+        }
         window("61-address-taken", streams, finds: [foundLine("FOH Mix", "239.69.20.2", 2, "10.46.70.31")]) {
             $0.show(.newStream)
             $0.form.channels = 16

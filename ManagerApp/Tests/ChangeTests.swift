@@ -175,7 +175,7 @@ private func testChanger() {
     }
     expectTrue(outcome(target([]) { $0.answers = [.failed] }) == .noAnswer(sent), "Core Audio failed")
     let unreadable = target([]) { $0.answers = [.unreadable] }
-    expectTrue(outcome(unreadable) == .refused("The driver can't read the request") && unreadable.requests.count == 1,
+    expectTrue(outcome(unreadable) == .unreadable(sent) && unreadable.requests.count == 1,
                "a request that the driver can't read")
     expectTrue(outcome(target([]) { $0.interfaces = [] }) == .refused("No network"), "no interface")
 }
@@ -282,10 +282,11 @@ final class TestWindow {
         model.take(.connected(driverData(streams, protocolMinor: 2, commands: commands)), at: situationTime)
     }
 
-    func find(_ name: String, address: String, channels: Int = 2, rate: Int = 48000) {
+    func find(_ name: String, address: String, channels: Int = 2, rate: Int = 48000,
+              origin: String = "10.0.0.9") {
         line(Data("""
         {"stream": {"name": "\(name)", "address": "\(address)", "port": 5004, "channels": \(channels), \
-        "sampleRate": \(rate), "sender": "10.0.0.9", "sdp": "v=0 \(name)"}}
+        "sampleRate": \(rate), "sender": "\(origin)", "sdp": "v=0\\r\\no=- 1 1 IN IP4 \(origin)\\r\\ns=\(name)"}}
         """.utf8))
     }
 
@@ -407,6 +408,15 @@ private func testNoAnswer() {
     window.waitForDriver()
     expectTrue(changes.refusal == nil && window.model.selectedStream?.id == new.id, "it is added, and shows")
 
+    let sdp = (sdpText(for: .init(name: "Z", address: "239.1.1.2", port: 5004, channels: 2)) ?? "")
+        .replacingOccurrences(of: "239.1.1.2", with: "239.001.01.2")
+    let zeros = listed(reading("Z", first: 15, count: 2, address: "239.1.1.2"), removedID)
+    window.target.onTaken = { _ in window.take([Situation.playback, new, zeros]) }
+    window.target.results = [nil]
+    changes.add(sdp: sdp)
+    window.waitForDriver()
+    expectTrue(changes.refusal == nil && window.model.selectedStream?.id == zeros.id, "an address with zeros in front")
+
     let lost = TestWindow([stream])
     lost.target.results = [nil]
     lost.target.onTaken = { _ in lost.model.take(.noValidAnswer(version: nil), at: situationTime) }
@@ -417,6 +427,17 @@ private func testNoAnswer() {
     waitUntil("the list is back") {
         lost.changes.reason(at: place) == "No answer from the driver. The stream is still there"
     }
+    lost.model.take(.noValidAnswer(version: nil), at: situationTime)
+    waitUntil("the list goes away again") { lost.changes.reason(at: place) == "No answer from the driver" }
+
+    // Core Audio says that too when it ends during the call
+    let cut = TestWindow([stream])
+    cut.target.answers = [.unreadable, .unreadable]
+    cut.changes.remove(stream)
+    cut.waitForDriver()
+    expectEqual(cut.changes.reason(at: place) ?? "nil", "The driver can't read the request", "it is still there")
+    cut.take([])
+    waitUntil("it was only late") { cut.changes.refusal == nil }
 }
 
 /// Every step that can't be sent says why

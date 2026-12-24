@@ -38,7 +38,6 @@
 // DriverChanger.swift
 "Only administrators can change streams" = "Only administrators can change streams";
 "The driver gave no reason" = "The driver gave no reason";
-"The driver can't read the request" = "The driver can't read the request";
 
 // DriverRequests.swift
 "No answer from the driver. The stream wasn't added" = "No answer from the driver. The stream wasn't added";
@@ -82,6 +81,8 @@
 // SendChoices.swift
 "Sound stops for a moment." = "Sound stops for a moment.";
 "The Mac's speakers go quiet." = "The Mac's speakers go quiet.";
+"The Mac's sound goes to this stream too." = "The Mac's sound goes to this stream too.";
+"Too few addresses up to %@" = "Too few addresses up to %@";
 "%1$@ used by %2$@" = "%1$@ used by %2$@";
 
 // Stats.swift
@@ -110,6 +111,7 @@
 "Since" = "Since";
 
 // StreamChanges.swift
+"The driver can't read the request" = "The driver can't read the request";
 "The Mac's sound output didn't change" = "The Mac's sound output didn't change";
 "This stream can't be added" = "This stream can't be added";
 
