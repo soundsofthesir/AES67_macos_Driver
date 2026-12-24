@@ -3,6 +3,7 @@
 ///
 ///   aes67ctl doctor  [--interface IF] [--group G]...
 ///   aes67ctl setup   --interface IF [--send G] [--receive G] [options]
+///   aes67ctl setup   --keep [options]
 ///   aes67ctl add     send|receive G --interface IF [options]
 ///   aes67ctl add     receive [G] --session NAME --interface IF [options]
 ///   aes67ctl remove  G
@@ -28,6 +29,7 @@
 #include "DriverChange.h"
 #include "KeepAlive.h"
 #include "LocalNetwork.h"
+#include "OwnVariables.h"
 #include "PacketProbe.h"
 #include "PlayCheck.h"
 #include "SendSdp.h"
@@ -77,6 +79,9 @@ const char* kUsageText = R"(usage:
                    [--ptp-domain D] [--ptp-hybrid] [--no-ptp]
                    [--ptp-grandmaster | --no-ptp-grandmaster]
                    [--no-default-output] [--no-restart]
+  aes67ctl setup   --keep [--interface IF] [--ptp-domain D] [--latency MS]
+                   [--ptp-hybrid | --no-ptp-hybrid] [--no-restart]
+                   [--ptp-grandmaster | --no-ptp-grandmaster | --no-ptp]
   aes67ctl add     send|receive G --interface IF [--channels N] [--first-channel N]
                    [--port P] [--ttl T] [--name NAME] [--no-restart]
                    receive only: [--payload-type N] [--encoding L16|L24]
@@ -129,6 +134,12 @@ Core Audio, but its time doesn't jump. It stops while this Mac sleeps. The
 option stays on in later runs of setup until --no-ptp-grandmaster. Both turn
 PTP on, and keep the domain and the other PTP settings that ptp.json has,
 unless you give new ones.
+
+setup --keep changes only the settings you give, and leaves the others and
+all streams alone. Only an option for the grandmaster turns PTP on, and only
+--no-ptp turns it off. If "clockSource" in streams.json keeps PTP off, an option
+for the grandmaster also sets that back to "auto". --latency is how far behind the current time received
+audio plays, 2 to 20 ms. Streams stay on their own interface.
 
 browse lists the streams other devices announce (SAP) on the interface,
 those RAVENNA devices list over mDNS, and those NMOS registries and devices
@@ -290,12 +301,14 @@ std::unique_ptr<ConfigLock> lockStreams() {
 }
 
 /// The lock is the one from lockStreams(), held since before `entries` were read.
-bool saveStreams(const std::vector<SavedStreamEntry>& entries, const ConfigLock& /*held*/) {
+/// `change` has the file's own settings that are new.
+bool saveStreams(const std::vector<SavedStreamEntry>& entries, const ConfigLock& /*held*/,
+                 const Setup::FileChange& change = {}) {
     std::string error;
     std::optional<std::string> existing;
     if (!readConfigFile(streamsPath(), StreamConfigManager::kMaxFileBytes, existing)) return false;
     if (existing && !canUse(streamsPath(), *existing, true)) return false;
-    const std::string text = Setup::toFileText(entries, existing.value_or(""));
+    const std::string text = Setup::toFileText(entries, existing.value_or(""), change);
     if (text.size() > StreamConfigManager::kMaxFileBytes) {
         std::cerr << streamsPath() << " would be " << text.size() << " bytes, and the driver reads at most "
                   << StreamConfigManager::kMaxFileBytes << "; it was left as it is" << std::endl;
@@ -765,15 +778,80 @@ int turnPtpOff(bool restarts) {
     return !restarts || restartAndWait() ? kOk : kFailed;
 }
 
+/// ptp.json's new text for `setup --keep`, or nullopt with a message
+std::optional<std::string> changedPtpText(const Setup::PtpChange& change) {
+    std::optional<std::string> existing;
+    if (!readConfigFile(ptpPath(), Ptp::Settings::kMaxFileBytes, existing)) return std::nullopt;
+    std::string error;
+    const auto text = Setup::ptpFileTextWith(existing, change, &error);
+    if (!text) std::cerr << ptpPath() << ": " << forLog(error, kMaxErrorText) << "; fix or remove it" << std::endl;
+    return text;
+}
+
+/// setup --keep: writes only the settings that are given. Both texts are ready
+/// before the first is written, so a refused run changes nothing. It restarts
+/// Core Audio also if the files had it all already, as the driver may have
+/// started before that. It doesn't wait for PTP, which status shows.
+int changeSettings(const Args& args) {
+    uint8_t domain = 0;
+    if (!readNumber(args, "--ptp-domain", 0, 127, domain)) return kUsage;
+    const auto change = ptpChange(args, args.values.count("--ptp-domain") ? std::optional(domain) : std::nullopt);
+    const auto latency = decimalNumber(args.value("--latency"));
+    if (needsRoot()) return kFailed;
+    if (const std::string problem = changeProblem(gatherFacts(args.value("--interface"), {})); !problem.empty()) {
+        std::cerr << problem << std::endl;
+        return kFailed;
+    }
+    auto lock = lockStreams();
+    if (!lock) return kFailed;
+
+    std::optional<std::string> ptpText;
+    if (!change.isEmpty() && !(ptpText = changedPtpText(change))) return kFailed;
+    std::optional<std::vector<SavedStreamEntry>> entries;
+    // Turning PTP off needs no good streams.json
+    Setup::FileChange streamsChange{latency, false};
+    if (latency || change.enabled == true) {
+        ClockSourceSetting clockSource;
+        entries = loadStreams(std::cerr, &clockSource, O_NOFOLLOW, latency.has_value());
+        if (!entries) return kFailed;
+        streamsChange.resetsClockSource = change.enabled == true && !clockSource.usesPtp();
+        // Now the file has to be one that can be written too
+        if (streamsChange.resetsClockSource && !loadStreamsToChange()) return kFailed;
+    }
+
+    // ptp.json first: if streams.json then fails, its "clockSource" still keeps
+    // PTP off, as before
+    std::string error;
+    if (ptpText && !writeFile(ptpPath(), *ptpText, &error)) {
+        std::cerr << error << std::endl;
+        return kFailed;
+    }
+    if (!streamsChange.isEmpty() && !saveStreams(*entries, *lock, streamsChange)) {
+        if (ptpText) std::cerr << "ptp.json was updated; streams.json was not" << std::endl;
+        return kFailed;
+    }
+    lock.reset();
+    if (ptpText) {
+        const Ptp::Settings ptp = Ptp::Settings::parse(*ptpText);
+        std::cout << "ptp      " << (ptp.enabled ? "on" : "off") << std::endl;
+    }
+    if (streamsChange.resetsClockSource) {
+        std::cout << "clock    \"clockSource\" in streams.json kept PTP off, and is now \"auto\"" << std::endl;
+    }
+    if (latency) std::cout << "latency  " << *latency << " ms" << std::endl;
+    return args.has("--no-restart") || restartAndWait() ? kOk : kFailed;
+}
+
 int setup(const Args& args) {
     const std::string name = args.value("--interface");
     const std::string sendGroup = args.value("--send");
     const std::string receiveGroup = args.value("--receive");
-    if (!checkInterface(name)) return kUsage;
+    if ((!args.has("--keep") || args.values.count("--interface")) && !checkInterface(name)) return kUsage;
     if (const std::string problem = setupProblem(args); !problem.empty()) {
         std::cerr << problem << std::endl;
         return kUsage;
     }
+    if (args.has("--keep")) return changeSettings(args);
     const bool ptpOnly = sendGroup.empty() && receiveGroup.empty();
     const bool ptpOn = !args.has("--no-ptp");
     std::vector<std::string> groups;
@@ -1139,6 +1217,7 @@ int leave(int code) {
 }  // namespace
 
 int main(int argc, char** argv) {
+    dropOwnVariables(geteuid());
     if (argc < 2 || std::string(argv[1]) == "help" || std::string(argv[1]) == "--help") {
         std::cout << kUsageText;
         return argc < 2 ? kUsage : kOk;

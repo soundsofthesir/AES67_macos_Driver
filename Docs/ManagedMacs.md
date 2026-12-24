@@ -14,11 +14,16 @@ This page is for administrators who install the driver with a device management 
    installer -pkg AES67Driver-VERSION.pkg -target /
    ```
 
-   If your MDM has an "install as managed" option, turn it off. It counts only apps in `/Applications`, and the package has none.
+   If your MDM has an "install as managed" option, turn it off. It counts only apps in `/Applications`, which would be the Manager app and not the driver.
 4. [Check the Mac](#checking-a-mac).
 5. Ask each user to allow the microphone for the recording app. Without it the app records silence. A privacy profile can't allow it, only deny it.
+6. If people use AES67 Manager, tell them to click Allow when macOS asks about devices on the local network. On macOS 15 and later it asks each user the first time that the app searches for streams. Only administrators of the Mac can add, move or remove streams in the app. Standard users can only look.
 
 The package keeps settings files that are there, and restarts Core Audio at its end. With the files in place first, that one restart is enough. It stops all sound on the Mac for a moment, so choose a quiet time. An update works the same way, but read [Updating](../README.md#updating) first: the sound can be louder afterwards.
+
+## Commands that run as root
+
+An MDM runs scripts as root, so they should start the copy of `aes67ctl` in the driver's bundle, `/Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Helpers/aes67ctl`: only root can change it, but on an Intel Mac with Homebrew a user can own `/usr/local/bin` and put another program there. The releases up to 0.1.0-alpha.6 don't have this copy.
 
 ## Settings files
 
@@ -38,7 +43,7 @@ To change the files on a Mac that has the driver, put the new ones in place and 
 ```bash
 chown _coreaudiod:wheel "/Library/Application Support/AES67Driver"
 chmod 755 "/Library/Application Support/AES67Driver"
-/usr/local/bin/aes67ctl restart
+/Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Helpers/aes67ctl restart
 ```
 
 A package that holds the files can give the folder back to root, and the driver then can't save. If only the streams in `streams.json` changed, `aes67ctl reload` instead of `restart` doesn't interrupt the Mac's sound. The driver reads the files only at one of these commands. If it saves before that, it replaces your `streams.json`.
@@ -56,8 +61,8 @@ These must differ:
 Or let `aes67ctl` write the stream on each Mac. It names the stream after the Mac and gives it a new ID. Run as root, with an address for each Mac:
 
 ```bash
-/usr/local/bin/aes67ctl setup --interface en0 --send 239.69.1.2 --no-restart &&
-    /usr/local/bin/aes67ctl restart
+ctl="/Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Helpers/aes67ctl"
+"$ctl" setup --interface en0 --send 239.69.1.2 --no-restart && "$ctl" restart
 ```
 
 `setup` also turns PTP on for that interface, on domain 0 unless you add `--ptp-domain`. With `--no-ptp` it leaves `ptp.json` as it is. With `--no-restart` it doesn't change the Mac's sound output. The user chooses "AES67 Device" in System Settings > Sound.
@@ -85,7 +90,7 @@ Don't change `/Library/LaunchDaemons/com.aes67driver.keepalive.plist`. Each inst
 ## Checking a Mac
 
 ```bash
-/usr/local/bin/aes67ctl doctor
+/Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Helpers/aes67ctl doctor
 plutil -extract CFBundleVersion raw /Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Info.plist
 ```
 
@@ -116,6 +121,6 @@ As root:
 /usr/local/bin/aes67driver-uninstall --yes
 ```
 
-It asks nothing, removes the driver, its commands and the background service, and restarts Core Audio. The settings stay, and so does the Manager app if someone installed it. To remove the settings too, add `--remove-settings`. That deletes the whole settings folder with everything in it. If a user runs it with `sudo`, it also deletes that user's Manager app settings.
+It asks nothing, removes the driver, its commands and the background service, and restarts Core Audio. The settings stay, and so does the Manager app, which you can delete from `/Applications`. To remove the settings too, add `--remove-settings`. That deletes the whole settings folder with everything in it. If a user runs it with `sudo`, it also deletes that user's Manager app settings.
 
 The releases up to 0.1.0-alpha.6 don't have these options. Their uninstaller asks, and without anyone to answer it exits with 1 and removes nothing.

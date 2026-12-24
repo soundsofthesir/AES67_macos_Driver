@@ -75,6 +75,8 @@ func testChanges(messagesFolder: String) {
     testNoAnswer()
     testNotSent()
     testStillAnnounced()
+    testCorrection()
+    testCorrectionWithoutChange()
     testSending(messagesFolder: messagesFolder)
 }
 
@@ -89,6 +91,8 @@ private func testRequestTexts(_ folder: String) throws {
         .map { $0 + "\r\n" }.joined()
     expectEqual(StreamChange.receive(sdp: sdp, interface: "en0", firstInput: nil).json(revision: 7) + "\n",
                 try sample("aesq-add-receive"), "request to receive")
+    expectEqual(StreamChange.replace(addedID, sdp: sdp, channels: 2).json(revision: 7) + "\n",
+                try sample("aesq-add-replace"), "request to replace a stream")
     expectEqual(StreamChange.remove([addedID, removedID]).json(revision: 8) + "\n", try sample("aesq-remove"),
                 "request to remove")
     let entry = DriverMessage.Entry(name: "239.69.20.1", address: "239.69.20.1", port: 5004, sampleRate: 48000,
@@ -286,10 +290,11 @@ final class TestWindow {
     }
 
     func find(_ name: String, address: String, channels: Int = 2, rate: Int = 48000,
-              origin: String = "10.0.0.9") {
+              origin: String = "10.0.0.9", problem: String? = nil) {
+        let problem = problem.map { ", \"problem\": \"\($0)\"" } ?? ""
         line(Data("""
         {"stream": {"name": "\(name)", "address": "\(address)", "port": 5004, "channels": \(channels), \
-        "sampleRate": \(rate), "sender": "\(origin)", "sdp": "v=0\\r\\no=- 1 1 IN IP4 \(origin)\\r\\ns=\(name)"}}
+        "sampleRate": \(rate), "sender": "\(origin)", "sdp": "v=0\\r\\no=- 1 1 IN IP4 \(origin)\\r\\ns=\(name)"\(problem)}}
         """.utf8))
     }
 
@@ -464,6 +469,134 @@ private func testNotSent() {
     let administrators = "Only administrators can change streams"
     expectTrue(reasons() == [administrators, administrators], "no key")
     expectTrue(!changes.isChanging && window.target.requests.isEmpty, "nothing is sent")
+}
+
+/// "Use 2 ch": the button's own conditions, then the change
+private func testCorrection() {
+    let wrong = listed(Situation.faultyNow[2], removedID)  // 1 channel, on input 11, from 10.46.70.35
+    let window = correcting(wrong)
+    let changes = window.changes
+    expectTrue(changes.correction(of: wrong) == nil, "not announced")
+    window.find("Comms", address: "239.69.13.1", channels: 2)
+    expectTrue(changes.correction(of: wrong) == nil, "another device's stream")
+    window.find("Comms", address: "239.69.13.1", channels: 1, origin: "10.46.70.35")
+    expectTrue(changes.correction(of: wrong) == nil, "announced with the same number of channels")
+    window.find("Comms", address: "239.69.13.1", channels: 2, origin: "10.46.70.35", problem: "L20")
+    expectTrue(changes.correction(of: wrong) == nil, "one that the driver can't receive")
+    window.find("Comms", address: "239.69.13.1", channels: 2, rate: 96000, origin: "10.46.70.35")
+    expectTrue(changes.correction(of: wrong) == nil, "one with another rate than the device's")
+    window.find("Comms", address: "239.69.13.1", channels: 2, origin: "10.46.70.35")
+    guard let found = changes.correction(of: wrong) else {
+        expectTrue(false, "a correction")
+        return
+    }
+    expectTrue(found.channels == 2 && found.sender == "10.46.70.35", "its own sender's")
+    for other in [StreamActivity.playing, .noPackets] {
+        let stream = StreamReading(id: wrong.id, entry: wrong.entry, isReadable: true, status: wrong.status,
+                                   activity: other, change: wrong.change)
+        expectTrue(changes.correction(of: stream) == nil, "only for a wrong format")
+    }
+    expectTrue(changes.correction(of: Situation.faultyNow[2]) == nil, "not for an entry without an ID")
+    window.take([wrong], commands: ["reload"])
+    expectTrue(changes.correction(of: wrong) == nil, "a driver without changes")
+    window.take([wrong, Situation.stageBox])
+
+    // Its next inputs are taken, so the driver gives it others
+    let new = listed(reading("Comms", first: 13, count: 2, address: "239.69.13.1"), removedID)
+    window.target.results = ["\"applied\": true, \"saved\": false, \"saveProblem\": \"Full\", \"added\": "
+                                + "[{\"streamID\": \"\(removedID.uuidString.lowercased())\"}]"]
+    window.target.onTaken = { _ in window.take([new, Situation.stageBox]) }
+    changes.use(found, for: wrong)
+    changes.use(found, for: wrong)
+    window.waitForDriver()
+    expectEqual(window.target.requests.map { $0[2] }.joined(separator: "; "), """
+    {
+    "command": "add",
+    "revision": 7,
+    "direction": "receive",
+    "replacesStreamID": "\(removedID.uuidString.lowercased())",
+    "sdp": "v=0\\r\\no=- 1 1 IN IP4 10.46.70.35\\r\\ns=Comms"
+    }
+    """, "one request")
+    expectTrue(window.model.selectedStream?.channels == DeviceChannels(first: 13, count: 2)
+                   && window.model.shownPane == .stream && changes.focus == .heading, "the window stays, with its new inputs")
+    expectTrue(changes.refusal == nil && changes.saveProblem == "Full" && changes.correction(of: new) == nil, "done")
+
+    let left = correcting(wrong)
+    left.target.results = [appliedResult]
+    left.target.onTaken = { _ in
+        left.model.select(Situation.stageBox.id)
+        left.changes.focus = nil
+    }
+    left.changes.use(found, for: wrong)
+    left.waitForDriver()
+    expectTrue(left.model.selectedStream?.id == Situation.stageBox.id && left.changes.focus == nil, "the user has left it")
+
+    // Nobody knows which one it is
+    let unknown = with(.init(name: "A", direction: .receive, address: "239.69.13.1", port: 5004, channels: 1), wrong)
+    let two = correcting(unknown)
+    two.find("A", address: "239.69.13.1", channels: 2)
+    expectTrue(two.changes.correction(of: unknown)?.channels == 2, "of an unknown sender")
+    two.find("B", address: "239.69.13.1", channels: 8, origin: "10.0.0.8")
+    expectTrue(two.changes.correction(of: unknown) == nil, "of two that differ")
+}
+
+/// "Use 2 ch", when the driver refuses it or says nothing
+private func testCorrectionWithoutChange() {
+    let wrong = listed(Situation.faultyNow[2], removedID)
+    let place = ChangePlace.stream(wrong.id)
+    let new = listed(reading("Comms", first: 11, count: 2, address: "239.69.13.1"), removedID)
+    let window = correcting(wrong)
+    let changes = window.changes
+    window.find("Comms", address: "239.69.13.1", channels: 2, origin: "10.46.70.35")
+    guard let found = changes.correction(of: wrong) else {
+        expectTrue(false, "a correction")
+        return
+    }
+    func use() {
+        changes.use(found, for: wrong)
+        window.waitForDriver()
+    }
+    window.target.results = [refusedResult("No room"), nil, nil, nil, nil]
+    use()
+    expectTrue(changes.reason(at: place) == "No room" && window.model.selectedStream?.id == wrong.id
+                   && changes.correction(of: wrong) == found, "why not, and the button stays")
+    use()
+    expectEqual(changes.reason(at: place) ?? "nil", "No answer from the driver. The stream hasn't changed", "not changed")
+    expectTrue(window.target.requests.count == 2, "nothing is sent twice")
+    window.take([new])
+    waitUntil("the driver was only late") { changes.refusal == nil }
+
+    window.take([wrong])
+    window.target.onTaken = { _ in window.take([new]) }
+    use()
+    expectTrue(changes.refusal == nil && changes.focus == .heading, "it has changed")
+
+    window.take([wrong, Situation.stageBox])
+    window.target.onTaken = { _ in window.take([Situation.stageBox]) }
+    use()
+    expectEqual(changes.reasonOfGoneStream ?? "nil", "No answer from the driver. The stream is no longer there", "gone")
+
+    window.take([wrong])
+    window.model.select(wrong.id)
+    window.target.onTaken = { _ in window.model.take(.noValidAnswer(version: nil), at: situationTime) }
+    use()
+    expectEqual(changes.reason(at: place) ?? "nil", "No answer from the driver", "without a list nobody knows")
+    window.take([new])
+    waitUntil("the list is back, with the change") { changes.refusal == nil }
+
+    let count = window.target.requests.count
+    window.model.take(.noDriver(isInstalled: true), at: situationTime)
+    use()
+    expectTrue(changes.reason(at: place) == "No answer from the driver" && window.target.requests.count == count, "not sent")
+}
+
+/// The window on a stream with a wrong format, while it searches
+private func correcting(_ stream: StreamReading) -> TestWindow {
+    let window = TestWindow([stream, Situation.stageBox])
+    window.model.select(stream.id)
+    waitUntil("a search for the stream") { window.searched == ["en0"] }
+    return window
 }
 
 /// `stream` with another entry

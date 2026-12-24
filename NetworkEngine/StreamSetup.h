@@ -70,6 +70,11 @@ std::optional<PersistedStreamConfig> buildReceive(const SDPSession& announced, c
 /// or "" if that isn't known.
 using InterfaceOf = std::function<std::string(const std::string& setting, const std::string& destination)>;
 
+/// `stream` with what it keeps of the entry in `existing` that it replaces, one
+/// with the same group, port and direction, if there is one: see addStream().
+PersistedStreamConfig withSavedFields(PersistedStreamConfig stream, const std::vector<SavedStreamEntry>& existing,
+                                      const InterfaceOf& interfaceOf = {});
+
 /// `existing` with `stream` added. An entry on the same group, port and
 /// direction is replaced (as the driver does); every other entry, readable
 /// or not, is kept as written. nullopt with `error` set if `stream`'s
@@ -164,9 +169,20 @@ std::vector<SavedStreamEntry> removeStreams(const std::vector<SavedStreamEntry>&
                                             const std::string& group,
                                             size_t* removed = nullptr);
 
+/// The settings of streams.json, besides its streams, that change
+struct FileChange {
+    std::optional<double> latencyMs;
+    /// "clockSource" becomes "auto", with which PTP can steer the device
+    bool resetsClockSource{false};
+
+    bool isEmpty() const { return !latencyMs && !resetsClockSource; }
+};
+
 /// The file text for `entries`, in their order, with the settings that
 /// `existing`, the file's text now, has besides its streams ("latencyMs").
-std::string toFileText(const std::vector<SavedStreamEntry>& entries, const std::string& existing = "");
+/// `change` is made to those settings.
+std::string toFileText(const std::vector<SavedStreamEntry>& entries, const std::string& existing = "",
+                       const FileChange& change = {});
 
 /// ptp.json text for following PTP on `networkInterface`, with "dscp",
 /// "kernelSendTime", "grandmaster", "peerDelay", "expectedGrandmasters" and "servo" as
@@ -185,6 +201,24 @@ std::optional<std::string> ptpFileText(const std::optional<std::string>& existin
 std::optional<std::string> ptpFileTextGrandmaster(const std::optional<std::string>& existing,
                                                   const std::string& networkInterface, std::optional<uint8_t> domain,
                                                   bool hybrid, bool isOn, std::string* error);
+
+/// The fields of a ptp.json to change. One without a value stays as it is.
+struct PtpChange {
+    std::optional<bool> enabled;
+    std::optional<std::string> networkInterface;
+    std::optional<uint8_t> domain;
+    std::optional<bool> hybrid;
+    std::optional<bool> grandmaster;
+
+    bool isEmpty() const { return !enabled && !networkInterface && !domain && !hybrid && !grandmaster; }
+};
+
+/// `existing`, the text of a ptp.json (nullopt if there is no file), with only
+/// `change` made, and every other field as it is, also those this version
+/// doesn't know. nullopt with `error` set if `existing` isn't a JSON object, or
+/// if PTP is on in the result and the driver would refuse one of the values.
+std::optional<std::string> ptpFileTextWith(const std::optional<std::string>& existing, const PtpChange& change,
+                                           std::string* error);
 
 /// Whether two texts of a ptp.json have the same members. Their order and the
 /// spaces don't count. False if there was no file or it isn't JSON.

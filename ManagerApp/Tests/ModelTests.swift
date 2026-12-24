@@ -277,6 +277,7 @@ private final class CountingDriver: DriverSource {
     func findDevice() -> AudioObjectID? { hasDevice ? 7 : nil }
     func isInstalled() -> Bool { lock.withLock { installed } }
     func canReadKey() -> Bool { false }
+    func readSettings() -> DriverSettings? { nil }
     func users(of device: AudioObjectID) -> [DeviceUser]? {
         lock.withLock {
             userCount += 1

@@ -54,7 +54,7 @@ aes67driver-report --interface en7
 
 It makes a new folder on your Desktop each time, with:
 
-- `report.txt`: macOS version, Mac model, network link, driver version, checks, streams, PTP state, `streams.json` and `ptp.json`. It also has the names of Core Audio's crash reports and whether each mentions this driver, but not what is in them ([what to do with one](StreamSetup.md#if-core-audio-crashes)), and the last lines of the keepalive service's log file, which versions up to 0.1.0 alpha 5 write. **Newer version:** the description (SDP) of each stream you send.
+- `report.txt`: macOS version, Mac model, network link, versions of the driver and AES67 Manager, checks, streams, PTP state, `streams.json` and `ptp.json`. It also has the names of Core Audio's crash reports and whether each mentions this driver, but not what is in them ([what to do with one](StreamSetup.md#if-core-audio-crashes)), the names of the app's crash reports, and the last lines of the keepalive service's log file, which versions up to 0.1.0 alpha 5 write. **Newer version:** the description (SDP) of each stream you send.
 - `driver.log`: all of the driver's log for the last 60 minutes. Before that, it has only the more important lines, the driver's notices, back to the start of Core Audio but at most 24 hours. The end of `report.txt` says which times it covers. For a longer test, give its length in minutes, such as `--minutes 180`. The most is 1440. **Newer version:** the keepalive service's messages are in it too.
 
 The script can take a few minutes if Core Audio has run for days. It stops a search of the log that takes too long, and `report.txt` says so. It changes no settings and uploads nothing. It asks for your password only if you add `--capture`. Use an administrator account, because macOS doesn't let others read the log.
@@ -233,7 +233,7 @@ After each test, run `ifconfig en7` and the report script. Look in `driver.log` 
 
    There should never be two lines between two empty ones. Two lines are two drivers that both send your streams. Report the output if you see that, and your macOS version.
 
-The package doesn't have the Manager app. If you [built](../CONTRIBUTING.md#build) it, check these too:
+Releases after 0.1.0-alpha.6 have the Manager app in the Applications folder. Check these too:
 
 1. Record from AES67 Device with a receive stream, then unplug the stream's sender. Report how long the window takes to say "No packets for", and whether the symbol in the menu bar gets its warning sign with the window closed. That can take 30 seconds.
 2. Without the mouse, choose each stream, then the Channels view, and open a stream from there.
@@ -242,6 +242,9 @@ The package doesn't have the Manager app. If you [built](../CONTRIBUTING.md#buil
 5. Choose Driver > System Checks and click Firewall Settings. Report which pane opens, and your macOS version.
 6. Play through AES67 Device from an app, then from a browser, and stop each again. Do the same with a recording. Report if a name after Playing or Recording in the sidebar is wrong or stays, or is there while no app uses the device. A browser can show the name of its helper, such as "Safari Graphics and Media".
 7. In Settings, turn on Advanced view, choose a send stream and click Copy SDP. Report if another device can't use the copied text.
+8. Change Receive latency in Settings and click Apply. Cancel the password first, then try again. Report if a cancelled password changes anything, if Settings doesn't close by itself after the restart, or if another setting changed.
+9. Open Settings, unplug a network adapter and plug it in again. Report if the Network menu doesn't follow.
+10. While a receive stream plays, give it another number of channels on its sender. The window should say "Wrong format" and, within about a minute, have a button such as "Use 2 ch". Click it. Report if the button doesn't come, if the sound doesn't come back, or if another stream has a gap.
 
 ## PTP tests
 

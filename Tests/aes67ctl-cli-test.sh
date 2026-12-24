@@ -2,6 +2,27 @@
 # aes67ctl add/list/remove/setup against files in a temp directory. Never
 # restarts coreaudiod and never sends: streams are only written, on lo0.
 set -u
+
+# aes67ctl as root uses none of the AES67_ variables below, and would write the
+# real settings (#27). CI runs this as root: then the user who called sudo does
+# it, or nobody, with copies that this user can reach
+if [ "$(id -u)" -eq 0 ]; then
+    user="${SUDO_USER:-nobody}"
+    [ "$user" != root ] || user=nobody
+    COPIES="$(mktemp -d /tmp/aes67ctl-copies.XXXXXX)" || exit 1
+    trap 'rm -rf "$COPIES"' EXIT
+    cp "$1" "$COPIES/aes67ctl" && cp "$0" "$COPIES/test.sh" && chmod 755 "$COPIES" "$COPIES"/* && cd "$COPIES" || exit 1
+    # Only reads. A file that it can't use would be named
+    echo "not json" >"$COPIES/streams.json"
+    if AES67_CONFIG_PATH="$COPIES/streams.json" ./aes67ctl list 2>&1 | grep -qF "$COPIES/streams.json"; then
+        echo "  FAIL: as root it uses AES67_CONFIG_PATH"
+        exit 1
+    fi
+    sudo -n -u "$user" /usr/bin/env TMPDIR=/tmp ASAN_OPTIONS="${ASAN_OPTIONS:-}" UBSAN_OPTIONS="${UBSAN_OPTIONS:-}" \
+        TSAN_OPTIONS="${TSAN_OPTIONS:-}" /bin/bash "$COPIES/test.sh" "$COPIES/aes67ctl"
+    exit $?
+fi
+
 CTL="$1"
 DIR="$(mktemp -d)"
 trap 'rm -rf "$DIR"' EXIT
@@ -127,22 +148,14 @@ check "doctor fails for a symlink to a pipe, and doesn't wait (#629)" '[ $? -eq 
 linkRun list
 check "list refuses a symlink" '[ $? -eq 1 ] && grep -q "streams-link.json is a symlink" "$DIR/err"'
 
-# A file that can't be read without sudo may be a good one. Root can read any
-# file, and CI runs this as root, so doctor then runs as nobody. That user
-# can't get into $DIR or a home directory: everything it needs goes in /tmp
-SHARED="$(mktemp -d /tmp/aes67ctl-test.XXXXXX)"
-trap 'rm -rf "$DIR" "$SHARED"' EXIT
-mkdir "$SHARED/AES67Driver.driver"
-cp "$CTL" "$SHARED/aes67ctl"
-cp "$AES67_CONFIG_PATH" "$SHARED/streams.json"
-echo '{"enabled": false}' >"$SHARED/ptp.json"
-chmod 755 "$SHARED" "$SHARED/AES67Driver.driver" "$SHARED/aes67ctl"
-chmod 000 "$SHARED/streams.json" "$SHARED/ptp.json"
-withoutRoot() { if [ "$(id -u)" -eq 0 ]; then sudo -n -u nobody "$@"; else "$@"; fi; }
-(cd "$SHARED" && withoutRoot env AES67_CONFIG_PATH="$SHARED/streams.json" AES67_PTP_CONFIG_PATH="$SHARED/ptp.json" \
-    AES67_DRIVER_PATH="$SHARED/AES67Driver.driver" "$SHARED/aes67ctl" doctor) >"$DIR/out" 2>"$DIR/err"
+# A file that can't be read without sudo may be a good one
+cp "$AES67_CONFIG_PATH" "$DIR/locked-streams.json"
+echo '{"enabled": false}' >"$DIR/locked-ptp.json"
+chmod 000 "$DIR/locked-streams.json" "$DIR/locked-ptp.json"
+AES67_CONFIG_PATH="$DIR/locked-streams.json" AES67_PTP_CONFIG_PATH="$DIR/locked-ptp.json" \
+    "$CTL" doctor >"$DIR/out" 2>"$DIR/err"
 code=$?
-check "doctor only warns for files it can't read without sudo (got $code: $(cat "$DIR/out" "$DIR/err"))" '[ "$code" -eq 0 ] && grep -q "^warn  can.t read .*ptp.json without sudo" "$DIR/out" && grep -q "^warn  can.t read .*streams.json without sudo" "$DIR/out"'
+check "doctor only warns for files it can't read without sudo (got $code: $(cat "$DIR/out" "$DIR/err"))" '[ "$code" -eq 0 ] && grep -q "^warn  can.t read .*locked-ptp.json without sudo" "$DIR/out" && grep -q "^warn  can.t read .*locked-streams.json without sudo" "$DIR/out"'
 rm -f "$AES67_PTP_CONFIG_PATH"
 
 "$CTL" remove 239.69.250.3 --no-restart >/dev/null
@@ -275,6 +288,61 @@ ptpOnlyRun --ptp-domain 5
 check "a later setup keeps it, and names the command that turns it off" '[ $? -eq 0 ] && grep -q "\"grandmaster\": true" "$AES67_PTP_CONFIG_PATH" && grep -q "still on .*sudo aes67ctl setup --interface lo0 --no-ptp-grandmaster$" "$DIR/out"'
 ptpOnlyRun --no-ptp-grandmaster
 check "which it does" '[ $? -eq 0 ] && grep -q "\"grandmaster\": false" "$AES67_PTP_CONFIG_PATH" && ! grep -q "grandmaster" "$DIR/out"'
+cp "$DIR/ptp-off.json" "$AES67_PTP_CONFIG_PATH"
+
+# setup --keep, for the Settings of AES67 Manager (#27)
+cp "$AES67_CONFIG_PATH" "$DIR/kept.json"
+keepRun() { "$CTL" setup --keep --no-restart "$@" >"$DIR/out" 2>"$DIR/err"; }
+"$CTL" list >"$DIR/list"
+keepRun --latency 4.5
+check "a new latency leaves every stream and ptp.json" '[ $? -eq 0 ] && grep -q "\"latencyMs\": 4.5" "$AES67_CONFIG_PATH" && "$CTL" list | cmp -s - "$DIR/list" && [ "$(grep -v latencyMs "$AES67_CONFIG_PATH")" = "$(cat "$DIR/kept.json")" ] && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-off.json"'
+cp "$AES67_CONFIG_PATH" "$DIR/before.json"
+keepRun --ptp-domain 3
+check "a new domain leaves the rest of ptp.json and streams.json" '[ $? -eq 0 ] && [ "$(grep -v domain "$AES67_PTP_CONFIG_PATH" | sort)" = "$(grep -v domain "$DIR/ptp-off.json" | sort)" ] && grep -q "\"domain\": 3" "$AES67_PTP_CONFIG_PATH" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+check "and says that PTP is still off" 'grep -q "^ptp      off$" "$DIR/out"'
+cp "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-now.json"
+keepRun --interface gone0 --no-ptp-grandmaster --latency 8
+check "with an interface that has gone nothing is written, and stderr has the reason" '[ $? -eq 1 ] && grep -q "^gone0 not found$" "$DIR/err" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-now.json" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+keepRun --interface 'lo0;x' --latency 8
+check "an odd interface name is a usage error" '[ $? -eq 2 ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+keepRun --ptp-domain "" --latency 8
+check "an empty domain too" '[ $? -eq 2 ] && grep -q "^--ptp-domain must be 0 to 127$" "$DIR/err" && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+keepRun --send 239.69.251.80 --latency 8
+check "a stream too" '[ $? -eq 2 ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/before.json"'
+keepRun --no-ptp-grandmaster
+check "the clock from the network turns PTP on, on the same interface and domain" '[ $? -eq 0 ] && grep -q "\"enabled\": true" "$AES67_PTP_CONFIG_PATH" && grep -q "\"lo0\"" "$AES67_PTP_CONFIG_PATH" && grep -q "\"domain\": 3" "$AES67_PTP_CONFIG_PATH" && grep -q "\"grandmaster\": false" "$AES67_PTP_CONFIG_PATH"'
+sed 's/"latencyMs"/"clockSource": "mac", "latencyMs"/' "$DIR/before.json" >"$AES67_CONFIG_PATH"
+cp "$AES67_CONFIG_PATH" "$DIR/mac.json"
+cp "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-now.json"
+keepRun --ptp-domain 3 --interface lo0
+check "a new domain or network leaves clockSource" '[ $? -eq 0 ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/mac.json" && ! grep -q "^clock " "$DIR/out"'
+keepRun --latency 8
+check "and so does a new latency" '[ $? -eq 0 ] && grep -q "\"clockSource\": \"mac\"" "$AES67_CONFIG_PATH" && ! grep -q "^clock " "$DIR/out"'
+for source in mac 239.69.250.2:5004; do
+    sed "s/\"mac\"/\"$source\"/" "$DIR/mac.json" >"$AES67_CONFIG_PATH"
+    cp "$DIR/ptp-off.json" "$AES67_PTP_CONFIG_PATH"
+    keepRun --ptp-grandmaster
+    check "PTP that clockSource $source keeps off is turned on, and says so" '[ $? -eq 0 ] && grep -q "^clock    \"clockSource\" in streams.json kept PTP off, and is now \"auto\"$" "$DIR/out" && grep -q "\"grandmaster\": true" "$AES67_PTP_CONFIG_PATH" && grep -q "\"clockSource\": \"auto\"" "$AES67_CONFIG_PATH" && [ "$(grep -v clockSource "$AES67_CONFIG_PATH")" = "$(cat "$DIR/before.json")" ] && "$CTL" list | cmp -s - "$DIR/list"'
+done
+for source in ptp auto; do
+    sed "s/\"mac\"/\"$source\"/" "$DIR/mac.json" >"$AES67_CONFIG_PATH"
+    cp "$AES67_CONFIG_PATH" "$DIR/source.json"
+    keepRun --no-ptp-grandmaster
+    check "clockSource $source stays" '[ $? -eq 0 ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/source.json" && ! grep -q "^clock " "$DIR/out"'
+done
+# With two lists of streams the file can be read, but not written
+sed 's/"clockSource": "mac"/"clockSource": "mac", "streams": []/' "$DIR/mac.json" >"$AES67_CONFIG_PATH"
+cp "$AES67_CONFIG_PATH" "$DIR/twice.json"
+cp "$DIR/ptp-now.json" "$AES67_PTP_CONFIG_PATH"
+keepRun --ptp-grandmaster
+check "with a streams.json that can't be written ptp.json stays too" '[ $? -eq 1 ] && [ -s "$DIR/err" ] && cmp -s "$AES67_CONFIG_PATH" "$DIR/twice.json" && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-now.json"'
+echo "not json" >"$AES67_CONFIG_PATH"
+keepRun --latency 4 --ptp-domain 9
+check "with a broken streams.json neither file changes" '[ $? -eq 1 ] && [ "$(cat "$AES67_CONFIG_PATH")" = "not json" ] && cmp -s "$AES67_PTP_CONFIG_PATH" "$DIR/ptp-now.json"'
+rm "$AES67_CONFIG_PATH" "$AES67_PTP_CONFIG_PATH"
+keepRun --interface lo0 --no-ptp
+check "without files, PTP off writes a ptp.json that says so" '[ $? -eq 0 ] && grep -q "\"enabled\": false" "$AES67_PTP_CONFIG_PATH" && [ ! -e "$AES67_CONFIG_PATH" ]'
+cp "$DIR/kept.json" "$AES67_CONFIG_PATH"
 cp "$DIR/ptp-off.json" "$AES67_PTP_CONFIG_PATH"
 
 # 32 channels both ways, as in the README (#591)

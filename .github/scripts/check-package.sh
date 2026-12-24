@@ -26,6 +26,9 @@ esac
 files="$(pkgutil --payload-files "$pkg")"
 for expected in \
     "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver" \
+    "/Applications/AES67Manager.app/Contents/MacOS/AES67Manager" \
+    "/Applications/AES67Manager.app/Contents/Resources/en.lproj/Localizable.strings" \
+    "/Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Helpers/aes67ctl" \
     "/usr/local/bin/aes67ctl" \
     "/usr/local/bin/aes67driver-uninstall" \
     "/usr/local/bin/aes67driver-report"; do
@@ -43,6 +46,36 @@ modes="$(lsbom -p fmug "$bom")"
 for command in aes67ctl aes67driver-uninstall aes67driver-report; do
     grep -Fxq -- "./usr/local/bin/$command"$'\t100755\t0\t0' <<<"$modes" ||
         fail "$command is not owned by root:wheel with mode 755"
+done
+# Every user can open the app, and only root can change it
+app="./Applications/AES67Manager.app"
+for entry in "$app"$'\t40755\t0\t0' "$app/Contents/MacOS/AES67Manager"$'\t100755\t0\t0'; do
+    grep -Fxq -- "$entry" <<<"$modes" || fail "the Manager app is not owned by root:wheel with mode 755"
+done
+grep -Fxq -- "./Applications"$'\t40775\t0\t80' <<<"$modes" ||
+    fail "the package would change the owner or mode of /Applications"
+# Only a bundle that is listed here is replaced as a whole. Otherwise files of
+# an older one can stay in it and break its signature.
+package_info="$expanded/pkg/AES67Driver.pkg/PackageInfo"
+replaced="$(sed -n '/<upgrade-bundle>/,/<\/upgrade-bundle>/p' "$package_info")"
+for bundle in com.aes67driver.audiodevice com.aes67driver.manager; do
+    [[ "$replaced" == *"<bundle id=\"$bundle\""* ]] ||
+        fail "the package does not replace all of an installed $bundle"
+done
+# With a bundle in <relocate>, Installer puts the new one where it finds another
+# copy, for example in a build folder, and not where the package says
+relocated="$(sed -n '/<relocate>/,/<\/relocate>/p' "$package_info")"
+[[ "$relocated" != *"<bundle "* ]] ||
+    fail "the package installs a bundle somewhere else if it finds another copy"
+# AES67 Manager runs this copy as root, and only if nobody else can change it or
+# a folder above it
+helper="./Library/Audio/Plug-Ins/HAL/AES67Driver.driver/Contents/Helpers/aes67ctl"
+grep -Fxq -- "$helper"$'\t100755\t0\t0' <<<"$modes" ||
+    fail "the driver's own aes67ctl is not a file of root:wheel with mode 755"
+folder="$(dirname "$helper")"
+while [ "$folder" != "." ]; do
+    grep -Fxq -- "$folder"$'\t40755\t0\t0' <<<"$modes" || fail "$folder is not owned by root:wheel with mode 755"
+    folder="$(dirname "$folder")"
 done
 [ -f "$expanded/pkg/Distribution" ] || fail "expanded package has no Distribution"
 # The receipt gets this version. Without the build number, every release of 0.1.0
@@ -64,7 +97,7 @@ grep -q "Victor Gaydov" "$license" || fail "libASPL's notice is missing"
 scripts="$(find "$expanded/pkg" -maxdepth 2 -type d -name Scripts | head -1)"
 [ -n "$scripts" ] || fail "expanded package has no install scripts"
 for script in preinstall postinstall configure-driver; do
-    [ -f "$scripts/$script" ] || fail "install scripts are missing $script"
+    [ -x "$scripts/$script" ] || fail "install scripts are missing $script, or it can't be run"
 done
 # launchd opens an output file as the service's user, nobody, and doesn't start
 # the service if that fails (#648)
@@ -72,4 +105,4 @@ if grep -Eq '<key>Standard(Out|Error)Path</key>' "$scripts/configure-driver"; th
     fail "the keepalive service names an output file, so it can't start when that file is missing"
 fi
 
-echo "package $pkg contains the driver, aes67ctl, the uninstaller, the report command, the install scripts and the licenses"
+echo "package $pkg contains the driver with its own aes67ctl, the Manager app, aes67ctl, the uninstaller, the report command, the install scripts and the licenses"

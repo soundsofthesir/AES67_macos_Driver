@@ -10,8 +10,10 @@
 #include "../../NetworkEngine/LogText.h"
 #include "../../NetworkEngine/NetworkInterfaceDetection.h"
 #include "../../NetworkEngine/PTP/PtpLogLines.h"
+#include "../../NetworkEngine/StreamConfig.h"
 #include "../../NetworkEngine/StreamSetup.h"
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -28,6 +30,58 @@ inline std::string ignoredPtpOptions(const Args& args) {
     return hybrid ? "--ptp-hybrid is ignored with --no-ptp" : "";
 }
 
+/// What is wrong with the options of `setup --keep`, or "". It changes only the
+/// settings that are given, and no stream.
+inline std::string keepProblem(const Args& args) {
+    for (const char* option :
+         {"--send", "--receive", "--send-channels", "--receive-channels", "--port", "--ttl", "--no-default-output"}) {
+        if (args.values.count(option) || args.has(option)) return std::string(option) + " can't be used with --keep";
+    }
+    const auto ms = decimalNumber(args.value("--latency"));
+    if (args.values.count("--latency") &&
+        (!ms || *ms < StreamConfigManager::kMinLatencyMs || *ms > StreamConfigManager::kMaxLatencyMs)) {
+        return "--latency must be " + std::to_string(static_cast<int>(StreamConfigManager::kMinLatencyMs)) + " to " +
+               std::to_string(static_cast<int>(StreamConfigManager::kMaxLatencyMs));
+    }
+    // As from a script's unset variable
+    if (args.values.count("--ptp-domain") && args.value("--ptp-domain").empty()) return "--ptp-domain must be 0 to 127";
+    for (const char* option : {"--interface", "--ptp-domain", "--latency"}) {
+        if (args.values.count(option)) return "";
+    }
+    for (const char* option :
+         {"--ptp-hybrid", "--no-ptp-hybrid", "--ptp-grandmaster", "--no-ptp-grandmaster", "--no-ptp"}) {
+        if (args.has(option)) return "";
+    }
+    return "--keep needs a setting to change";
+}
+
+/// What `setup --keep` changes in ptp.json. An option for the grandmaster turns
+/// PTP on, as without --keep. The others leave it on or off.
+/// @param domain the value of --ptp-domain, if it was given
+inline Setup::PtpChange ptpChange(const Args& args, std::optional<uint8_t> domain) {
+    Setup::PtpChange change;
+    if (args.values.count("--interface")) change.networkInterface = args.value("--interface");
+    change.domain = domain;
+    if (args.has("--ptp-hybrid") || args.has("--no-ptp-hybrid")) change.hybrid = args.has("--ptp-hybrid");
+    if (args.has("--ptp-grandmaster") || args.has("--no-ptp-grandmaster")) {
+        change.enabled = true;
+        change.grandmaster = args.has("--ptp-grandmaster");
+    }
+    if (args.has("--no-ptp")) change.enabled = false;
+    return change;
+}
+
+/// Why `setup --keep` changes nothing on this Mac, or "". An interface without
+/// a cable or an address is no reason: the driver tries it again until it works.
+inline std::string changeProblem(const Facts& facts) {
+    if (!facts.driverInstalled) return "driver not installed in /Library/Audio/Plug-Ins/HAL";
+    if (facts.interfaceName.empty()) return "";
+    if (!facts.interfaceExists) return facts.interfaceName + " not found";
+    if (facts.bridge.empty() || facts.bridge == facts.interfaceName) return "";
+    return facts.interfaceName + " is a member of " + facts.bridge +
+           ", so the switch would drop PTP and streams after a few minutes. Turn off Internet Sharing first";
+}
+
 /// What is wrong with setup's options, or "". Without --send and --receive it
 /// sets up only PTP, so options for a stream would do nothing. A group that is
 /// given but empty, as from a script's unset variable, is still an error.
@@ -38,6 +92,12 @@ inline std::string setupProblem(const Args& args) {
     if (args.has("--ptp-grandmaster") && args.has("--no-ptp-grandmaster")) {
         return "give --ptp-grandmaster or --no-ptp-grandmaster, not both";
     }
+    if (args.has("--ptp-hybrid") && args.has("--no-ptp-hybrid")) {
+        return "give --ptp-hybrid or --no-ptp-hybrid, not both";
+    }
+    if (args.has("--keep")) return keepProblem(args);
+    if (args.has("--no-ptp-hybrid")) return "--no-ptp-hybrid needs --keep";
+    if (args.values.count("--latency")) return "--latency needs --keep";
     // Other wrong values get the usual message for a number
     const std::string channels = args.value("--receive-channels");
     if (!channels.empty() && channels.size() <= 6 && channels.find_first_not_of("0123456789") == std::string::npos &&

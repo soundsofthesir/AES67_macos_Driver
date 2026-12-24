@@ -250,9 +250,39 @@ mentions_driver() {
     esac
 }
 
+app="/Applications/AES67Manager.app"
+
+app_version() {
+    local info="$app/Contents/Info.plist" version
+    [ -d "$app" ] || { echo "not in /Applications"; return; }
+    version=$(plutil -extract CFBundleShortVersionString raw "$info" 2>/dev/null) || { echo "can't be read"; return 1; }
+    echo "$version build $(plutil -extract CFBundleVersion raw "$info" 2>/dev/null)"
+}
+
+# report_name FILE: some names end with the Mac's name, which can have dots in
+# it and is cut off
+report_name() {
+    sed -E -e 's#.*/##' -e 's/([0-9]{6})_.*(\.[a-z]+_resource\.[a-z]+)$/\1\2/' \
+        -e 's/([0-9]{6})_.*(\.[^.]*)$/\1\2/' <<<"$1"
+}
+
+# The names of the app's reports, but no contents, because they can be private.
+# macOS keeps crashes in the user's folder, and hangs in the one for all users.
+app_crash_reports() {
+    local folder file found=""
+    for folder in "$HOME/Library/Logs/DiagnosticReports" "/Library/Logs/DiagnosticReports"; do
+        [ -d "$folder" ] || continue
+        [ -r "$folder" ] || { echo "a folder with reports can't be read with this account"; found=1; continue; }
+        while IFS= read -r file; do
+            report_name "$file"
+            found=1
+        done < <(find "$folder" -maxdepth 2 -type f -iname 'AES67Manager*' 2>/dev/null)
+    done
+    [ -n "$found" ] || echo "none"
+}
+
 # Names, and whether each file mentions the driver, but no contents, because
-# they can be private. Some names end with the Mac's name, which can have dots
-# in it and is cut off. macOS moves older files to Retired.
+# they can be private. macOS moves older files to Retired.
 crash_reports() {
     local reports="/Library/Logs/DiagnosticReports" folder file name found=""
     [ -r "$reports" ] || { echo "$reports can't be read with this account"; return 1; }
@@ -260,8 +290,7 @@ crash_reports() {
         [ -d "$folder" ] || continue
         [ -r "$folder" ] || { echo "$folder can't be read with this account"; continue; }
         while IFS= read -r file; do
-            name=$(sed -E -e 's#.*/##' -e 's/([0-9]{6})_.*(\.[a-z]+_resource\.[a-z]+)$/\1\2/' \
-                -e 's/([0-9]{6})_.*(\.[^.]*)$/\1\2/' <<<"$file")
+            name=$(report_name "$file")
             [ "$folder" = "$reports" ] || name="Retired/$name"
             echo "$name  mentions AES67Driver: $(mentions_driver "$file")"
             found=1
@@ -277,6 +306,7 @@ echo "Collecting. This can take a few minutes if Core Audio has run for days."
     section "Mac" mac
     section "Interface $interface" link
     section "aes67ctl version" aes67ctl version
+    section "AES67 Manager" app_version
     has browse || echo "This version has no aes67ctl browse and writes no Stream counters lines."
     section "aes67ctl doctor" aes67ctl doctor --interface "$interface"
     section "aes67ctl list" aes67ctl list
@@ -294,6 +324,7 @@ echo "Collecting. This can take a few minutes if Core Audio has run for days."
     [ ! -f "$keepalive_log" ] ||
         section "Keepalive log file of versions up to 0.1.0 alpha 5, last 50 lines" tail -n 50 "$keepalive_log"
     section "Crash reports of Core Audio, without their contents" crash_reports
+    section "Crash reports of AES67 Manager, without their contents" app_crash_reports
 } >"$folder/report.txt"
 
 # capture FILE SNAPLEN FILTER: packets for $seconds. Root only runs tcpdump:

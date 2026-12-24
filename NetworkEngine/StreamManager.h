@@ -319,7 +319,7 @@ public:
     /// get their turn between two streams, but no save.
     ReloadResult reloadSavedStreams();
 
-    /// What addStreams(), removeStreams() or moveStream() did.
+    /// What addStreams(), replaceStream(), removeStreams() or moveStream() did.
     struct ChangeResult {
         std::optional<Control::Refusal> refusal;  ///< nothing changed then
         size_t kept{0};        ///< loaded streams that play on, also one that moved
@@ -343,6 +343,12 @@ public:
     /// or wrote it. If only the write fails, the streams run and `saved` is
     /// false. Others get their turn between two streams, but no save.
     ChangeResult addStreams(const StreamPlanner& planner);
+
+    /// Puts the one stream that `planner` gives in the place of the one with its
+    /// ID, and saves that, with the same checks. If it doesn't start, the old one
+    /// is started again and the new one refused. The streams stay locked from
+    /// the stop to the start. If the old one is turned off, only its entry changes.
+    ChangeResult replaceStream(const StreamPlanner& planner);
 
     /// Removes these streams, all or none, and saves that, with the same
     /// checks. A stream that isn't loaded (disabled, failed or unreadable)
@@ -496,6 +502,8 @@ public:
     bool stopTransmitterForTesting(const StreamID& id);
     bool failTransmitterStartsForTesting(const StreamID& id, bool fail = true);
     void failNewTransmitterStartsForTesting(bool fail, size_t after = 0);
+    /// The next `count` receivers that are made never start.
+    void failNextReceiversForTesting(size_t count);
     void setRejoinTimesForTesting(const GroupRejoin::Times& times) {
         std::lock_guard<std::mutex> lock(streamsMutex_);
         groupRejoin_ = GroupRejoin(times);
@@ -508,6 +516,7 @@ private:
 #ifdef AES67_STREAM_MANAGER_TEST_HOOK
     // Transmitters that still start before the starts of new ones fail. Guarded by streamsMutex_
     std::optional<size_t> transmittersBeforeFailingForTesting_;
+    size_t failingReceiversForTesting_{0};  // guarded by streamsMutex_
 #endif
     using Lifecycle = StreamLifecycle<RTPReceiver, RTPTransmitter>;
 
@@ -655,6 +664,10 @@ private:
 
     // Configuration helpers (all: caller holds streamsMutex_)
     bool loadSavedStream(const PersistedStreamConfig& config, std::string* reasonOut = nullptr);
+    // Load one that a request asks for. Why it doesn't start, and then it isn't there
+    std::string loadNewStream(const PersistedStreamConfig& config);
+    // Load `config`, or keep it if it is turned off, in the place of the stream with its ID
+    std::optional<Control::Refusal> putInPlace(const PersistedStreamConfig& config, ChangeResult& result);
     // Load `entries` and keep those that aren't loaded
     struct LoadCounts {
         int loaded{0};
@@ -678,10 +691,14 @@ private:
     void releaseKeptCopiesOf(const SDPSession& sdp);  // their channels, for the stream replacing them
     void autoSaveIfEnabled();  // the StreamsEditLock saves after unlocking
 
-    // What addStreams(), removeStreams() and moveStream() have in common: the checks, `plan`
+    // What the changes for a request do before the first stream is touched
+    using StreamPlan = std::function<std::optional<Control::Refusal>(const std::vector<SavedStreamEntry>&)>;
+    StreamPlan planInto(std::vector<PersistedStreamConfig>& wanted, const StreamPlanner& planner) const;
+
+    // What addStreams(), replaceStream(), removeStreams() and moveStream() have in common: the checks, `plan`
     // without the streams lock, `apply` with it, and the save (takes both locks)
     ChangeResult changeStreams(
-        const std::function<std::optional<Control::Refusal>(const std::vector<SavedStreamEntry>&)>& plan,
+        const StreamPlan& plan,
         const std::function<std::optional<Control::Refusal>(StreamsEditLock&, ChangeResult&)>& apply);
 
     // Saving (both: caller holds fileMutex_ and not streamsMutex_)

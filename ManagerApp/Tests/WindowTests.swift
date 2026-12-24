@@ -223,7 +223,7 @@ private func testClockTexts() {
 }
 
 private func testNetworkTexts() {
-    let names = ["en0": "Ethernet", "en7": "USB LAN", "10.0.0.5": "Ethernet"]
+    let names = ["en0": "Ethernet", "en7": "USB LAN", "10.0.0.5": "Ethernet", "en4": "Ethernet Adapter (en4)"]
     func network(_ interfaces: [String?], _ isAdvanced: Bool = false) -> String {
         texts(driverData(interfaces.map { reading("A", first: 1, count: 1, interface: $0) }), isAdvanced)
     }
@@ -232,6 +232,7 @@ private func testNetworkTexts() {
     }
     expectEqual(network(["en0", "en0", nil]), "Ethernet", "one network")
     expectEqual(network(["en0"], true), "Ethernet (en0)", "advanced")
+    expectEqual(network(["en4"], true), "Ethernet Adapter (en4)", "a name of macOS that has the interface")
     expectEqual(network(["en7", "en0"]), "Ethernet, USB LAN", "two networks")
     expectEqual(network(["en9"], true), "en9", "an interface that has gone")
     expectEqual(network(["10.0.0.5"]), "Ethernet", "set by its address")

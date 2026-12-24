@@ -1,6 +1,6 @@
 # Setting up streams
 
-This is the reference for `aes67ctl`, the command that sets up streams. The [README](../README.md#setting-up-a-stream) has a short start for one stream. `aes67ctl help` lists every option.
+This is the reference for `aes67ctl`, the command that sets up streams. The [README](../README.md#setting-up-a-stream) has a short start for one stream, also with the Manager app. `aes67ctl help` lists every option.
 
 `aes67ctl` sets up streams without editing JSON. `en0` in these examples is often Wi-Fi on a MacBook: run `networksetup -listallhardwareports` and use the `Device:` name under your AES67 network's port instead.
 
@@ -55,6 +55,19 @@ sudo aes67ctl setup --interface en0 --no-ptp   # turns PTP off
 ```
 
 If PTP is already off, the second one changes and restarts nothing. Turning PTP on again sets domain 0 and no hybrid mode, unless you pass `--ptp-domain` and `--ptp-hybrid` again. With one of the grandmaster options, both stay as they are in `ptp.json`. Use the first one after `add receive --session`, which doesn't turn PTP on.
+
+### Changing one setting
+
+With `--keep`, `setup` changes only the settings that you give. It leaves every stream, the default output and all other settings as they are:
+
+```bash
+sudo aes67ctl setup --keep --ptp-domain 3        # another domain
+sudo aes67ctl setup --keep --latency 4           # the receive latency, 2 to 20 ms
+sudo aes67ctl setup --keep --interface en7       # PTP on another interface
+sudo aes67ctl setup --keep --no-ptp-hybrid       # Delay_Req multicast again
+```
+
+The domain, the interface and the hybrid mode don't turn PTP on. Both grandmaster options do, and `--no-ptp` turns it off. If [`clockSource`](StreamConfig.md#clock-source) in `streams.json` keeps PTP off, a grandmaster option also sets it back to `"auto"`, and `setup` prints a line that says so. Streams stay on the interface they were added on. If one of the settings can't be used, `setup` says why and writes nothing. Otherwise it restarts Core Audio, unless you add `--no-restart`. The Manager app changes its settings with this command, in the copy of `aes67ctl` that is in the driver's own bundle.
 
 ## Running setup again
 

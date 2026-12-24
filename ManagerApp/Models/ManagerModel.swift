@@ -60,6 +60,14 @@ final class ManagerModel: ObservableObject {
     }
     @Published private var hasMenuBarItem: Bool
 
+    /// Whether the window has the screen of the first start
+    @Published private(set) var showsFirstStart = false
+    /// While the driver's settings change. The first start stays meanwhile, as
+    /// the driver goes away and comes back.
+    var isSettingUp = false {
+        didSet { updateFirstStart() }
+    }
+
     let appVersion: String
 
     private let settings: AppSettings
@@ -70,6 +78,8 @@ final class ManagerModel: ObservableObject {
     private let readInterfaceNames: () -> [String: String]
     private let readAppNames: ([DeviceUser]) -> AppsInUse
     private let longestLiveAge: TimeInterval
+    private let readHasOldStreams: () -> Bool
+    private lazy var hasOldStreams = readHasOldStreams()
     private var visibleViews: Set<UUID> = []
     private var liveWatch: DriverWatch?
     private var menuBarWatch: DriverWatch?
@@ -84,12 +94,14 @@ final class ManagerModel: ObservableObject {
 
     /// While someone looks, a status older than `longestLiveAge` isn't shown any more
     init(monitor: DriverMonitor?, settings: AppSettings, interfaceNames: @escaping () -> [String: String],
-         appNames: @escaping ([DeviceUser]) -> AppsInUse, appVersion: String, longestLiveAge: TimeInterval = 5) {
+         appNames: @escaping ([DeviceUser]) -> AppsInUse, appVersion: String, longestLiveAge: TimeInterval = 5,
+         hasOldStreams: @escaping () -> Bool = { false }) {
         self.monitor = monitor
         self.settings = settings
         readInterfaceNames = interfaceNames
         readAppNames = appNames
         self.longestLiveAge = longestLiveAge
+        readHasOldStreams = hasOldStreams
         self.appVersion = appVersion
         isAdvanced = settings.isAdvanced
         hasMenuBarItem = settings.isInMenuBar
@@ -120,6 +132,7 @@ final class ManagerModel: ObservableObject {
 
     func take(_ new: DriverConnection, at now: Date) {
         connection = new
+        updateFirstStart()
         updateInterfaceNames(at: now)
         updateApps()
         updateDescriptionReads()
@@ -128,6 +141,12 @@ final class ManagerModel: ObservableObject {
         guard let data = new.data, let status = data.status else { return }
         faults.add(data, at: now)
         clock.add(status)
+    }
+
+    private func updateFirstStart() {
+        guard !isSettingUp else { return }
+        let isNeeded = needsFirstStart(data) { hasOldStreams }
+        if isNeeded != showsFirstStart { showsFirstStart = isNeeded }
     }
 
     private static let namesPause: TimeInterval = 5

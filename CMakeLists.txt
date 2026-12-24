@@ -259,7 +259,18 @@ if(APPLE)
     # leaves Info.plist outside the signature ("code has no resources but
     # signature indicates they must be present"), so the bundle does not pass
     # codesign --verify. Re-sign the bundle, still ad hoc, after every link.
+    #
+    # AES67 Manager runs the copy of aes67ctl in Contents/Helpers as root. Only
+    # root can change it there, but Homebrew on Intel Macs gives /usr/local/bin
+    # to a user. It is signed first, as the bundle's signature covers it. The
+    # link depends on aes67ctl, so that a new one gets into the bundle too.
+    set_property(TARGET AES67Driver APPEND PROPERTY LINK_DEPENDS "$<TARGET_FILE:aes67ctl>")
+    add_dependencies(AES67Driver aes67ctl)
+    set(AES67_HELPERS "$<TARGET_BUNDLE_DIR:AES67Driver>/Contents/Helpers")
     add_custom_command(TARGET AES67Driver POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${AES67_HELPERS}"
+        COMMAND ${CMAKE_COMMAND} -E copy "$<TARGET_FILE:aes67ctl>" "${AES67_HELPERS}/aes67ctl"
+        COMMAND codesign --force --sign - "${AES67_HELPERS}/aes67ctl"
         COMMAND codesign --force --sign - "$<TARGET_BUNDLE_DIR:AES67Driver>"
         COMMENT "Ad-hoc signing AES67Driver.driver"
         VERBATIM
@@ -305,6 +316,9 @@ if(APPLE)
         VERBATIM
     )
     add_dependencies(installer AES67Driver aes67ctl)
+    if(TARGET ManagerApp)
+        add_dependencies(installer ManagerApp)
+    endif()
 
     # The .pkg installs both here too
     install(PROGRAMS Installer/uninstall.sh

@@ -175,6 +175,11 @@ public:
     const SDPSession& getSDPSession() const { return sdp_; }
     const ChannelMapping& getMapping() const { return mapping_; }
 
+#ifdef AES67_STREAM_MANAGER_TEST_HOOK
+    /// Tests only, not compiled into the driver: every start() fails, as in RTPTransmitter.
+    bool failStartsForTesting{false};
+#endif
+
 #ifdef AES67_LOAD_TEST_HOOK
     /// Tests only (LoadTest, TestClockRecovery), not compiled into the driver
     /// (#300): called on the receive thread for each packet placement judged,

@@ -19,6 +19,7 @@ namespace {
 
 constexpr const char* kReceive = "receive";
 constexpr const char* kSend = "send";
+constexpr const char* kReplaced = "replacesStreamID";
 constexpr size_t kIDCharacters = 36;     // as in "11111111-2222-3333-4444-555555555555"
 constexpr size_t kMaxAddressBytes = 15;  // "239.255.255.255"
 /// Of a field's name in a reason. Shorter than the key, should an asker put that there
@@ -33,17 +34,6 @@ StreamID idIn(const JsonValue* value) {
 /// Whether a user can read all of `text`: no control characters, and not only spaces.
 bool isPlainText(const std::string& text) {
     return text.find_first_not_of(' ') != std::string::npos && forLog(text, text.size()) == text;
-}
-
-/// Whether `text` has a line or paragraph separator (U+2028, U+2029) or a mark
-/// that changes the direction of what follows (U+202A to U+202E, U+2066 to
-/// U+2069). They can make a name look like another one in an app.
-bool hasHiddenMarks(const std::string& text) {
-    for (size_t at = text.find('\xE2'); at != std::string::npos; at = text.find('\xE2', at + 1)) {
-        const std::string mark = text.substr(at, 3);
-        if ((mark >= "\xE2\x80\xA8" && mark <= "\xE2\x80\xAE") || (mark >= "\xE2\x81\xA6" && mark <= "\xE2\x81\xA9")) return true;
-    }
-    return false;
 }
 
 /// An SDP has line breaks, and some senders put tabs in it.
@@ -143,8 +133,9 @@ private:
 };
 
 NewReceive readReceive(Fields& fields) {
-    fields.allowOnly({"command", "revision", "direction", "networkInterface", "deviceChannelStart", "sdp"});
+    fields.allowOnly({"command", "revision", "direction", "networkInterface", "deviceChannelStart", "sdp", kReplaced});
     NewReceive stream{fields.text("sdp", kMaxNewSdpBytes)};
+    if (fields.has(kReplaced)) stream.replaced = fields.streamID(kReplaced);
     if (hasOtherControls(stream.sdp)) fields.refuse("\"sdp\" has a control character in it");
     return stream;
 }
@@ -155,7 +146,7 @@ NewSend readSend(Fields& fields) {
     NewSend stream;
     stream.name = fields.text("sessionName", kMaxNewNameBytes);
     if (!isPlainText(stream.name)) fields.refuse("\"sessionName\" must not be blank or have control characters in it");
-    if (hasHiddenMarks(stream.name)) {
+    if (withoutHiddenMarks(stream.name) != stream.name) {
         fields.refuse("\"sessionName\" must not have line separators or marks for the text direction in it");
     }
     stream.channels =
@@ -177,10 +168,14 @@ JsonValue toJSON(const AddRequest& request) {
     const auto* const send = std::get_if<NewSend>(&request.stream);
     json.add("command", JsonValue::string(kAddCommand))
         .add("revision", JsonValue::number(request.revision))
-        .add("direction", JsonValue::string(send ? kSend : kReceive))
-        .add("networkInterface", JsonValue::string(request.networkInterface));
+        .add("direction", JsonValue::string(send ? kSend : kReceive));
+    if (!request.networkInterface.empty()) json.add("networkInterface", JsonValue::string(request.networkInterface));
     if (request.firstDeviceChannel) json.add("deviceChannelStart", JsonValue::number(int{*request.firstDeviceChannel}));
-    if (!send) return json.add("sdp", JsonValue::string(std::get<NewReceive>(request.stream).sdp));
+    if (!send) {
+        const auto& receive = std::get<NewReceive>(request.stream);
+        if (receive.replaced) json.add(kReplaced, JsonValue::string(receive.replaced->toString()));
+        return json.add("sdp", JsonValue::string(receive.sdp));
+    }
     json.add("sessionName", JsonValue::string(send->name)).add("numChannels", JsonValue::number(int{send->channels}));
     if (send->group) json.add("connectionAddress", JsonValue::string(*send->group));
     json.add("port", JsonValue::number(int{send->port}));
@@ -218,7 +213,10 @@ std::variant<AddRequest, Refusal> parseAdd(std::string_view json) {
         fields.refuse("\"direction\" must be \"receive\" or \"send\"");
     }
     request.revision = fields.number("revision", 0, UINT64_MAX);
-    request.networkInterface = fields.text("networkInterface", kMaxInterfaceBytes);
+    const auto* const receive = std::get_if<NewReceive>(&request.stream);
+    if (fields.has("networkInterface") || !receive || !receive->replaced) {
+        request.networkInterface = fields.text("networkInterface", kMaxInterfaceBytes);
+    }
     if (!std::all_of(request.networkInterface.begin(), request.networkInterface.end(), [](char c) {
             return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
         })) {

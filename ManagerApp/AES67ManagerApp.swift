@@ -12,6 +12,7 @@ struct AES67ManagerApp: App {
     @StateObject private var model: ManagerModel
     @StateObject private var changes: StreamChanges
     @StateObject private var device = DeviceControl()
+    @StateObject private var setup: DriverSetup
 
     init() {
         let settings = AppSettings(defaults: .standard)
@@ -20,12 +21,17 @@ struct AES67ManagerApp: App {
             settings: settings,
             interfaceNames: networkInterfaceNames,
             appNames: namesOfApps,
-            appVersion: appVersion)
+            appVersion: appVersion,
+            hasOldStreams: { !readOldStreams().isEmpty })
         _model = StateObject(wrappedValue: model)
         let search = NetworkSearch()
-        _changes = StateObject(wrappedValue: StreamChanges(
+        let changes = StreamChanges(
             model: model, search: search, settings: settings, macSound: MacSound(settings: settings),
-            macName: computerName, oldStreams: { readOldStreams() }))
+            macName: computerName, oldStreams: { readOldStreams() })
+        _changes = StateObject(wrappedValue: changes)
+        let setup = DriverSetup(model: model)
+        setup.firstStartEnded = { [weak changes] in changes?.show(.network) }
+        _setup = StateObject(wrappedValue: setup)
         // Its aes67ctl would go on for up to 40 seconds
         NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification, object: nil,
                                                queue: .main) { _ in search.search(on: nil) }
@@ -34,7 +40,7 @@ struct AES67ManagerApp: App {
     var body: some Scene {
         // One window, which openWindow shows again after it was closed
         Window("AES67 Manager", id: WindowID.main) {
-            MainWindow(model: model, device: device, changes: changes)
+            MainWindow(model: model, device: device, changes: changes, setup: setup)
         }
         .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 900, height: 560)
@@ -43,7 +49,7 @@ struct AES67ManagerApp: App {
         Window("System Checks", id: WindowID.checks) { SystemChecksView() }
             .windowResizability(.contentSize)
 
-        Settings { SettingsView(model: model) }
+        Settings { SettingsView(model: model, setup: setup) }
 
         MenuBarExtra(isInserted: $model.isInMenuBar) {
             MenuPanel(model: model) {

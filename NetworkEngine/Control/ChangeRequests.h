@@ -38,6 +38,9 @@ inline constexpr size_t kMaxRemovedStreams = 256;
 
 struct NewReceive {
     std::string sdp;  ///< as the sender describes it
+    /// The receive stream that this is a corrected description of. The new one
+    /// takes its place, with its ID and what the user chose for it.
+    std::optional<StreamID> replaced{};
 };
 
 struct NewSend {
@@ -52,8 +55,11 @@ struct NewSend {
 
 struct AddRequest {
     uint64_t revision{0};  ///< of the "aesl" that the asker decided by
-    std::string networkInterface;  ///< its name, or "auto" as in streams.json: the one the routing table gives
-    /// The first device channel, from 0 as in "aesl". Without it the driver picks free ones.
+    /// Its name, or "auto" as in streams.json: the one the routing table gives.
+    /// "" only for a stream that replaces another: the other's setting stays
+    std::string networkInterface;
+    /// The first device channel, from 0 as in "aesl". Without it the driver picks
+    /// free ones, first of all those of the stream that is replaced.
     std::optional<uint16_t> firstDeviceChannel;
     std::variant<NewReceive, NewSend> stream;
 };

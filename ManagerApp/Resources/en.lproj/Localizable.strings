@@ -42,6 +42,7 @@
 // DriverRequests.swift
 "No answer from the driver. The stream wasn't added" = "No answer from the driver. The stream wasn't added";
 "No answer from the driver. The stream is still there" = "No answer from the driver. The stream is still there";
+"No answer from the driver. The stream hasn't changed" = "No answer from the driver. The stream hasn't changed";
 "No answer from the driver. The stream hasn't moved" = "No answer from the driver. The stream hasn't moved";
 "No answer from the driver. The stream is no longer there" = "No answer from the driver. The stream is no longer there";
 
@@ -179,6 +180,7 @@
 "Not saved" = "Not saved";
 "No stream carries the Mac's sound" = "No stream carries the Mac's sound";
 "Use %@" = "Use %@";
+"Use domain %@" = "Use domain %@";
 
 // ManagerCommands.swift
 "Sample Rate" = "Sample Rate";
@@ -235,6 +237,33 @@
 "No audio stream in this text" = "No audio stream in this text";
 "Choose file" = "Choose file";
 
+// Networks.swift
+"Connected" = "Connected";
+"No cable" = "No cable";
+"Sound can drop out" = "Sound can drop out";
+
+// DriverSettings.swift
+"From the network" = "From the network";
+
+// DriverSetup.swift
+"Your streams stay on %@." = "Your streams stay on %@.";
+
+// SetupCommand.swift
+"%@ can't be used" = "%@ can't be used";
+"Not only root can change %@" = "Not only root can change %@";
+
+// DriverSettingsRows.swift
+"Receive latency" = "Receive latency";
+"0 to 127" = "0 to 127";
+"Unicast delay requests" = "Unicast delay requests";
+"Apply" = "Apply";
+"Needs your password. Sound stops for a moment." = "Needs your password. Sound stops for a moment.";
+"Restarting Core Audio" = "Restarting Core Audio";
+
+// FirstStartView.swift
+"Set up" = "Set up";
+"Change clock" = "Change clock";
+
 // SettingsView.swift
 "Advanced view" = "Advanced view";
 "Show in menu bar" = "Show in menu bar";
@@ -274,6 +303,7 @@
 "Still announced" = "Still announced";
 "Yes" = "Yes";
 "Remove %@?" = "Remove %@?";
+"Use %lld ch" = "Use %lld ch";
 "Keep" = "Keep";
 "Remove" = "Remove";
 

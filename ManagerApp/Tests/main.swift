@@ -192,6 +192,8 @@ testHistory()
 testModel()
 testChanges(messagesFolder: CommandLine.arguments[2])
 testSearch(messagesFolder: CommandLine.arguments[2])
+testSettings()
+testSetup()
 
 if failures > 0 {
     exit(1)
