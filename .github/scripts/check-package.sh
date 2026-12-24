@@ -51,6 +51,8 @@ app="./Applications/AES67Manager.app"
 for entry in "$app"$'\t40755\t0\t0' "$app/Contents/MacOS/AES67Manager"$'\t100755\t0\t0'; do
     grep -Fxq -- "$entry" <<<"$modes" || fail "the Manager app is not owned by root:wheel with mode 755"
 done
+grep -Fxq -- "./Applications"$'\t40775\t0\t80' <<<"$modes" ||
+    fail "the package would change the owner or mode of /Applications"
 # With a bundle in <relocate>, Installer puts the new one where it finds another
 # copy, for example in a build folder, and not where the package says
 relocated="$(sed -n '/<relocate>/,/<\/relocate>/p' "$expanded/pkg/AES67Driver.pkg/PackageInfo")"
@@ -76,7 +78,7 @@ grep -q "Victor Gaydov" "$license" || fail "libASPL's notice is missing"
 scripts="$(find "$expanded/pkg" -maxdepth 2 -type d -name Scripts | head -1)"
 [ -n "$scripts" ] || fail "expanded package has no install scripts"
 for script in preinstall postinstall configure-driver; do
-    [ -f "$scripts/$script" ] || fail "install scripts are missing $script"
+    [ -x "$scripts/$script" ] || fail "install scripts are missing $script, or it can't be run"
 done
 # launchd opens an output file as the service's user, nobody, and doesn't start
 # the service if that fails (#648)

@@ -150,6 +150,15 @@ pkgbuild \
     --install-location "/" \
     "$COMPONENT_PKG"
 
+# pkgbuild writes root:wheel and mode 755 for /Applications, and Installer can
+# give an existing folder what the package says. Write what macOS has, as
+# Apple's own packages do, or administrators could no longer drag apps there.
+EXPANDED="$OUTPUT_DIR/component"
+pkgutil --expand "$COMPONENT_PKG" "$EXPANDED"
+lsbom "$EXPANDED/Bom" | sed -E $'s|^(\\./Applications)\t[0-7]+\t0/0|\\1\t40775\t0/80|' > "$OUTPUT_DIR/files.txt"
+mkbom -i "$OUTPUT_DIR/files.txt" "$EXPANDED/Bom"
+pkgutil --flatten "$EXPANDED" "$COMPONENT_PKG"
+
 DIST_XML="$OUTPUT_DIR/Distribution.xml"
 sed "s/@PACKAGE_VERSION@/$PACKAGE_VERSION/" "$SCRIPT_DIR/Distribution.xml" > "$DIST_XML"
 
@@ -170,7 +179,7 @@ productbuild \
     --resources "$RESOURCES_DIR" \
     ${PRODUCT_SIGN_ARGS[@]+"${PRODUCT_SIGN_ARGS[@]}"} \
     "$FINAL_PKG"
-rm -rf "$COMPONENT_PKG" "$DIST_XML" "$RESOURCES_DIR"
+rm -rf "$COMPONENT_PKG" "$DIST_XML" "$RESOURCES_DIR" "$EXPANDED" "$OUTPUT_DIR/files.txt"
 
 if [ -n "$INSTALLER_ID" ] && [ -n "${NOTARY_PROFILE:-}" ]; then
     echo "Notarizing..."
