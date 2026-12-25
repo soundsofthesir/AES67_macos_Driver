@@ -34,14 +34,15 @@ inline ZeroTimeStamp zeroTimeStampAt(const MediaClock::Snapshot& clock, uint64_t
     return {static_cast<double>(boundary), clock.hostAt(clock.origin + boundary), clock.generation};
 }
 
-/// Gives out each period's zero timestamp as it was first worked out. PTP
-/// corrects the clock's rate while it runs, and the start of the
-/// current period, worked out again with the new rate, moves by a few ticks:
-/// Core Audio would get one sample time with two host times. Programs on the
-/// device then started with a stopped clock or an output time of 2^31 samples,
-/// and stayed silent (macOS 27.3.1). Kept, a correction reaches it with the next
-/// period, in full, because every period is worked out from the clock and not
-/// from the one before.
+/// Gives out each period's zero timestamp as it was first worked out. PTP, or
+/// the clock recovered from a stream, corrects the clock's rate while it runs,
+/// and the start of the current period, worked out again with the new rate,
+/// moves by a few ticks: Core Audio would get one sample time with two host
+/// times. Without this, programs on the device could start with a stopped clock
+/// or an output time of 2^31 samples and stay silent (macOS 27.3.1). Why isn't
+/// fully understood: other devices that repeat a sample time like this stayed
+/// right. Kept, a correction reaches Core Audio with the next period, in full,
+/// because every period is worked out from the clock and not from the one before.
 ///
 /// Real-time safe: no lock and no memory. One caller at a time. libASPL calls
 /// GetZeroTimeStampImpl under its IO lock.
