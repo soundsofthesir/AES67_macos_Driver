@@ -9,7 +9,6 @@
 #include "VolumeScale.h"
 #include "DebugLog.h"
 #include "HalExceptionGuard.h"
-#include "../NetworkEngine/Clock/DeviceTimeline.h"
 #include "../NetworkEngine/Clock/HostTime.h"
 #include "../NetworkEngine/Clock/TimelineRestart.h"
 #include "../NetworkEngine/Control/ControlKey.h"
@@ -825,7 +824,7 @@ std::vector<std::string> AES67Device::SettingsThatNeedARestart() const {
 OSStatus AES67Device::GetZeroTimeStampImpl(UInt32 clientID, Float64* outSampleTime, UInt64* outHostTime,
                                            UInt64* outSeed) {
     // RT-SAFE: lock-free snapshot, no allocation
-    const ZeroTimeStamp zts = zeroTimeStampAt(mediaClock_.snapshot(), hostTimeNow(), kZeroTimeStampPeriod);
+    const ZeroTimeStamp zts = zeroTimeStamps_.at(mediaClock_.snapshot(), hostTimeNow(), kZeroTimeStampPeriod);
     *outSampleTime = zts.sampleTime;
     *outHostTime = zts.hostTime;
     *outSeed = zts.seed;

@@ -15,6 +15,7 @@
 #include "../NetworkEngine/RTSafeStreamInterface.h"
 #include "../NetworkEngine/Control/ChangeRequests.h"
 #include "../NetworkEngine/Control/ControlChannel.h"
+#include "../NetworkEngine/Clock/DeviceTimeline.h"
 #include "../NetworkEngine/Clock/MediaClock.h"
 #include "../NetworkEngine/Clock/RecoveredClockSource.h"
 #include "../NetworkEngine/Clock/PtpClockSource.h"
@@ -297,6 +298,7 @@ private:
     // serialised by clockWriteMutex_; readers, including
     // GetZeroTimeStampImpl on the IO thread, never lock.
     MediaClock mediaClock_;
+    ZeroTimeStampKeeper zeroTimeStamps_;  // only for GetZeroTimeStampImpl
     mutable std::mutex clockWriteMutex_;  // also guards ptpClock_
 
     // Receive path (step 2 phase 2): network time -> media position, where the
