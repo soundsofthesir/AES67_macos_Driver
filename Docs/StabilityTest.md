@@ -72,7 +72,7 @@ The first tenth begins after 30 minutes.
 
 ![Memory](StabilityTest/memory.svg)
 
-**The Manager app on B.** From about 55 minutes to 5 h 32 min after the start, its memory grew by 30 MB an hour, from 40 to 176 MB. In that time it used about a seventh of its usual CPU. Then its usual load came back and most of the memory was free again, in steps, until it stayed at 53 MB. The sound and the driver weren't affected. [What we did about it](#the-apps-memory-after-the-run) is below.
+**The Manager app on B.** From about 55 minutes to 5 h 32 min after the start, its memory grew by 30 MB an hour, from 40 to 176 MB. In that time it used about a seventh of its usual CPU. Then its usual load came back and most of the memory was free again, in steps, until it stayed at 53 MB. The sound wasn't affected. In the same period the driver and Core Audio used about a fifth more CPU on both Macs, also on A, where the app's window was closed. We don't know why. [What we did about it](#the-apps-memory-after-the-run) is below.
 
 ![CPU](StabilityTest/cpu.svg)
 
@@ -80,7 +80,7 @@ The first tenth begins after 30 minutes.
 
 ## PTP
 
-B followed A with an offset of -2.8 to 1.2 samples and a path delay of 59 to 95 microseconds. Both virtual Macs count on the same clock, so this says nothing about accuracy.
+B followed A with an offset of -2.8 to 1.2 samples and a path delay of 59 to 95 microseconds. Both virtual Macs count on the same clock, so this says nothing about accuracy. The chart draws only the highest offset of each 10 seconds, so the -2.8 isn't in it.
 
 ![PTP on B, which follows A](StabilityTest/ptp.svg)
 
@@ -114,13 +114,13 @@ These two tests ran on 26 December too, each in a new virtual machine with both 
 
 **Without any input for 100 minutes,** neither app grew. Both windows were drawn all the time, so the state of the 8 hours didn't come back. This test shows nothing about the cause.
 
-**The cause isn't proven.** In the 8 hours the app went on reading the driver, used little CPU and grew by about 8 KB a second. A frozen main thread fits that, but nothing recorded what the main thread did. We don't know what would have stopped it, or why it went on later.
+**The cause isn't proven.** In the 8 hours the app went on reading the driver, used little CPU and grew by about 8 KB a second. A frozen main thread fits that, but nothing recorded what the main thread did. It doesn't explain why the driver and Core Audio used more CPU in the same period, also on the Mac where the app's window was closed. So something outside the app may have played a part. We don't know what would have stopped the main thread, or why it went on later.
 
 **Open:** whether the change costs CPU time. That comparison isn't finished.
 
 ## Breaks with small buffers
 
-On 26 December we also compared the driver with and without [#685](https://github.com/soundsofthesir/AES67_macos_Driver/pull/685), the fix for programs that go silent. `jackd` recorded received sound through each driver in turn, 12 times each, in one virtual machine without PTP. The program that sent the sound ran in the same virtual machine. In half of the runs we strained it on purpose, with three busy programs and pauses of 1 to 12 ms every 3 to 5 seconds.
+On 26 December we also compared the driver with and without [#685](https://github.com/soundsofthesir/AES67_macos_Driver/pull/685), the fix for programs that go silent. `jackd` recorded received sound through each driver in turn, in 12 rounds, in one virtual machine without PTP. In each round, each driver ran twice with a buffer of 64 frames and once each with 128 and 256, for 20 seconds each time. The program that sent the sound ran in the same virtual machine. In half of the runs we strained it on purpose, with three busy programs and pauses of 1 to 12 ms every 3 to 5 seconds.
 
 Seconds with at least one break:
 
@@ -160,7 +160,7 @@ Before the 8-hour run, we ended some background programs on the Mac that ran the
 
 ## Figures
 
-The charts and tables use one line every 10 seconds. The CSV files have one line a minute for each stream or Mac, and `seconds` counts from the start of the 8 hours. Counters go on between the lines, so nothing is missing from them. The highest and lowest values of the lines left out are only in the charts and tables. `coreaudiod` is the process of Core Audio.
+The charts and tables use one line every 10 seconds. The CSV files have one line a minute for each stream or Mac, except `faults.csv`, which has one line for each fault. `seconds` counts from the start of the 8 hours. Counters go on between the lines, so nothing is missing from them. The highest and lowest values of the lines left out are only in the charts and tables. `coreaudiod` is the process of Core Audio.
 
 - [sound.csv](StabilityTest/sound.csv): the checked samples
 - [faults.csv](StabilityTest/faults.csv): each fault of the sound
