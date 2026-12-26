@@ -18,8 +18,7 @@ enum StreamsPane {
     case oldStreams
 }
 
-/// What the window and the menu bar item show. It collects the driver's
-/// readings, as DriverMonitor has only the last two. Used on the main thread.
+/// What the window and the menu bar item show. Used on the main thread.
 final class ManagerModel: ObservableObject {
     @Published private(set) var connection = DriverConnection.notReadYet
     @Published private(set) var faults = FaultHistory()
@@ -91,6 +90,7 @@ final class ManagerModel: ObservableObject {
     private var namedInterfaces: Set<String> = []
     private var namedUsers: [DeviceUser] = []
     private var readsDescriptions = false
+    private var ownReadings = DriverReadings()
 
     /// While someone looks, a status older than `longestLiveAge` isn't shown any more
     init(monitor: DriverMonitor?, settings: AppSettings, interfaceNames: @escaping () -> [String: String],
@@ -106,7 +106,7 @@ final class ManagerModel: ObservableObject {
         isAdvanced = settings.isAdvanced
         hasMenuBarItem = settings.isInMenuBar
         updateMenuBarWatch()
-        subscription = monitor?.$connection.dropFirst().sink { [weak self] in self?.take($0, at: Date()) }
+        subscription = monitor?.$readings.dropFirst().sink { [weak self] in self?.show($0, at: Date()) }
     }
 
     // MARK: - Reading
@@ -130,17 +130,22 @@ final class ManagerModel: ObservableObject {
         menuBarWatch = isInMenuBar ? monitor?.watch(.background) : nil
     }
 
+    /// One reading without a monitor, as the tests and the pictures have it
     func take(_ new: DriverConnection, at now: Date) {
-        connection = new
+        ownReadings.add(new, at: now)
+        show(ownReadings, at: now)
+    }
+
+    private func show(_ new: DriverReadings, at now: Date) {
+        connection = new.connection
         updateFirstStart()
         updateInterfaceNames(at: now)
         updateApps()
         updateDescriptionReads()
-        statusTakenAt = new.data?.status == nil ? nil : .now()
+        statusTakenAt = data?.status == nil ? nil : .now()
         limitAge()
-        guard let data = new.data, let status = data.status else { return }
-        faults.add(data, at: now)
-        clock.add(status)
+        if faults != new.faults { faults = new.faults }
+        if clock != new.clock { clock = new.clock }
     }
 
     private func updateFirstStart() {

@@ -21,6 +21,7 @@ func testModel() {
     testWarningStays()
     testInstalledLater()
     testWatches()
+    testBusyMainThread()
     testMenuBarWrites()
     testSelectionWrites()
 }
@@ -256,7 +257,7 @@ private final class CountingDriver: DriverSource {
     private var userCount = 0
     let hasDevice: Bool
     let streams: String
-    let status: String
+    private var status: String
 
     init(hasDevice: Bool = true, streams: String = "", status: String = "") {
         self.hasDevice = hasDevice
@@ -264,6 +265,7 @@ private final class CountingDriver: DriverSource {
         self.status = status
     }
 
+    func setStatus(_ text: String) { lock.withLock { status = text } }
     func setDescriptions(_ text: String) { lock.withLock { descriptions = text } }
     var descriptionReads: Int { lock.withLock { descriptionCount } }
     var userReads: Int { lock.withLock { userCount } }
@@ -297,11 +299,13 @@ private final class CountingDriver: DriverSource {
                 return .text(#"{"descriptions": \#(descriptions)}"#)
             }
         case .status:
-            lock.withLock { reads += 1 }
-            return .text("""
-                {"madeAtMs": \(madeAt(Date())), "streams": [\(status)],
-                 "clock": {"source": "internal", "stable": true, "domain": 0}}
-                """)
+            return lock.withLock {
+                reads += 1
+                return .text("""
+                    {"madeAtMs": \(madeAt(Date())), "streams": [\(status)],
+                     "clock": {"source": "internal", "stable": true, "domain": 0}}
+                    """)
+            }
         }
     }
 }
@@ -352,6 +356,51 @@ private func testWatches() {
     waitUntil("the symbol is back") { model.data?.status != nil }
     expectTrue(driver.statusReads == before + 1, "with one reading")
     expectNoReads("and seldom again")
+}
+
+/// While the main thread stands still, the readings must not pile up for it, and
+/// a fault among them must not be lost
+private func testBusyMainThread() {
+    let id = "66666666-7777-8888-9999-AAAAAAAAAAAA"
+    func status(_ state: String) -> String {
+        """
+        {"id": "\(id)", "direction": "send", "state": "\(state)", "connected": true,
+         "counters": {"packetsSent": 1, "sendErrors": 0, "bytesSent": 1, "packetsSkipped": 0}}
+        """
+    }
+    let driver = CountingDriver(streams: """
+        {"entry": {"sdp": {"direction": "sendonly"}, "mapping": {"streamID": "\(id)"}}, "readable": true}
+        """, status: status("running"))
+    let model = model(DriverMonitor(source: driver, readInterval: 0.02, backgroundInterval: 600, retryInterval: 0.01))
+    model.setVisible(UUID(), true)
+    waitUntil("the stream runs") { model.selectedStream?.status != nil }
+    run(0.1)
+
+    var shown: [UInt64] = []
+    let watch = model.$connection.dropFirst().sink { shown.append($0.data?.status?.madeAtMs ?? 0) }
+    func standStill(for count: Int) {
+        let (before, end) = (driver.statusReads, Date().addingTimeInterval(10))
+        while driver.statusReads < before + count && Date() < end { usleep(1000) }
+        expectTrue(driver.statusReads >= before + count, "the readings go on without the main thread")
+    }
+    let start = Date()
+    standStill(for: 10)
+    driver.setStatus(status("startFailed"))
+    standStill(for: 5)
+    driver.setStatus(status("running"))
+    standStill(for: 10)
+    let end = Date()
+    run(0.2)
+    watch.cancel()
+
+    let late = shown.filter { $0 < madeAt(end) }
+    expectTrue(late.count <= 1, "only the newest reading waited, not \(late.count)")
+    expectTrue(shown.last.map { $0 >= madeAt(end) } == true, "the window has the newest one")
+    expectTrue(shown == shown.sorted(), "no older one comes after it")
+    expectTrue(model.faultCount == 0, "the fault is over")
+    let fault = model.faults.earlier.first
+    expectTrue(model.faults.earlier.count == 1 && fault?.kind == .couldNotStart, "and the app still tells it")
+    expectTrue(fault?.start.map { $0 > start && $0 < end } == true, "with the time at which it began")
 }
 
 /// MenuBarExtra writes back what it has. An update for that never ends.

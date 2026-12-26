@@ -18,9 +18,26 @@ final class DriverWatch {
     deinit { end() }
 }
 
+/// The newest reading, and what the ones before it showed
+struct DriverReadings {
+    private(set) var connection = DriverConnection.notReadYet
+    private(set) var faults = FaultHistory()
+    private(set) var clock = ClockHistory()
+
+    mutating func add(_ new: DriverConnection, at now: Date) {
+        connection = new
+        guard let data = new.data, let status = data.status else { return }
+        faults.add(data, at: now)
+        clock.add(status)
+    }
+}
+
 /// Publishes the driver's live data to the views, on the main thread. It reads
 /// on a queue of its own: Core Audio calls can hang while coreaudiod restarts.
-/// `connection` then stays as it was, so look at the time of its status.
+/// `readings` then stays as it was, so look at the time of its status.
+///
+/// The main thread can stand still too. Only the newest reading waits for it,
+/// with histories that have what the others showed.
 ///
 /// It reads the stream list at start and when the driver reports another one,
 /// and the status only while there is a DriverWatch.
@@ -28,7 +45,8 @@ final class DriverWatch {
 /// The app has one, for as long as it runs: its end removes Core Audio's
 /// listeners on whichever thread that happens.
 final class DriverMonitor: ObservableObject {
-    @Published private(set) var connection = DriverConnection.notReadYet
+    @Published private(set) var readings = DriverReadings()
+    var connection: DriverConnection { readings.connection }
 
     static let backgroundInterval: TimeInterval = 30
 
@@ -44,7 +62,11 @@ final class DriverMonitor: ObservableObject {
     private var pace: DriverReadingPace?
     private var timer: DispatchSourceTimer?
     private var isRetryDue = false
-    private var published = DriverConnection.notReadYet
+    private var newest = DriverReadings()
+
+    private let lock = NSLock()
+    /// For the main thread, which hasn't taken it yet. Only with the lock.
+    private var waiting: DriverReadings?
 
     init(source: DriverSource = CoreAudioDriverSource(), readInterval: TimeInterval = 1,
          backgroundInterval: TimeInterval = DriverMonitor.backgroundInterval, retryInterval: TimeInterval = 0.2) {
@@ -134,8 +156,22 @@ final class DriverMonitor: ObservableObject {
         }
         // Only changes: each one redraws the views
         let connection = session.connection
-        guard connection != published else { return }
-        published = connection
-        DispatchQueue.main.async { [weak self] in self?.connection = connection }
+        guard connection != newest.connection else { return }
+        newest.add(connection, at: Date())
+        let isFirst = lock.withLock {
+            defer { waiting = newest }
+            return waiting == nil
+        }
+        // One block takes whatever is the newest by then
+        guard isFirst else { return }
+        DispatchQueue.main.async { [weak self] in self?.takeWaiting() }
+    }
+
+    private func takeWaiting() {
+        let new = lock.withLock {
+            defer { waiting = nil }
+            return waiting
+        }
+        if let new { readings = new }
     }
 }
