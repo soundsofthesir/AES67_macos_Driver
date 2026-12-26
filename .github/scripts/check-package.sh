@@ -110,8 +110,13 @@ scripts="$(find "$expanded/pkg" -maxdepth 2 -type d -name Scripts | head -1)"
 for script in preinstall postinstall configure-driver; do
     [ -x "$scripts/$script" ] || fail "install scripts are missing $script, or it can't be run"
 done
-attributes="$(find "$scripts" -name '._*')"
-[ -z "$attributes" ] || fail "the install scripts have ._ entries: $(xargs -n1 basename <<<"$attributes" | xargs)"
+# From the archive itself: what pkgutil --expand makes of these entries can
+# depend on the version of macOS
+mkdir "$expanded/raw"
+xar -xf "$pkg" -C "$expanded/raw"
+entries="$(bsdtar -tf "$expanded/raw/AES67Driver.pkg/Scripts")"
+attributes="$(grep -E '(^|/)\._' <<<"$entries" || true)"
+[ -z "$attributes" ] || fail "the install scripts have ._ entries: $(xargs <<<"$attributes")"
 # launchd opens an output file as the service's user, nobody, and doesn't start
 # the service if that fails (#648)
 if grep -Eq '<key>Standard(Out|Error)Path</key>' "$scripts/configure-driver"; then

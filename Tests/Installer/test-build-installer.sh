@@ -101,21 +101,45 @@ for list in list payload; do
         fail "the attributes changed the $list of the package" "$DIFFERENCE"
 done
 
-echo "check-package.sh refuses a package with entries for extended attributes"
+# What this macOS does with the attributes of the scripts, for the log
 pkgbuild --root "$WORK/src/Installer/payload" --scripts "$WORK/src/Installer/scripts" --identifier com.example.test \
     --version 1 "$WORK/attributes.pkg" > /dev/null 2>&1
 pkgutil --expand "$WORK/attributes.pkg" "$WORK/with"
-refusesEntries() {  # <file or folder of the package>, <what it says>
-    rm -rf "$WORK/mixed" && cp -R "$WORK/clean" "$WORK/mixed"
-    rm -rf "$WORK/mixed/AES67Driver.pkg/$1"
-    cp -R "$WORK/with/$1" "$WORK/mixed/AES67Driver.pkg/$1"
-    pkgutil --flatten "$WORK/mixed" "$WORK/src/Installer/output/$LEFT"
+mkdir "$WORK/raw"
+xar -xf "$WORK/attributes.pkg" -C "$WORK/raw"
+echo "  macOS $(sw_vers -productVersion): pkgbuild writes $(bsdtar -tf "$WORK/raw/Scripts" | grep -c '\._') ._ entries for" \
+    "the scripts, pkgutil --expand gives $(find "$WORK/with/Scripts" -name '._*' | wc -l | tr -d ' ') files and" \
+    "$(xattr -r "$WORK/with/Scripts" | grep -c com.example.kept) attributes"
+
+echo "check-package.sh refuses a package with entries for extended attributes"
+# Made by hand: what pkgbuild and pkgutil do with attributes depends on the
+# version of macOS
+GOOD="$WORK/src/Installer/output/$LEFT"
+mkdir -p "$WORK/good" "$WORK/entries/usr/local/bin"
+xar -xf "$GOOD" -C "$WORK/good"
+echo attributes | tee "$WORK/entries/._preinstall" > "$WORK/entries/usr/local/bin/._aes67ctl"
+addEntry() {  # <archive>, <file in entries/>
+    bsdtar --format odc --no-mac-metadata -czf "$WORK/archive" "@$1" -C "$WORK/entries" "$2" && mv "$WORK/archive" "$1"
+}
+refusesEntries() {  # <part of the package>, <what it says>
+    local part="$WORK/mixed/AES67Driver.pkg/$1"
+    rm -rf "$WORK/mixed" && cp -R "$WORK/good" "$WORK/mixed"
+    case "$1" in
+        Payload) addEntry "$part" ./usr/local/bin/._aes67ctl ;;
+        Scripts) addEntry "$part" ./._preinstall ;;
+        Bom)
+            { lsbom "$part"; printf './usr/local/bin/._aes67ctl\t100755\t0/0\t0\t0\n'; } > "$WORK/list"
+            mkbom -i "$WORK/list" "$part"
+            ;;
+    esac
+    rm "$GOOD"
+    (cd "$WORK/mixed" && xar --compression none -cf "$GOOD" -- *)
     if CHECK=$(cd "$WORK/src" && "$ROOT/.github/scripts/check-package.sh" 2>&1); then
         fail "accepted ._ entries in $1"
     fi
     grep -q "$2" <<<"$CHECK" || fail "gave another reason" "$CHECK"
 }
-refusesEntries Payload "the payload has [0-9]* \._ entries"
+refusesEntries Payload "the payload has 1 \._ entries"
 refusesEntries Bom "the list of files has \._ entries"
 refusesEntries Scripts "the install scripts have \._ entries"
 
