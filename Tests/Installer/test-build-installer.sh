@@ -79,6 +79,46 @@ pkgutil --expand "$WORK/src/Installer/output/$LEFT" "$WORK/expanded"
 grep -q '<pkg-info .* version="9\.8\.7\.65"' "$WORK/expanded/AES67Driver.pkg/PackageInfo" ||
     fail "the package version is not 9.8.7.65" "$(cat "$WORK/expanded/AES67Driver.pkg/PackageInfo")"
 
+echo "It leaves the extended attributes of the files out of the package"
+# Like com.apple.provenance, this attribute is still there after xattr -cr
+mkdir "$WORK/attributes"
+# shellcheck disable=SC2016  # expanded by the stand-in
+printf '#!/bin/sh\nexec /usr/bin/xattr -wr com.example.kept yes "$2"\n' > "$WORK/attributes/xattr"
+chmod +x "$WORK/attributes/xattr"
+/usr/bin/xattr -w com.example.kept yes "$WORK/src/Installer/scripts/"*
+build PATH="$WORK/attributes:$WORK/bin:$PATH" DRIVER_BUILD_PATH="$WORK/elsewhere/AES67Driver.driver" \
+    CTL_BUILD_PATH="$WORK/elsewhere/aes67ctl"
+[ "$STATUS" -eq 0 ] || fail "exited $STATUS" "$OUT"
+CHECK=$(cd "$WORK/src" && "$ROOT/.github/scripts/check-package.sh" 2>&1) || fail "the package is wrong" "$CHECK"
+pkgutil --expand "$WORK/src/Installer/output/$LEFT" "$WORK/clean"
+for expanded in expanded clean; do
+    lsbom "$WORK/$expanded/AES67Driver.pkg/Bom" > "$WORK/$expanded.list"
+    # Without the times, which are those of the build
+    bsdtar -tvf "$WORK/$expanded/AES67Driver.pkg/Payload" | awk '{print $1, $3, $4, $5, $9}' > "$WORK/$expanded.payload"
+done
+for list in list payload; do
+    DIFFERENCE=$(diff "$WORK/expanded.$list" "$WORK/clean.$list") ||
+        fail "the attributes changed the $list of the package" "$DIFFERENCE"
+done
+
+echo "check-package.sh refuses a package with entries for extended attributes"
+pkgbuild --root "$WORK/src/Installer/payload" --scripts "$WORK/src/Installer/scripts" --identifier com.example.test \
+    --version 1 "$WORK/attributes.pkg" > /dev/null 2>&1
+pkgutil --expand "$WORK/attributes.pkg" "$WORK/with"
+refusesEntries() {  # <file or folder of the package>, <what it says>
+    rm -rf "$WORK/mixed" && cp -R "$WORK/clean" "$WORK/mixed"
+    rm -rf "$WORK/mixed/AES67Driver.pkg/$1"
+    cp -R "$WORK/with/$1" "$WORK/mixed/AES67Driver.pkg/$1"
+    pkgutil --flatten "$WORK/mixed" "$WORK/src/Installer/output/$LEFT"
+    if CHECK=$(cd "$WORK/src" && "$ROOT/.github/scripts/check-package.sh" 2>&1); then
+        fail "accepted ._ entries in $1"
+    fi
+    grep -q "$2" <<<"$CHECK" || fail "gave another reason" "$CHECK"
+}
+refusesEntries Payload "the payload has [0-9]* \._ entries"
+refusesEntries Bom "the list of files has \._ entries"
+refusesEntries Scripts "the install scripts have \._ entries"
+
 echo "check-package.sh refuses a package that would leave files of an older app behind"
 plutil -remove 1 "$WORK/src/Installer/component.plist"
 build DRIVER_BUILD_PATH="$WORK/elsewhere/AES67Driver.driver" CTL_BUILD_PATH="$WORK/elsewhere/aes67ctl"
