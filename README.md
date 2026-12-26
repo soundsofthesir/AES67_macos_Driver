@@ -8,7 +8,7 @@ A free, open-source driver that sends and receives AES67 network audio on a Mac.
 
 ## Status
 
-- **Tried on real equipment:** one channel each way with Riedel gear, with PTP, in runs of about 15 minutes. That was before the first release.
+- **Tried on real equipment:** one channel each way with an AES67 intercom system, with PTP, in runs of about 15 minutes. That was before the first release.
 - **0.1.0-alpha.7:** installed in virtual machines only, not on a real Mac yet.
 - **0.1.0-alpha.6:** installed on one Apple Silicon Mac with macOS 27. An app played through the device normally, with no network stream running.
 - **Tried only in virtual machines:** AES67 Manager with its first start, settings and changes to streams, and two fixes of 0.1.0-alpha.7. One is for a fault of 0.1.0-alpha.5 and 0.1.0-alpha.6 that stopped the sound while a stream was received, the other for programs that went silent after a busy moment.
