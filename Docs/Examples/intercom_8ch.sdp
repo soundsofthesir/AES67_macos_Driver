@@ -1,6 +1,6 @@
 v=0
 o=- 1729346400 0 IN IP4 192.168.1.100
-s=Riedel Artist IFB
+s=Intercom test IFB
 i=Intercom Feed Back 8 Channels
 t=0 0
 a=clock-domain:PTPv2 0

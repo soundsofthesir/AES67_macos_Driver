@@ -22,7 +22,7 @@
 #include "../Tools/aes67ctl/RunCommand.h"
 #include "../Tools/aes67ctl/SendSdp.h"
 #include "../Tools/aes67ctl/SetupPlan.h"
-#include "ArtistSdp.h"
+#include "LongOriginSdp.h"
 #include "FakeInterfaces.h"
 #include "RtspTestServer.h"
 #include <sys/wait.h>
@@ -2586,17 +2586,17 @@ void testListedOnce() {
 void testLongVersions() {
     std::cout << "Versions above 64 bits: browse and add see which is newer" << std::endl;
     using Over = ListedStreams::Over;
-    const auto stream = [](const std::string& version, const std::string& id = TestSupport::kArtistID) {
+    const auto stream = [](const std::string& version, const std::string& id = TestSupport::kLongID) {
         DiscoveredSession session;
-        TestSupport::ArtistStream artist;
-        artist.version = version;
-        artist.id = id;
-        session.sdpText = TestSupport::artistSdp(artist);
+        TestSupport::LongOriginStream intercom;
+        intercom.version = version;
+        intercom.id = id;
+        session.sdpText = TestSupport::longOriginSdp(intercom);
         session.sdp = SDPParser::parseString(session.sdpText).value_or(SDPSession{});
-        session.sourceAddress = artist.source;
+        session.sourceAddress = intercom.source;
         return session;
     };
-    const auto first = stream(TestSupport::kArtistVersion);
+    const auto first = stream(TestSupport::kLongVersion);
     auto next = stream("246802468024680246802468024680246802469");
     ListedStreams listed;
     CHECK(listed.isNews(first, Over::Sap) && !listed.isNews(first, Over::Rtsp), "listed once");
@@ -2833,8 +2833,8 @@ void testDescribeSend() {
     CHECK(text == start, "auto has no source filter, got: " << text);
     // Copied by hand from a received stream, whose numbers are above 64 bits
     SDPSession copied = saved;
-    copied.sessionIDText = TestSupport::kArtistID;
-    copied.sessionVersionText = TestSupport::kArtistVersion;
+    copied.sessionIDText = TestSupport::kLongID;
+    copied.sessionVersionText = TestSupport::kLongVersion;
     text = SDPParser::generate(describeSend(copied, "auto", "192.0.2.10", std::nullopt, ""));
     CHECK(text == start, "the session ID and version are this Mac's own, got: " << text);
 }

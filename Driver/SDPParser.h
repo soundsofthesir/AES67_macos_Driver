@@ -1,7 +1,7 @@
 //
 // SDPParser.h
 // AES67 macOS Driver - Build #1
-// SDP (Session Description Protocol) parser with Riedel Artist compatibility
+// SDP (Session Description Protocol) parser
 //
 
 #pragma once
@@ -21,7 +21,6 @@ namespace AES67 {
 // SDP Session
 //
 // Represents a complete SDP session description for an AES67 audio stream
-// Compatible with Riedel Artist SDP format
 //
 struct SDPSession {
     // Session-level information
@@ -29,9 +28,10 @@ struct SDPSession {
     std::string sessionInfo;        // i=
     uint64_t sessionID{0};          // o= (session ID)
     uint64_t sessionVersion{0};     // o= (version)
-    // RFC 8866 sets no limit on either number, and a Riedel Artist writes up
-    // to 128 bits. One above 64 bits is here, digit for digit, and the number
-    // above is then 0. Compare versions with isNewerSessionVersion().
+    // RFC 8866 sets no limit on either number, and some intercom
+    // systems write up to 128 bits. One above 64 bits is here, digit for
+    // digit, and the number above is then 0. Compare versions with
+    // isNewerSessionVersion().
     std::string sessionIDText;
     std::string sessionVersionText;
 
@@ -206,7 +206,6 @@ std::string packetSizeProblem(const SDPSession& session);
 // SDP Parser
 //
 // Parses and generates SDP files according to RFC 4566 with AES67 extensions
-// Fully compatible with Riedel Artist SDP format
 //
 class SDPParser {
 public:

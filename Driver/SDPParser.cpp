@@ -1,7 +1,7 @@
 //
 // SDPParser.cpp
 // AES67 macOS Driver - Build #2
-// SDP parser implementation with full Riedel Artist compatibility
+// SDP parser implementation
 //
 
 #include "SDPParser.h"
@@ -752,9 +752,10 @@ std::optional<SdpPtpClock> SDPParser::parsePtpReference(const std::string& value
     // RFC 7273 4.8 with erratum 4450: ptp=<version>:<grandmaster>[:<domain>].
     //   ptp=IEEE1588-2008:00-1D-C1-FF-FE-D1-7B-F3:0
     //   ptp=IEEE1588-2008:00-1D-C1-FF-FE-D1-7B-F3:domain-nmbr=0
-    // The second is the form before the erratum, which Riedel writes. The
-    // RFC is older than IEEE1588-2019: that version is taken to be written
-    // like 2008, whose clock identities and domain numbers it shares.
+    // The second is the form before the erratum, which some intercom
+    // systems write. The RFC is older than IEEE1588-2019: that version is
+    // taken to be written like 2008, whose clock identities and domain numbers
+    // it shares.
     //
     // Not read, as neither can be compared with an IEEE 1588-2008 clock:
     // IEEE1588-2002 (domains are names, and its messages are another

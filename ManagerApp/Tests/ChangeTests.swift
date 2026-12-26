@@ -212,16 +212,16 @@ private func testInterfaceChoice() {
 
 private func testPreview() {
     func text(_ sdp: String) -> String { SDPPreview(sdp)?.text ?? "nil" }
-    let artist = "v=0\no=- 18446744073709551999 18446744073709551999 IN IP4 10.46.70.60\ns=Artist 1-8\n"
+    let intercom = "v=0\no=- 18446744073709551999 18446744073709551999 IN IP4 10.46.70.60\ns=Intercom 1-8\n"
         + "c=IN IP4 239.69.20.1/32\nt=0 0\nm=audio 5004 RTP/AVP 98\na=rtpmap:98 L24/48000/8\na=ptime:1"
-    expectEqual(text(artist), "Artist 1-8, 8 ch", "a session ID above 64 bits")
-    expectEqual(text(artist.replacingOccurrences(of: "\n", with: "\r\n")), "Artist 1-8, 8 ch", "line ends of an SDP")
-    expectEqual(text(artist.replacingOccurrences(of: "48000/8", with: "48000")), "Artist 1-8, 1 ch", "one channel")
+    expectEqual(text(intercom), "Intercom 1-8, 8 ch", "a session ID above 64 bits")
+    expectEqual(text(intercom.replacingOccurrences(of: "\n", with: "\r\n")), "Intercom 1-8, 8 ch", "line ends of an SDP")
+    expectEqual(text(intercom.replacingOccurrences(of: "48000/8", with: "48000")), "Intercom 1-8, 1 ch", "one channel")
     expectEqual(text("m=audio 5004 RTP/AVP 98\nm=audio 5006 RTP/AVP 98\na=rtpmap:98 L24/48000/8"), "", "the first audio")
-    expectEqual(text(artist.replacingOccurrences(of: "m=audio", with: "m=video")), "nil", "no audio")
+    expectEqual(text(intercom.replacingOccurrences(of: "m=audio", with: "m=video")), "nil", "no audio")
     expectEqual(text(""), "nil", "nothing")
-    expectEqual(text(artist + "\u{0}"), "nil", "not a text")
-    expectEqual(text(artist + String(repeating: "\n", count: longestSDP)), "nil", "too long")
+    expectEqual(text(intercom + "\u{0}"), "nil", "not a text")
+    expectEqual(text(intercom + String(repeating: "\n", count: longestSDP)), "nil", "too long")
 
     expectEqual(text("s=A\u{202E}B\nm=audio 1 RTP/AVP 98"), "AB", "a name can't turn the text around it")
     let marks = ["\u{202A}", "\u{202E}", "\u{2066}", "\u{2069}"]
@@ -234,7 +234,7 @@ private func testPreview() {
         expectTrue((try? data.write(to: file)) != nil, "file written")
         return readSDPFile(file)
     }
-    expectTrue(read(Data(artist.utf8)) == artist, "a file")
+    expectTrue(read(Data(intercom.utf8)) == intercom, "a file")
     expectTrue(read(Data(count: longestSDP + 1)) == nil, "a file that is too long")
     expectTrue(read(Data([0xff, 0xfe, 0x00])) == nil, "a file that isn't text")
     try? FileManager.default.removeItem(at: file)

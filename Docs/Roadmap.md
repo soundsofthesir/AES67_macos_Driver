@@ -10,8 +10,8 @@ The driver shows up in Core Audio as one device with 128 inputs and 128 outputs.
 
 | Area | Status | Notes |
 |---|---|---|
-| Receive | Working | Fixed latency, 8 ms by default. The device clock locks to the incoming stream and rides out short network stalls. Received a 1-channel stream from Riedel gear with no loss. |
-| Transmit | First hardware test passed | Sends continuously on the device clock (or PTP time) and announces streams over SAP. A Riedel Artist intercom plays a 1-channel stream from the Mac. Each send stream carries at most 8 channels; `aes67ctl setup` writes a wider send as several 8-channel streams. Not yet tried with Dante or RAVENNA, or with more than one channel. RTCP reports for send and receive streams are off by default and not tried with real devices. |
+| Receive | Working | Fixed latency, 8 ms by default. The device clock locks to the incoming stream and rides out short network stalls. Received a 1-channel stream from an AES67 intercom system with no loss. |
+| Transmit | First hardware test passed | Sends continuously on the device clock (or PTP time) and announces streams over SAP. An AES67 intercom system plays a 1-channel stream from the Mac. Each send stream carries at most 8 channels; `aes67ctl setup` writes a wider send as several 8-channel streams. Not yet tried with Dante or RAVENNA, or with more than one channel. RTCP reports for send and receive streams are off by default and not tried with real devices. |
 | PTP | Working on a real network, off by default | With `ptp.json` turning it on, the slave drives the device clock, receive streams are placed by PTP time, and transmitted streams are stamped with it and name the grandmaster. Locked to a real grandmaster in about 10 seconds with unicast Delay_Req on 18 November 2026, before the stricter lock rule of #231. Only short runs so far. The accuracy work since then has been tested only in simulation and CI. With `"grandmaster": true`, the Mac becomes the grandmaster when the network has none. That is off by default and not tested on a real network. Peer-to-peer delay is an option, off by default and not tried with a real switch. |
 | Manager app | First version | Shows what the driver does, adds, moves and removes streams, and sets the network, the clock and the receive latency. It has been tried in virtual machines with macOS 27. Nobody has tried it on a real Mac or with AES67 equipment. |
 | Install | Pre-release | A signed and notarized `.pkg` on the [releases page](https://github.com/soundsofthesir/AES67_macos_Driver/releases), first published as 0.1.0 alpha 1 on 19 November 2026. It installs the driver, `aes67ctl` and the keepalive service, and after 0.1.0-alpha.6 also the Manager app. |
@@ -107,7 +107,7 @@ Example for a service or live show, with up to 8 channels per stream:
 
 Testers do this alongside the phases. The [hardware test guide](HardwareTesting.md) has the steps. Results go into its [compatibility table](HardwareTesting.md#compatibility-table) of devices, firmware versions and results.
 
-- Riedel Artist plays a stream sent from the Mac, with PTP on (done, 18 November 2026).
+- An AES67 intercom system plays a stream sent from the Mac, with PTP on (done, 18 November 2026).
 - Dante devices play streams sent from the Mac, and send streams to it ([#377](https://github.com/soundsofthesir/AES67_macos_Driver/issues/377)). Then the same with RAVENNA devices.
 - Stereo and 8-channel streams, and runs of several hours ([#28](https://github.com/soundsofthesir/AES67_macos_Driver/issues/28)).
 - Several senders stay in sync with each other.

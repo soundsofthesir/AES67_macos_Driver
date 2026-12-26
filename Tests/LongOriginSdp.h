@@ -1,9 +1,9 @@
 //
-// ArtistSdp.h
+// LongOriginSdp.h
 // AES67 macOS Driver
-// A description of the form a Riedel Artist exports: an o= line whose session
-// ID (37 digits) and version (39 digits) are above 64 bits, c= after m=, and
-// no a=recvonly. Every name, number and address in it is made up.
+// A description of the form some intercom systems export: an o= line whose
+// session ID (37 digits) and version (39 digits) are above 64 bits, c= after
+// m=, and no a=recvonly. Every name, number and address in it is made up.
 //
 
 #pragma once
@@ -12,18 +12,18 @@
 
 namespace AES67::TestSupport {
 
-inline const std::string kArtistID = "1357913579135791357913579135791357913";
-inline const std::string kArtistVersion = "246802468024680246802468024680246802468";
+inline const std::string kLongID = "1357913579135791357913579135791357913";
+inline const std::string kLongVersion = "246802468024680246802468024680246802468";
 
-struct ArtistStream {
-    std::string id{kArtistID};
-    std::string version{kArtistVersion};
+struct LongOriginStream {
+    std::string id{kLongID};
+    std::string version{kLongVersion};
     std::string group{"239.192.144.71"};
     std::string source{"192.0.2.120"};
     std::string port{"5004"};
 };
 
-inline std::string artistSdp(const ArtistStream& stream = {}) {
+inline std::string longOriginSdp(const LongOriginStream& stream = {}) {
     return "v=0\r\n"
            "o=TEST_AES67 " + stream.id + " " + stream.version + " IN IP4 " + stream.source + "\r\n"
            "s=Test stream 1\r\n"

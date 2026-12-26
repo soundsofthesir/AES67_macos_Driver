@@ -3,7 +3,7 @@ o= 0864673200 0 IN IP4 100/8
 a=$:pitme1
 a=92.168.1,
 a=92.084.1,/100
-s=Riedel Art0 0
+s=Intercom t0 0
 a=”lockè- 0
 a=”lPTPv2 0
 a=rezcvonlyÿ
@@ -23,7 +23,7 @@ a=Õÿ8
 a=$:pitme1
 a=92.168.1,
 a=92.084.1,/100
-s=Riedel Art0 0
+s=Intercom t0 0
 a=”lockè- 0
 a=”lPTPv2 0
 a=rezcvonlyÿ
@@ -35,10 +35,10 @@ a=ts-r:1
 a=f[a:48
 a=s
 c=IN IP4 239.69.83.?71/32
-a=o»rtpmap:ÿÿÿRiedelrecvo293 .61/32
+a=o»rtpmap:ÿÿÿIntercrecvo293 .61/32
 a=r000/8
 a
-a=ÕÿÿÿÿRiedel A
+a=ÕÿÿÿÿIntercom
 a=”lock=rtpmap:0
 a=t:0
 -r932

@@ -6,8 +6,8 @@ Results by device are in the [compatibility table](HardwareTesting.md#compatibil
 
 These tests were made before 0.1.0-alpha.1. The changes since then haven't been tried with any AES67 equipment.
 
-- Receiving a 1-channel L24 stream from Riedel gear, with and without PTP. The stream had no packet loss over 10 minutes, and the audio played in Core Audio with no dropouts.
-- Sending a 1-channel L24 stream, 48 kHz with 1 ms packets, that Artist plays. The packets went out on the interface named in the config, not the Mac's default route.
+- Receiving a 1-channel L24 stream from an AES67 intercom system, with and without PTP. The stream had no packet loss over 10 minutes, and the audio played in Core Audio with no dropouts.
+- Sending a 1-channel L24 stream, 48 kHz with 1 ms packets, that the same intercom plays. The packets went out on the interface named in the config, not the Mac's default route.
 - PTP on a real network, on 18 November 2026. The driver locked to the grandmaster in about 10 seconds with unicast Delay_Req (`"hybrid": true`), and every Delay_Req got a reply. The measured path delay was 141 µs on one lock and 62 µs on the next. The rule for lock is stricter now, so it can take longer. In simulation with one Sync a second, the median is 28 seconds and the slowest run took 58.
 
 These were short runs, about 15 minutes, on a dedicated USB Ethernet adapter with a static address.
