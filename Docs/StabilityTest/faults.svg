@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" width="960" height="360" font-family="system-ui,-apple-system,Segoe UI,sans-serif" font-size="12" fill="#191919"><title>Faults of the sound</title><rect width="960" height="360" fill="#fff"/><text x="70" y="24" font-size="16" font-weight="600">Faults of the sound</text>
+<text x="70" y="42" fill="#666666">Each dot is a stretch that wasn't exact. A dot is orange if the stream without the driver was whole at that moment.</text>
+<text x="70" y="68" font-weight="600">Heard on A<tspan fill="#666666" font-weight="400">, length in ms</tspan></text>
+<path d="M70 170.0H830" stroke="#e4e4e4"/><text x="62" y="174.0" text-anchor="end" fill="#666666">0</text>
+<path d="M70 124.0H830" stroke="#e4e4e4"/><text x="62" y="128.0" text-anchor="end" fill="#666666">5</text>
+<path d="M70 78.0H830" stroke="#e4e4e4"/><text x="62" y="82.0" text-anchor="end" fill="#666666">10</text>
+<circle cx="326.0" cy="160.8" r="4" fill="#257de0" stroke="#fff"/>
+<circle cx="842" cy="88.0" r="4" fill="#257de0"/><text x="851" y="92.0">comparison too</text>
+<circle cx="842" cy="106.0" r="4" fill="#f47230"/><text x="851" y="110.0">only the driver</text>
+<text x="70.0" y="186" text-anchor="middle" fill="#666666">0 h</text>
+<text x="165.0" y="186" text-anchor="middle" fill="#666666">1</text>
+<text x="260.0" y="186" text-anchor="middle" fill="#666666">2</text>
+<text x="355.0" y="186" text-anchor="middle" fill="#666666">3</text>
+<text x="450.0" y="186" text-anchor="middle" fill="#666666">4</text>
+<text x="545.0" y="186" text-anchor="middle" fill="#666666">5</text>
+<text x="640.0" y="186" text-anchor="middle" fill="#666666">6</text>
+<text x="735.0" y="186" text-anchor="middle" fill="#666666">7</text>
+<text x="830.0" y="186" text-anchor="middle" fill="#666666">8</text>
+<text x="70" y="204" font-weight="600">Heard on B<tspan fill="#666666" font-weight="400">, length in ms</tspan></text>
+<path d="M70 306.0H830" stroke="#e4e4e4"/><text x="62" y="310.0" text-anchor="end" fill="#666666">0</text>
+<path d="M70 260.0H830" stroke="#e4e4e4"/><text x="62" y="264.0" text-anchor="end" fill="#666666">5</text>
+<path d="M70 214.0H830" stroke="#e4e4e4"/><text x="62" y="218.0" text-anchor="end" fill="#666666">10</text>
+<circle cx="326.0" cy="232.4" r="4" fill="#257de0" stroke="#fff"/>
+<circle cx="842" cy="224.0" r="4" fill="#257de0"/><text x="851" y="228.0">comparison too</text>
+<circle cx="842" cy="242.0" r="4" fill="#f47230"/><text x="851" y="246.0">only the driver</text>
+<text x="70.0" y="322" text-anchor="middle" fill="#666666">0 h</text>
+<text x="165.0" y="322" text-anchor="middle" fill="#666666">1</text>
+<text x="260.0" y="322" text-anchor="middle" fill="#666666">2</text>
+<text x="355.0" y="322" text-anchor="middle" fill="#666666">3</text>
+<text x="450.0" y="322" text-anchor="middle" fill="#666666">4</text>
+<text x="545.0" y="322" text-anchor="middle" fill="#666666">5</text>
+<text x="640.0" y="322" text-anchor="middle" fill="#666666">6</text>
+<text x="735.0" y="322" text-anchor="middle" fill="#666666">7</text>
+<text x="830.0" y="322" text-anchor="middle" fill="#666666">8</text>
+</svg>

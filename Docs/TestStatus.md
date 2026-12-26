@@ -14,6 +14,8 @@ These were short runs, about 15 minutes, on a dedicated USB Ethernet adapter wit
 
 ## Tested on a real Mac
 
+0.1.0-alpha.7 has been installed in virtual machines only, not on a real Mac yet.
+
 0.1.0-alpha.6 has been installed on one Mac, with Apple Silicon and macOS 27, as an update from 0.1.0-alpha.1. Core Audio loaded build 24, the saved streams were still there, and the keepalive service ran. An app played through "AES67 Device" normally. No network stream was running, so this says nothing about sending, receiving or PTP.
 
 ## Tested in Core Audio with test streams
@@ -22,6 +24,7 @@ These were short runs, about 15 minutes, on a dedicated USB Ethernet adapter wit
 - Locks its clock to the incoming stream, so a sender running fast or slow doesn't cause dropouts. [`clockSource`](StreamConfig.md#clock-source) can limit it to one stream, PTP or the Mac's own clock.
 - Rides out short network stalls without losing sync.
 - Sends AES67 streams continuously, on the device clock or PTP time, and announces them over SAP.
+- Ran for [8 hours between two virtual Macs](StabilityTest.md), with a build from shortly before 0.1.0-alpha.7. The driver passed, and one of seven checks failed, the memory of the app.
 
 In macOS 27.3.1 virtual machines, 0.1.0-alpha.5 and 0.1.0-alpha.6 fail with an enabled receive stream whose packets arrive: Core Audio restarts the device many times a second, and apps can't record or play through it. It happens with the default `clockSource` and with a stream as `clockSource`. Later builds have the fix, which has been tested only in virtual machines. For those two versions, set `"clockSource": "ptp"` in `streams.json` if you use PTP, otherwise `"mac"`, then run `sudo aes67ctl restart`. With `"mac"`, the clocks of sender and receiver drift apart, which can cause a dropout now and then.
 
