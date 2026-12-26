@@ -74,6 +74,8 @@ while IFS= read -r -d '' status && IFS= read -r -d '' path; do
     # README.md and LICENSE have to be there.
     case "$status $path" in
         [AM]" "*.md | [AM]" LICENSE" | [AM]" NOTICE" | [AM]" Installer/third-party-licenses.txt") continue ;;
+        # The charts and data of Docs/StabilityTest.md
+        [AM]" Docs/StabilityTest/"*.svg | [AM]" Docs/StabilityTest/"*.csv) continue ;;
     esac
     text_only=false
 

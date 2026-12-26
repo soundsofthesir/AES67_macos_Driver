@@ -41,6 +41,7 @@ text='macos_jobs=[];clang_tidy=false;text_only=true;skipped_checks=["macOS (rele
 expect "a licence change" pull_request true "$text" M LICENSE M README.md M Docs/Step2-Clocking-Plan.md
 expect "the third-party notices" pull_request true "$text" M Installer/third-party-licenses.txt
 expect "Markdown, with a space and an accent" pull_request true "$text" A "Docs/Réglage du son.md"
+expect "the charts and data of the stability test" pull_request true "$text" A Docs/StabilityTest.md A Docs/StabilityTest/cpu.svg M Docs/StabilityTest/sound.csv
 expect "text in a draft reports no check" pull_request false "macos_jobs=[];clang_tidy=false" M LICENSE
 expect "code in a draft reports no check" pull_request false 'macos_jobs=["release"];clang_tidy=false' M ManagerApp/build.sh
 expect "text pushed to main" push true "$text" M README.md
@@ -71,6 +72,8 @@ pr "a deleted README" "$all" true D README.md
 pr "a deleted LICENSE" "$all" true D LICENSE
 pr "a LICENSE that is now a symbolic link" "$all" true T LICENSE
 pr "a code file renamed to .md" "$all" false D Driver/VolumeScale.cpp A Driver/VolumeScale.md
+pr "a script beside the stability test's data" "$all" true A Docs/StabilityTest/report.py
+pr "a CSV file elsewhere" "$all" true A Tests2/data.csv
 pr "an unknown path" "$all" true A Control/Channel.mm
 pr "an unknown path beside a known one" "$all" true M ManagerApp/build.sh A Makefile
 pr "the workflow" "$all" true M .github/workflows/ci.yml
