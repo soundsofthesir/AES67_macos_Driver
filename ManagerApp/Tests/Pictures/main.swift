@@ -324,7 +324,7 @@ let onTheNetwork = [
         + "\"problem\": \"its description can't be read: its line a=ptime:fast\"}}"
 ]
 
-let artistSDP = "v=0\no=- 18446744073709551999 1 IN IP4 10.46.70.60\ns=Artist 1-8\nc=IN IP4 239.69.20.1/32\nt=0 0\n"
+let intercomSDP = "v=0\no=- 18446744073709551999 1 IN IP4 10.46.70.60\ns=Intercom 1-8\nc=IN IP4 239.69.20.1/32\nt=0 0\n"
     + "m=audio 5004 RTP/AVP 98\na=rtpmap:98 L24/48000/8\na=ptime:1"
 
 /// The panes for new send streams, other channels and an earlier version's streams
@@ -455,7 +455,7 @@ func drawChanges() {
     drawWindow("40-standard-user-no-streams", model(.connected(data)))
     let size = CGSize(width: 640, height: 400)
     let changes = changing(model(.connected(now(streams))))
-    draw("41-other-stream-sdp", OtherStreamPane(changes: changes, sdp: artistSDP), size: size)
+    draw("41-other-stream-sdp", OtherStreamPane(changes: changes, sdp: intercomSDP), size: size)
     draw("42-other-stream-wrong-sdp", OtherStreamPane(changes: changes, sdp: "v=0"), size: size)
     draw("43-other-stream-address", OtherStreamPane(changes: changes, way: .address), size: size)
 }

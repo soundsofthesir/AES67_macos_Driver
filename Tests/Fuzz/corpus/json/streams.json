@@ -9,7 +9,7 @@
       "jitterBufferDepth": 0,
       "networkInterface": "",
       "sdp": {
-        "sessionName": "Riedel Artist IFB",
+        "sessionName": "Intercom test IFB",
         "sessionInfo": "Intercom Feed Back 8 Channels",
         "sessionID": 1729346400,
         "sessionVersion": 0,
@@ -32,7 +32,7 @@
       },
       "mapping": {
         "streamID": "e7ff298a-89ac-488e-9048-e125bb210be6",
-        "streamName": "Riedel",
+        "streamName": "Intercom",
         "streamChannelCount": 8,
         "deviceChannelStart": 0,
         "deviceChannelCount": 8
@@ -46,7 +46,7 @@
       "jitterBufferDepth": 0,
       "networkInterface": "",
       "sdp": {
-        "sessionName": "Riedel Artist IFB",
+        "sessionName": "Intercom test IFB",
         "sessionInfo": "Intercom Feed Back 8 Channels",
         "sessionID": 1729346400,
         "sessionVersion": 0,
@@ -69,7 +69,7 @@
       },
       "mapping": {
         "streamID": "1ad6349c-7681-4185-8dad-724a6bc1d2cc",
-        "streamName": "Riedel",
+        "streamName": "Intercom",
         "streamChannelCount": 8,
         "deviceChannelStart": 8,
         "deviceChannelCount": 8

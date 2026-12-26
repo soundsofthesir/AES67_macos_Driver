@@ -128,12 +128,12 @@ int main() {
     // Scenario 2: Multiple streams
     std::cout << "\n\n";
     printSeparator();
-    std::cout << "Scenario 2: Adding multiple streams (Riedel Artist setup)\n";
+    std::cout << "Scenario 2: Adding multiple streams (an intercom system)\n";
     printSeparator();
 
     for (int i = 2; i <= 8; i++) {
         StreamID streamID = StreamID::generate();
-        std::string name = "Riedel Panel " + std::to_string(i);
+        std::string name = "Intercom Panel " + std::to_string(i);
 
         auto mapping = mapper.createDefaultMapping(streamID, name, 8);
         if (mapping) {
@@ -189,7 +189,7 @@ int main() {
     std::cout << "Scenario 4: Creating mapping from SDP file\n";
     printSeparator();
 
-    std::string sdpPath = "Docs/Examples/riedel_artist_8ch.sdp";
+    std::string sdpPath = "Docs/Examples/intercom_8ch.sdp";
     auto session = SDPParser::parseFile(sdpPath);
 
     if (session) {
@@ -236,7 +236,7 @@ int main() {
     std::cout << "  ✓ Real-time stream addition/removal\n\n";
 
     std::cout << "Use cases:\n";
-    std::cout << "  • Riedel Artist intercom (8x 8-channel streams)\n";
+    std::cout << "  • Intercom system (8x 8-channel streams)\n";
     std::cout << "  • Dante/RAVENNA routing (flexible channel counts)\n";
     std::cout << "  • Multi-stream DAW recording (route to specific tracks)\n";
     std::cout << "  • Broadcast mixing (aggregate multiple sources)\n\n";

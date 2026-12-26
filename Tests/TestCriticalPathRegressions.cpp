@@ -16,7 +16,7 @@
 // Uses a non-aborting CHECK so every failure is reported, and works under NDEBUG.
 //
 
-#include "ArtistSdp.h"
+#include "LongOriginSdp.h"
 #include "NoticeCount.h"
 #include "RxTestSupport.h"
 #include "SocketFaults.h"
@@ -3534,7 +3534,7 @@ void testOldFileSurvivesLoadAndSave() {
         "sessionInfo": "Old writer",
         "sessionID": 18446744073709551615,
         "sessionVersion": 9007199254740993,
-        "originUsername": "riedel",
+        "originUsername": "olduser",
         "originAddress": "192.168.1.20",
         "connectionAddress": "239.69.99.60",
         "ttl": 0,
@@ -3653,15 +3653,15 @@ void testSavedTrimIsApplied() {
 
 // The description is added, saved, loaded and played. On loopback the sender
 // is 127.0.0.1, so the source filter names that; the rest is as exported
-void testArtistStreamPlays() {
-    std::cout << "A Riedel Artist's stream, with an o= line above 64 bits, is saved, loaded and played" << std::endl;
-    const std::string path = useEmptyConfig("artist");
-    TestSupport::ArtistStream artist;
-    artist.group = "239.69.99.114";
-    artist.source = "127.0.0.1";
+void testLongOriginStreamPlays() {
+    std::cout << "A stream with an o= line above 64 bits is saved, loaded and played" << std::endl;
+    const std::string path = useEmptyConfig("long-origin");
+    TestSupport::LongOriginStream intercom;
+    intercom.group = "239.69.99.114";
+    intercom.source = "127.0.0.1";
     const uint16_t port = testPort(25454);
-    artist.port = std::to_string(port);
-    const auto sdp = SDPParser::parseString(artistSdp(artist));
+    intercom.port = std::to_string(port);
+    const auto sdp = SDPParser::parseString(longOriginSdp(intercom));
     CHECK(sdp.has_value(), "the description should be read");
     if (!sdp) return;
 
@@ -3688,7 +3688,7 @@ void testArtistStreamPlays() {
     }
     manager.setIOActive(true);
     PlayoutReader reader(harness, {0, 1, 2, 3, 4, 5, 6, 7});
-    LoopbackSender sender(artist.group.c_str(), port, "lo0");
+    LoopbackSender sender(intercom.group.c_str(), port, "lo0");
     SendPacer pacer;
     for (uint16_t i = 0; i < 200; ++i) {
         const uint32_t timestamp = i * kFramesPerPacket;
@@ -7119,7 +7119,7 @@ int main() {
     testConfigPathEnvironmentIsAuthoritative();
     testOldFileSurvivesLoadAndSave();
     testSavedTrimIsApplied();
-    testArtistStreamPlays();
+    testLongOriginStreamPlays();
     testRunningStreamKeepsItsSavedFields();
     testFileOfUnknownVersionIsLeftAlone();
     testRepairedFileIsNotSavedOverUntilLoaded();

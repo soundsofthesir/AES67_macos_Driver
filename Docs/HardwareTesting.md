@@ -399,5 +399,5 @@ Each row comes from a report.
 
 | Device | Firmware | Direction | Stream | PTP | Driver | Result |
 |---|---|---|---|---|---|---|
-| Riedel (model not recorded) | Not recorded | Device to Mac | 1 ch, L24 | With and without | Before 0.1.0-alpha.1 | Played, no loss in 10 minutes |
-| Riedel Artist | Not recorded | Mac to device | 1 ch, L24, 48 kHz, 1 ms | On | Before 0.1.0-alpha.1 | Played |
+| AES67 intercom system (model not recorded) | Not recorded | Device to Mac | 1 ch, L24 | With and without | Before 0.1.0-alpha.1 | Played, no loss in 10 minutes |
+| AES67 intercom system | Not recorded | Mac to device | 1 ch, L24, 48 kHz, 1 ms | On | Before 0.1.0-alpha.1 | Played |

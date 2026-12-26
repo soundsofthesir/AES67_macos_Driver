@@ -1,7 +1,7 @@
 /// @file TestStreamConfig.cpp
 /// @brief The JSON reader/writer and streams.json save/load (#65, #66, #67).
 
-#include "ArtistSdp.h"
+#include "LongOriginSdp.h"
 #include "../NetworkEngine/Json.h"
 #include "../NetworkEngine/ReadFile.h"
 #include "../NetworkEngine/StreamConfig.h"
@@ -272,7 +272,7 @@ void testOldFormatStillLoads() {
       "jitterBufferDepth": 512,
       "networkInterface": "en0",
       "sdp": {
-        "sessionName": "Riedel 1",
+        "sessionName": "Intercom 1",
         "sessionInfo": "",
         "sessionID": 1311768467294899695,
         "sessionVersion": 1,
@@ -295,7 +295,7 @@ void testOldFormatStillLoads() {
       },
       "mapping": {
         "streamID": "0F1E2D3C-4B5A-6978-8796-A5B4C3D2E1F0",
-        "streamName": "Riedel 1",
+        "streamName": "Intercom 1",
         "streamChannelCount": 8,
         "streamChannelOffset": 3,
         "deviceChannelStart": 16,
@@ -462,12 +462,12 @@ void testClockReferencesRoundTrip() {
 void testLongOriginNumbersRoundTrip() {
     std::cout << "A session ID and version above 64 bits are saved as text, and only then" << std::endl;
     CHECK(entryText(makeConfig("Plain")).find("Text\"") == std::string::npos, "not written for other streams");
-    PersistedStreamConfig artist = makeConfig("Artist");
-    const auto sdp = SDPParser::parseString(TestSupport::artistSdp());
+    PersistedStreamConfig intercom = makeConfig("Intercom");
+    const auto sdp = SDPParser::parseString(TestSupport::longOriginSdp());
     CHECK(sdp.has_value(), "the description is read");
     if (!sdp) return;
-    artist.sdp = *sdp;
-    const std::string text = entryText(artist);
+    intercom.sdp = *sdp;
+    const std::string text = entryText(intercom);
     // Versions before this one need a number here, and keep the texts as fields they don't know
     CHECK(text.find("\"sessionID\": 0,") != std::string::npos && text.find("\"sessionVersion\": 0,") != std::string::npos,
           "an older driver can still load the entry");
@@ -485,9 +485,9 @@ void testSendStreamHasItsOwnSession() {
         return entries && !entries->empty() && (*entries)[0].config ? (*entries)[0].config->sdp : SDPSession{};
     };
     PersistedStreamConfig copy = makeConfig("Copy");
-    copy.sdp.sessionIDText = TestSupport::kArtistID;
-    copy.sdp.sessionVersionText = TestSupport::kArtistVersion;
-    CHECK(loaded(copy).sessionIDText == TestSupport::kArtistID, "a receive stream keeps the sender's");
+    copy.sdp.sessionIDText = TestSupport::kLongID;
+    copy.sdp.sessionVersionText = TestSupport::kLongVersion;
+    CHECK(loaded(copy).sessionIDText == TestSupport::kLongID, "a receive stream keeps the sender's");
     for (const char* direction : {"sendonly", "sendrecv"}) {
         copy.sdp.direction = direction;
         const SDPSession own = loaded(copy);

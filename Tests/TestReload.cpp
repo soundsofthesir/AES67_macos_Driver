@@ -8,7 +8,7 @@
 // a directory of the test's own below /private/tmp.
 //
 
-#include "ArtistSdp.h"
+#include "LongOriginSdp.h"
 #include "DeviceTestRig.h"
 #include "TestPorts.h"
 #include "Version.h"
@@ -376,29 +376,29 @@ void testDescriptionsAfterAReload() {
 
 void testNewVersionsRestartNothing() {
     std::cout << "A reload with only a new version above 64 bits stops nothing" << std::endl;
-    auto artist = receiver("Artist", kPlaying, 0);
-    artist.sdp.sessionIDText = kArtistID;
-    artist.sdp.sessionVersionText = kArtistVersion;
+    auto intercom = receiver("Intercom", kPlaying, 0);
+    intercom.sdp.sessionIDText = kLongID;
+    intercom.sdp.sessionVersionText = kLongVersion;
     auto copy = sender("Copy", kSending, 0);  // the same o= line, copied by hand
-    copy.sdp.sessionIDText = kArtistID;
-    copy.sdp.sessionVersionText = kArtistVersion;
-    writeStreams({artist, copy});
+    copy.sdp.sessionIDText = kLongID;
+    copy.sdp.sessionVersionText = kLongVersion;
+    writeStreams({intercom, copy});
     Rig rig;
     startIO(rig);
     const auto before = descriptionsIn(rig);
     const auto id = copy.mapping.streamID.toString();
-    CHECK(before.count(id) == 1 && before.at(id).find(kArtistID) == std::string::npos &&
-              before.at(id).find(kArtistVersion) == std::string::npos,
+    CHECK(before.count(id) == 1 && before.at(id).find(kLongID) == std::string::npos &&
+              before.at(id).find(kLongVersion) == std::string::npos,
           "the send stream is announced with its own session");
 
-    artist.sdp.sessionVersionText = "246802468024680246802468024680246802469";
-    writeStreams({artist, copy});
+    intercom.sdp.sessionVersionText = "246802468024680246802468024680246802469";
+    writeStreams({intercom, copy});
     const JsonValue result = rig.reload();
     CHECK(countsIn(result) == "2 0 0 0", "both play on: " << result.dump(0));
     CHECK(descriptionsIn(rig) == before, "and the send stream is announced as before");
 
-    artist.sdp.sessionIDText = "2357913579135791357913579135791357913";
-    writeStreams({artist, copy});
+    intercom.sdp.sessionIDText = "2357913579135791357913579135791357913";
+    writeStreams({intercom, copy});
     CHECK(countsIn(rig.reload()) == "1 1 1 0", "another session ID is another stream");
     stopIO(rig);
 }

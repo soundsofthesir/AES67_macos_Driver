@@ -4,7 +4,7 @@
 // Unit tests for SDP Parser
 //
 
-#include "ArtistSdp.h"
+#include "LongOriginSdp.h"
 #include "../Driver/SDPParser.h"
 #include <iostream>
 #include <fstream>
@@ -55,12 +55,12 @@ a=framecount:48
     std::cout << "✓ PASSED\n";
 }
 
-void testRiedelCompatibleSDP() {
-    std::cout << "Test: Riedel Artist SDP Parsing... ";
+void testIntercomSDP() {
+    std::cout << "Test: Intercom SDP Parsing... ";
 
     std::string sdp = R"(v=0
 o=- 1729346400 0 IN IP4 192.168.1.100
-s=Riedel Artist IFB
+s=Intercom test IFB
 i=Intercom Feed Back 8 Channels
 t=0 0
 a=clock-domain:PTPv2 0
@@ -77,7 +77,7 @@ a=mediaclk:direct=0
 
     auto session = SDPParser::parseString(sdp);
     assert(session.has_value());
-    assert(session->sessionName == "Riedel Artist IFB");
+    assert(session->sessionName == "Intercom test IFB");
     assert(session->ptpDomain == 0);
     assert(session->ptpMasterMAC == "00-1B-21-AC-B5-4F");
     assert(session->sourceAddress == "192.168.1.100");
@@ -331,8 +331,9 @@ std::string sdpWithRefclk(const std::string& refclk) {
            "a=mediaclk:direct=0\n";
 }
 
-// RFC 7273 first spelled the domain "domain-nmbr=0" (Riedel does); Dante devices
-// write a bare ":0", and some senders give no domain or a non-PTP reference.
+// RFC 7273 first spelled the domain "domain-nmbr=0" (some intercom systems do);
+// Dante devices write a bare ":0", and some senders give no domain or a non-PTP
+// reference.
 // None of these may reject an otherwise valid stream.
 void testTsRefclkForms() {
     std::cout << "Test: ts-refclk forms seen in the wild... ";
@@ -767,16 +768,16 @@ void testNumericRanges() {
     std::cout << "PASSED\n";
 }
 
-// A Riedel Artist writes a session ID and version of up to 128 bits. RFC 8866
-// sets no limit, so the description is read and both are kept to the digit
-void testArtistDescription() {
-    std::cout << "Test: a Riedel Artist's description, with an o= line above 64 bits... ";
+// Some intercom systems write a session ID and version of up to 128 bits. RFC
+// 8866 sets no limit, so the description is read and both are kept to the digit
+void testLongOriginDescription() {
+    std::cout << "Test: a description with an o= line above 64 bits... ";
 
-    const auto read = SDPParser::parseString(TestSupport::artistSdp());
+    const auto read = SDPParser::parseString(TestSupport::longOriginSdp());
     assert(read && read->isValid());
     assert(read->originUsername == "TEST_AES67" && read->originAddress == "192.0.2.120");
-    assert(read->sessionIDText == TestSupport::kArtistID && read->sessionID == 0);
-    assert(read->sessionVersionText == TestSupport::kArtistVersion && read->sessionVersion == 0);
+    assert(read->sessionIDText == TestSupport::kLongID && read->sessionID == 0);
+    assert(read->sessionVersionText == TestSupport::kLongVersion && read->sessionVersion == 0);
     assert(read->sessionName == "Test stream 1");
     assert(read->connectionAddress == "239.192.144.71" && read->ttl == 10 && read->port == 5004);
     assert(read->payloadType == 96 && read->encoding == "L24" && read->sampleRate == 48000);
@@ -787,21 +788,21 @@ void testArtistDescription() {
     assert(read->otherRefClocks.empty() && read->customAttributes.empty());
 
     const std::string written = SDPParser::generate(*read);
-    assert(written.find("o=TEST_AES67 " + TestSupport::kArtistID + " " + TestSupport::kArtistVersion +
+    assert(written.find("o=TEST_AES67 " + TestSupport::kLongID + " " + TestSupport::kLongVersion +
                         " IN IP4 192.0.2.120\r\n") != std::string::npos);
 
     const auto newer = [](const std::string& a, const std::string& b) {
         const auto digits = [](const std::string& version) {
-            TestSupport::ArtistStream stream;
+            TestSupport::LongOriginStream stream;
             stream.version = version;
-            const auto session = SDPParser::parseString(TestSupport::artistSdp(stream));
+            const auto session = SDPParser::parseString(TestSupport::longOriginSdp(stream));
             assert(session);
             return sessionVersionDigits(*session);
         };
         return isNewerSessionVersion(digits(a), digits(b));
     };
-    assert(newer("246802468024680246802468024680246802469", TestSupport::kArtistVersion));
-    assert(!newer(TestSupport::kArtistVersion, TestSupport::kArtistVersion));
+    assert(newer("246802468024680246802468024680246802469", TestSupport::kLongVersion));
+    assert(!newer(TestSupport::kLongVersion, TestSupport::kLongVersion));
     assert(newer("18446744073709551616", "18446744073709551615") && !newer("18446744073709551615", "18446744073709551616"));
     assert(newer("10", "9") && newer("100000000000000000000", "99999999999999999999"));
     assert(!newer("0000000000000000000000000000018446744073709551616", "18446744073709551616"));
@@ -1185,9 +1186,9 @@ void testConnectionAddressToken() {
     auto noTtl = parse("239.69.1.1");
     assert(noTtl.has_value() && noTtl->connectionAddress == "239.69.1.1");
 
-    // The fuzzer's input, as it was found
+    // The fuzzer's input, as it was found but for the session name
     const std::string crash =
-        "v=0\r\no=- 1 1 IN IP4 10.0.0L16/90\ns=Riedel Art0 0\n"
+        "v=0\r\no=- 1 1 IN IP4 10.0.0L16/90\ns=Intercom t0 0\n"
         "m=audio 5004 RTP\tAVP 96\na=rtpmap:96 L24/49000/8\n"
         "c=IN IP4 2inac\xd9\xff" "01\x01\t/0/2";
     assert(!SDPParser::parseString(crash).has_value());
@@ -1353,7 +1354,7 @@ void runAllTests() {
     std::cout << "\n=== AES67 SDP Parser Test Suite ===\n\n";
 
     testBasicSDPParsing();
-    testRiedelCompatibleSDP();
+    testIntercomSDP();
     testSourceFilterForms();
     testL16Encoding();
     testHighSampleRates();
@@ -1369,7 +1370,7 @@ void runAllTests() {
     testPacketsAt44100();
     testShorterPacketsCarryMoreChannels();
     testNumericRanges();
-    testArtistDescription();
+    testLongOriginDescription();
     testFrameCountRange();
     testPacketTimeWithRange();
     testProblemGiven();

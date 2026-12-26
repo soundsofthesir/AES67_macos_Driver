@@ -54,7 +54,7 @@ int main(int argc, char* argv[]) {
     if (argc < 2) {
         std::cout << "Usage: " << argv[0] << " <sdp_file>\n\n";
         std::cout << "Example SDP files included:\n";
-        std::cout << "  - Docs/Examples/riedel_artist_8ch.sdp\n\n";
+        std::cout << "  - Docs/Examples/intercom_8ch.sdp\n\n";
         return 1;
     }
 
@@ -117,13 +117,6 @@ int main(int argc, char* argv[]) {
         std::cout << "  Dante:          ✓ (likely compatible)\n";
     } else {
         std::cout << "  Dante:          ? (may be compatible)\n";
-    }
-
-    // Check if it looks like a Riedel stream
-    if (session->sessionName.find("Riedel") != std::string::npos ||
-        session->sessionName.find("Artist") != std::string::npos ||
-        session->sessionInfo.find("Intercom") != std::string::npos) {
-        std::cout << "  Riedel Artist:  ✓ (detected)\n";
     }
 
     std::cout << "\n";

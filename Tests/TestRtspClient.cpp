@@ -6,7 +6,7 @@
 // allocate what its headers ask for.
 //
 
-#include "ArtistSdp.h"
+#include "LongOriginSdp.h"
 #include "../NetworkEngine/Discovery/RTSPClient.h"
 #include "RtspTestServer.h"
 
@@ -230,12 +230,12 @@ void testLowercaseContentLengthFromTheServer() {
 
 void testLongOriginNumbers() {
     std::cout << "A description with an o= line above 64 bits is read" << std::endl;
-    TestServer server([](int cseq) { return Reply{{}, {sdpReply(cseq, TestSupport::artistSdp())}}; });
+    TestServer server([](int cseq) { return Reply{{}, {sdpReply(cseq, TestSupport::longOriginSdp())}}; });
     RTSPClient client(server.url());
     client.setTimeout(2000);
     const auto session = client.describe("/stream");
-    CHECK(session && session->sessionIDText == TestSupport::kArtistID &&
-              session->sessionVersionText == TestSupport::kArtistVersion,
+    CHECK(session && session->sessionIDText == TestSupport::kLongID &&
+              session->sessionVersionText == TestSupport::kLongVersion,
           "with every digit");
 }
 

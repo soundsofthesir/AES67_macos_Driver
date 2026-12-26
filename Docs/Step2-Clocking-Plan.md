@@ -17,7 +17,7 @@ One media clock for the whole device. Core Audio's sample clock, RX placement an
 
 1. Simulated 8-hour run with a sender at +/-100 ppm: zero underruns or overruns, latency constant to +/-1 sample.
 2. Two streams from senders on the same PTP grandmaster arrive sample-aligned in Core Audio.
-3. A 1-hour RX capture from real hardware (Riedel Artist) shows no discontinuities in a test tone.
+3. A 1-hour RX capture from real hardware (an AES67 intercom system) shows no discontinuities in a test tone.
 4. A Dante or RAVENNA receiver plays the driver's TX stream without dropouts.
 5. Two apps recording simultaneously receive identical input.
 
@@ -116,24 +116,24 @@ Selection is automatic with a configurable preference, and switching sources is 
 
 ### PTP slave (new)
 
-#### Target network (from the Riedel Artist SIC AES67 card's PTP settings, October 2026)
+#### Target network (from the PTP settings of the intercom's AES67 card, October 2026)
 
 | Setting | Value | What the slave must do |
 |---|---|---|
 | PTP mode | Hybrid | Sync, Follow_Up and Announce arrive by multicast; **Delay_Req is sent unicast to the master's address** (the source of its Sync/Announce), and Delay_Resp arrives unicast on port 320. Keep multicast Delay_Req as an option for non-hybrid networks. |
-| Role | TimeReceiver (slave) | The Riedel is not the grandmaster; a separate device on the network is. |
+| Role | TimeReceiver (slave) | The intercom is not the grandmaster; a separate device on the network is. |
 | Domain | 0 | The default. |
 | Announce interval / receipt timeout | 1 (2 s) / 3 | Derive the timeout from the received `logAnnounceInterval` (here 6 s), never a fixed value. |
-| Sync interval / delay request interval | 0 / 0 (1 per second) | These are the Riedel's own port settings; the grandmaster sets the real rates, which spike S3 must measure. If Sync really is 1 Hz, the servo gets one measurement per second and needs a longer averaging window than an 8 Hz network. |
+| Sync interval / delay request interval | 0 / 0 (1 per second) | These are the intercom's own port settings; the grandmaster sets the real rates, which spike S3 must measure. If Sync really is 1 Hz, the servo gets one measurement per second and needs a longer averaging window than an 8 Hz network. |
 | Media 1 / Media 2 | Shared PTP settings | Suggests dual networks (SMPTE ST 2022-7). The driver uses one network; 2022-7 redundancy is out of scope for step 2. |
 
-From a SmartPanel's AES67 tab (RSP-1232HL):
+From the AES67 tab of one of the intercom's panels:
 
 | Setting | Value | Implication |
 |---|---|---|
-| Packet time | 1.000 ms | 48 frames at 48 kHz, matching the Riedel SDP in `Docs/Examples/`. |
+| Packet time | 1.000 ms | 48 frames at 48 kHz, matching the intercom SDP in `Docs/Examples/`. |
 | Receive buffer | 8.000 ms (8 x packet time) | The network's receive latency convention; basis for the default link offset (decision 1). Also the arrival window our TX packets must meet in phase 5. |
-| Play mode | synton | Unconfirmed reading: syntonised playout (frequency-locked, latency set by the buffer) rather than absolute time alignment. If so, TX interop needs the right rate more than PTP phase, which phase 3's recovered clock already provides. Check Riedel's documentation. |
+| Play mode | synton | Unconfirmed reading: syntonised playout (frequency-locked, latency set by the buffer) rather than absolute time alignment. If so, TX interop needs the right rate more than PTP phase, which phase 3's recovered clock already provides. Check the intercom's documentation. |
 | Media 1 address | 10.46.70.211, port 6060 | Same address range as the development Mac, but during spike S1 that Mac heard no PTP on 224.0.1.129, so S3 needs a port on the PTP network. |
 
 The card also has an NMOS tab, so streams there may be managed through NMOS (IS-04/IS-05) rather than SAP or SDP files. That is a candidate for after step 2.
@@ -249,19 +249,19 @@ Each phase is a separate PR, test-first, and leaves the driver working.
 ### Phase 3: Stream-recovered clock (implemented; hardware validation pending)
 
 - Device clock follows a reference RX stream's RTP rate.
-- First user-visible payoff: drift-free RX from a single sender (the Riedel) without PTP.
+- First user-visible payoff: drift-free RX from a single sender (the intercom) without PTP.
 - Exit: success criterion 1 in simulation; criterion 3 on hardware.
 - Implementation:
   - **Measurement.** Each accepted packet's margin is how far ahead of the read point its end landed: `position + frames - (arrival - link offset)`, using the kernel arrival time and the sub-sample clock position. If the local clock is fast relative to the sender, margins shrink; if slow, they grow.
   - **`ClockServo`** (`NetworkEngine/Clock/ClockServo.h`) is a PI loop on that margin. Jitter only ever delays packets, so it measures the largest margin in each 100 ms window, then takes the median of the last 5 windows: under heavy jitter a window can hold no undelayed packet, and one such window must not kick the rate. It is critically damped at 0.1 rad/s (settles in about 40 s), clamped to +/-2000 ppm, and integrates over the nominal window period so an outage does not weigh one stale error by its length. What the integral has beyond +/-100 ppm is pulled back with a time constant of 50 s, because two devices that follow each other would otherwise add up their small margin errors until both ran at the limit (#636).
   - **`RecoveredClockSource`** chooses the reference: the first stream to report. Other streams are ignored until the reference has been silent for 1 s, when the next one takes over at the current rate. A stopped reference is released with the rate held. With a stream named by `clockSource` in `streams.json`, only that one reports, so none takes over, and the clock has a domain made from its sender (#170). When a stream's margins jump (its placement re-anchored, the shared network mapping moved, or the timeline restarted), the servo re-learns its reference margin bumplessly, folding the proportional term into the integral so the rate does not step.
-  - **Device.** `AES67Device` owns the source. Rate updates call `MediaClock::setRate` at the current host time, under the clock write lock. While PTP has the clock, the rate is refused, and the servo starts again from the rate in force each time, so it adds up no error. When PTP lets go, the stream carries on from the rate the clock has (#514). A timeline restart (IO start, sample rate change) resets the source first, so no rate steered against the old timeline lands on the new one. Correction (2026-10-03): this originally said TX runs on the same clock and so is frequency-locked to the received stream. It did not: TX was still paced by the host clock and read Core Audio's output first-in-first-out, so with a drifting sender the output rings would slowly fill or drain. Phase 5's media-paced transmitter (below) makes it true, which may be what the Riedel's "synton" play mode needs.
+  - **Device.** `AES67Device` owns the source. Rate updates call `MediaClock::setRate` at the current host time, under the clock write lock. While PTP has the clock, the rate is refused, and the servo starts again from the rate in force each time, so it adds up no error. When PTP lets go, the stream carries on from the rate the clock has (#514). A timeline restart (IO start, sample rate change) resets the source first, so no rate steered against the old timeline lands on the new one. Correction (2026-10-03): this originally said TX runs on the same clock and so is frequency-locked to the received stream. It did not: TX was still paced by the host clock and read Core Audio's output first-in-first-out, so with a drifting sender the output rings would slowly fill or drain. Phase 5's media-paced transmitter (below) makes it true, which may be what the intercom's "synton" play mode needs.
 - Result:
   - `Tests/TestClockRecovery.cpp` runs the real `RtpPlacement` against a simulated drifting sender. Without the servo, a 100 ppm sender re-anchors repeatedly. With it, 8 hours at +/-100 ppm gave no re-anchors and no drops, latency constant to +/-1 sample once settled, the rate within 0.5 ppm of the sender's, and no rate step above 5 ppm. A 1000 ppm sender acquired without leaving the window; 3 ms of jitter stayed locked.
   - Over multicast loopback through a real `RTPReceiver`, with a faster test servo (1 rad/s), a sender 1500 ppm fast re-anchored without recovery. With recovery it played with 0 re-anchors and 0 silent samples, and the clock ran at the sender's rate to within about 40 ppm averaged over 3 s. `TestCriticalPathRegressions` checks the real device steers its clock and returns to nominal on an IO restart.
   - Key tests were checked by mutation (no median filter, non-bumpless reacquire, takeover without the silence check, takeover resetting the rate, time-weighted integral), and the suites run clean under ThreadSanitizer.
   - Real HAL (2026-10-03): with two host-only streams from a real-time priority sender 200 ppm fast, Core Audio's measured device rate converged on +200 ppm. It peaked at +228 ppm around 17 s, paying back the phase error built up during acquisition, then decayed (+204 ppm by 55 s). Audio was continuous: 0 re-anchors and 0 breaks in 2.88 M samples. In a first run, every 3 s window from 25 s on was within 8.3 ppm of +200 (most within 3 ppm). Only one coreaudiod restart was used for the whole session.
-  - Pending: criterion 3 on the Riedel.
+  - Pending: criterion 3 on the intercom.
   - Limitation: one reference clock. A second sender on an unrelated clock still drifts against the device and re-anchors; if the reference follows the shared mapping, the second sender's drift re-anchors move it too, and it re-learns its margin rather than kick the rate. A reference with its own anchor stays where it is (#543). When another sender's timestamps jump by more than two link offsets, every stream that doesn't jump with it stays where it is. A smaller jump looks like drift: a stream on the shared mapping goes along, and if that puts it outside its window it is silent for 50 ms and then goes back to its place with an anchor of its own. PTP (phase 4) or ASRC (phase 6) handles it.
 
 ### Phase 4: PTP
@@ -271,7 +271,7 @@ Each phase is a separate PR, test-first, and leaves the driver working.
   - Golden-vector message parsing, including the WING's grandmaster identity and uptime-based epoch.
   - Servo simulation with jittered, skewed timestamps, including a wall-clock step (which a host-tick servo must not see) and two masters on one domain.
   - Loopback against a scripted PTP master.
-  - Hardware run against the Riedel or a Dante device as grandmaster.
+  - Hardware run against the intercom or a Dante device as grandmaster.
 - Exit: frequency lock within about 30 s and phase settled within about 2 minutes at a 1 Hz Sync rate (faster on faster networks); hybrid-mode unicast Delay_Req verified against the target network; criterion 2.
 - Implemented so far (2026-10-05):
   - Messages, best master, servo and time receiver (#30 to #33), tested in simulation and against scripted masters on loopback.
@@ -346,7 +346,7 @@ Each phase is a separate PR, test-first, and leaves the driver working.
 
 - **S1, PTP inside the sandbox: resolved, PTP runs in-process.** Inside the driver host (`_coreaudiod`, macOS 26.0.1) the probe bound UDP 319/320, joined 224.0.1.129, sent, and received with kernel monotonic timestamps, with or without `AudioServerPlugIn_Network`. Host threads were scheduled up to 31.7 ms late, so kernel timestamps are mandatory. Details: [Spikes/S1-PTP-Sandbox.md](Spikes/S1-PTP-Sandbox.md).
 - **S2, HAL acceptance: resolved, Core Audio follows the model exactly.** With the Raw algorithm and a 16384-frame period, the measured rate matched a +300 ppm model to 0.1 ppm, tracked a +300 to -300 ppm ramp within 3 ppm (re-anchoring every 100 ms), and a phase step with a new seed produced exactly one clean timeline jump with no overloads in 3284 IO cycles. Core Audio adds no smoothing under Raw, so the servo must publish a smooth rate and slew small phase errors rather than step. Details: [Spikes/S2-HAL-Clock.md](Spikes/S2-HAL-Clock.md).
-- **S3, PTP accuracy.** Log offset and path-delay statistics against a real grandmaster to set link offset defaults and lock thresholds. On the target network this means the network's grandmaster, not the Riedel (a TimeReceiver). Also measure the actual Sync, Announce and Delay_Resp rates, and confirm the master answers unicast Delay_Req (hybrid mode).
+- **S3, PTP accuracy.** Log offset and path-delay statistics against a real grandmaster to set link offset defaults and lock thresholds. On the target network this means the network's grandmaster, not the intercom (a TimeReceiver). Also measure the actual Sync, Announce and Delay_Resp rates, and confirm the master answers unicast Delay_Req (hybrid mode).
 
 ## Prior work reviewed
 
@@ -375,7 +375,7 @@ marcnnn's fork (`feat/aes67-wing-interop`, 33 commits, September 2026) was revie
 ## Decisions needed
 
 1. **Default link offset: decided, 8 x packet time (8 ms at 1 ms packets). `latencyMs` in `streams.json` changes it.** Matches the target network's receive buffer convention, favouring robustness on a busy network; revisit after spike S3 measures jitter and PTP accuracy.
-2. **Stream-recovered mode (Phase 3).** Recommended, because it delivers drift-free RX from the Riedel before PTP lands.
+2. **Stream-recovered mode (Phase 3).** Recommended, because it delivers drift-free RX from the intercom before PTP lands.
 3. **PTP placement.** Resolved by spike S1: in-process.
 4. **ASRC.** Defer to Phase 6, choose the library then.
 5. **Tracking.** Whether to track phases as GitHub issues under a milestone.

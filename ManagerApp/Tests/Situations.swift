@@ -149,7 +149,7 @@ enum Situation {
 
     static let many = (1...DeviceChannels.limit).map { channel in
         reading(channel == 3 ? "Monitor desk, stage left, wedge 3 and side fill, spare feed from the splitter rack"
-                    : "Artist port \(channel)", first: channel, count: 1)
+                    : "Intercom port \(channel)", first: channel, count: 1)
     }
 }
 

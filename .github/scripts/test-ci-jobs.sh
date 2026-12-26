@@ -88,7 +88,7 @@ pr "a script that all three jobs run" "$all" true M .github/scripts/test-summary
 pr "the Manager app" "release" false M ManagerApp/Views/MainWindow.swift M ManagerApp/build.sh M README.md
 pr "the Manager app and the test list" "$all" false M ManagerApp/build.sh M Tests/CMakeLists.txt
 pr "the installer" "release" false M Installer/uninstall.sh M Tests/Installer/test-uninstall.sh
-pr "an example SDP file" "release" false M Docs/Examples/riedel_artist_8ch.sdp
+pr "an example SDP file" "release" false M Docs/Examples/intercom_8ch.sdp
 
 pr "a test with threads" "$all" true M Tests/TestCriticalPathRegressions.cpp
 pr "a test without threads" "release sanitizers" true M Tests/TestSDPParser.cpp

@@ -6,7 +6,7 @@
 // is tested with the announcer in TestSAPAnnouncer.
 //
 
-#include "ArtistSdp.h"
+#include "LongOriginSdp.h"
 #include "../NetworkEngine/Discovery/SAPListener.h"
 #include <cstdint>
 #include <iostream>
@@ -176,23 +176,23 @@ void testLongOriginNumbers() {
     std::cout << "Table: session IDs and versions above 64 bits are told apart to the digit" << std::endl;
     SAPSessionTable table;
     const auto t0 = Clock::now();
-    TestSupport::ArtistStream stream;
+    TestSupport::LongOriginStream stream;
     stream.id = "1357913579135791357900000000000000000";
-    auto result = table.apply(announcement(TestSupport::artistSdp(stream), 1), t0);
+    auto result = table.apply(announcement(TestSupport::longOriginSdp(stream), 1), t0);
     CHECK(result.change == Change::Added && result.problem.empty(), "added: " << result.problem);
 
-    TestSupport::ArtistStream other = stream;
+    TestSupport::LongOriginStream other = stream;
     other.id = "2357913579135791357900000000000000000";  // differs in the first digit only
-    CHECK(table.apply(announcement(TestSupport::artistSdp(other), 2), t0).change == Change::Added &&
-              table.apply(announcement(TestSupport::artistSdp(stream), 1), t0).change == Change::None,
+    CHECK(table.apply(announcement(TestSupport::longOriginSdp(other), 2), t0).change == Change::Added &&
+              table.apply(announcement(TestSupport::longOriginSdp(stream), 1), t0).change == Change::None,
           "another ID on the same group is another stream");
     CHECK(table.sessions().size() == 2, "both are listed");
 
     // Its version goes up by one as it moves to another group
-    TestSupport::ArtistStream moved = stream;
+    TestSupport::LongOriginStream moved = stream;
     moved.version = "246802468024680246802468024680246802469";
     moved.group = "239.192.144.72";
-    CHECK(table.apply(announcement(TestSupport::artistSdp(moved), 3), t0).change == Change::Changed,
+    CHECK(table.apply(announcement(TestSupport::longOriginSdp(moved), 3), t0).change == Change::Changed,
           "a higher version changes the stream");
     const auto sessions = table.sessions();
     CHECK(sessions.size() == 2, "and replaces its old description");
@@ -201,7 +201,7 @@ void testLongOriginNumbers() {
         CHECK(session.sdp.connectionAddress == (isMoved ? moved.group : other.group), "and only its own");
     }
     // An older version, on the first group again, must not take its place
-    table.apply(announcement(TestSupport::artistSdp(stream), 1), t0);
+    table.apply(announcement(TestSupport::longOriginSdp(stream), 1), t0);
     CHECK(table.sessions().size() == 3, "a lower version replaces nothing");
 }
 

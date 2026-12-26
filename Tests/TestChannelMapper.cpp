@@ -232,18 +232,18 @@ void testGetUnassignedChannels() {
     std::cout << "✓ PASSED\n";
 }
 
-void testRiedelScenario() {
-    std::cout << "Test: Riedel Artist Scenario (8x8-channel streams)... ";
+void testIntercomScenario() {
+    std::cout << "Test: Intercom Scenario (8x8-channel streams)... ";
 
     StreamChannelMapper mapper;
 
-    // Simulate 8 Riedel Artist streams, each with 8 channels
+    // Simulate 8 intercom streams, each with 8 channels
     std::vector<StreamID> streams;
     for (int i = 0; i < 8; i++) {
         StreamID streamID = StreamID::generate();
         streams.push_back(streamID);
 
-        std::string name = "Riedel Panel " + std::to_string(i + 1);
+        std::string name = "Intercom Panel " + std::to_string(i + 1);
         auto mapping = mapper.createDefaultMapping(streamID, name, 8);
         assert(mapping.has_value());
         assert(mapping->deviceChannelStart == i * 8);
@@ -310,7 +310,7 @@ void runAllTests() {
     testMappingValidation();
     testMappingOverlap();
     testGetUnassignedChannels();
-    testRiedelScenario();
+    testIntercomScenario();
     testLargeScaleScenario();
     testNullStreamID();
 
