@@ -34,6 +34,11 @@ for expected in \
     "/usr/local/bin/aes67driver-report"; do
     grep -Fq -- "$expected" <<<"$files" || fail "package payload is missing $expected"
 done
+# pkgbuild adds these for extended attributes, which come from the Mac that
+# built the package and not from the build
+attributes="$(grep -E '(^|/)\._' <<<"$files" || true)"
+[ -z "$attributes" ] ||
+    fail "the payload has $(wc -l <<<"$attributes" | tr -d ' ') ._ entries, the first is $(head -1 <<<"$attributes")"
 
 # The install scripts are what create the keepalive daemon and its config
 expanded="$(mktemp -d "${TMPDIR:-/tmp}/aes67-pkg.XXXXXX")"
@@ -43,6 +48,12 @@ pkgutil --expand "$pkg" "$expanded/pkg"
 bom="$(find "$expanded/pkg" -maxdepth 2 -name Bom | head -1)"
 [ -n "$bom" ] || fail "expanded package has no list of files"
 modes="$(lsbom -p fmug "$bom")"
+attributes="$(cut -f1 <<<"$modes" | grep -E '(^|/)\._' || true)"
+[ -z "$attributes" ] || fail "the list of files has ._ entries, the first is $(head -1 <<<"$attributes")"
+count="$(wc -l <<<"$modes" | tr -d ' ')"
+grep -Fq "<payload numberOfFiles=\"$count\"" "$expanded/pkg/AES67Driver.pkg/PackageInfo" ||
+    fail "PackageInfo does not have the $count files of the list"
+[ "$(wc -l <<<"$files" | tr -d ' ')" = "$count" ] || fail "the payload does not have the $count files of the list"
 for command in aes67ctl aes67driver-uninstall aes67driver-report; do
     grep -Fxq -- "./usr/local/bin/$command"$'\t100755\t0\t0' <<<"$modes" ||
         fail "$command is not owned by root:wheel with mode 755"
@@ -99,6 +110,13 @@ scripts="$(find "$expanded/pkg" -maxdepth 2 -type d -name Scripts | head -1)"
 for script in preinstall postinstall configure-driver; do
     [ -x "$scripts/$script" ] || fail "install scripts are missing $script, or it can't be run"
 done
+# From the archive itself: what pkgutil --expand makes of these entries can
+# depend on the version of macOS
+mkdir "$expanded/raw"
+xar -xf "$pkg" -C "$expanded/raw"
+entries="$(bsdtar -tf "$expanded/raw/AES67Driver.pkg/Scripts")"
+attributes="$(grep -E '(^|/)\._' <<<"$entries" || true)"
+[ -z "$attributes" ] || fail "the install scripts have ._ entries: $(xargs <<<"$attributes")"
 # launchd opens an output file as the service's user, nobody, and doesn't start
 # the service if that fails (#648)
 if grep -Eq '<key>Standard(Out|Error)Path</key>' "$scripts/configure-driver"; then

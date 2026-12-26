@@ -135,8 +135,7 @@ cp -R "$APP_BUILD_PATH" "$APP_PAYLOAD_PATH"
 cp "$SCRIPT_DIR/uninstall.sh" "$PAYLOAD_DIR/usr/local/bin/aes67driver-uninstall"
 install -m 755 "$PROJECT_ROOT/Tools/hardware-report.sh" "$PAYLOAD_DIR/usr/local/bin/aes67driver-report"
 # Drop quarantine and other extended attributes. com.apple.provenance is
-# protected and stays; pkgutil lists it as ._ entries, which install as
-# attributes, not files.
+# protected and stays; its entries leave the package after pkgbuild.
 xattr -cr "$PAYLOAD_DIR"
 
 if [ -n "$APP_ID" ]; then
@@ -165,10 +164,23 @@ pkgbuild \
 # pkgbuild writes root:wheel and mode 755 for /Applications, and Installer can
 # give an existing folder what the package says. Write what macOS has, as
 # Apple's own packages do, or administrators could no longer drag apps there.
+#
+# pkgbuild also adds a ._ entry for each file or folder with an extended
+# attribute. macOS gives com.apple.provenance to the files that some programs
+# write, so it depends on who starts the build. Take these entries out of the
+# list, the payload and the scripts. bsdtar copies the other entries from
+# archive to archive, with their owners and modes, and writes no file to disk.
 EXPANDED="$OUTPUT_DIR/component"
 pkgutil --expand "$COMPONENT_PKG" "$EXPANDED"
-lsbom "$EXPANDED/Bom" | sed -E $'s|^(\\./Applications)\t[0-7]+\t0/0|\\1\t40775\t0/80|' > "$OUTPUT_DIR/files.txt"
+lsbom "$EXPANDED/Bom" | sed -E -e $'/^([^\t]*\\/)?\\._[^\t\\/]*(\t|$)/d' \
+    -e $'s|^(\\./Applications)\t[0-7]+\t0/0|\\1\t40775\t0/80|' > "$OUTPUT_DIR/files.txt"
 mkbom -i "$OUTPUT_DIR/files.txt" "$EXPANDED/Bom"
+/usr/bin/bsdtar --format odc --options 'gzip:!timestamp' --exclude '._*' \
+    -czf "$OUTPUT_DIR/Payload" "@$EXPANDED/Payload"
+mv "$OUTPUT_DIR/Payload" "$EXPANDED/Payload"
+find "$EXPANDED/Scripts" -name '._*' -delete
+FILE_COUNT="$(wc -l < "$OUTPUT_DIR/files.txt" | tr -d ' ')"
+sed -i '' -E "s/(<payload numberOfFiles=\")[0-9]+/\1$FILE_COUNT/" "$EXPANDED/PackageInfo"
 pkgutil --flatten "$EXPANDED" "$COMPONENT_PKG"
 
 DIST_XML="$OUTPUT_DIR/Distribution.xml"
