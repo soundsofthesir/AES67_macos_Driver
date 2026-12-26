@@ -8,12 +8,32 @@ A free, open-source driver that sends and receives AES67 network audio on a Mac.
 
 ## Status
 
-- **Tried on real equipment:** one channel each way with Riedel gear, with PTP, in runs of about 15 minutes. That was before the first release.
+- **Tried on real equipment:** one channel each way with an AES67 intercom system, with PTP, in runs of about 15 minutes. That was before the first release.
+- **0.1.0-alpha.7:** installed in virtual machines only, not on a real Mac yet.
 - **0.1.0-alpha.6:** installed on one Apple Silicon Mac with macOS 27. An app played through the device normally, with no network stream running.
-- **Tried only in virtual machines:** AES67 Manager with its first start, settings and changes to streams, and the fix for a fault of 0.1.0-alpha.5 and 0.1.0-alpha.6 that stopped the sound while a stream was received.
-- **Not tried:** Dante and RAVENNA devices, streams of more than one channel on real equipment, runs of several hours, and the driver on Intel Macs, macOS 13 or macOS 14.
+- **Tried only in virtual machines:** AES67 Manager with its first start, settings and changes to streams, and two fixes of 0.1.0-alpha.7. One is for a fault of 0.1.0-alpha.5 and 0.1.0-alpha.6 that stopped the sound while a stream was received, the other for programs that went silent after a busy moment.
+- **Not tried:** Dante and RAVENNA devices, streams of more than one channel and runs of several hours on real equipment, and the driver on Intel Macs, macOS 13 or macOS 14.
 
 [What has been tested](Docs/TestStatus.md) has the details.
+
+### Eight hours of sound
+
+On 26 December 2026 two virtual Macs sent each other sound for 8 hours, with 2 and 16 channels each way, at 48 kHz and with PTP. The driver passed. **One of seven checks failed, the memory of AES67 Manager.**
+
+| | Result |
+|---|---|
+| Crashes and restarts of the driver | none |
+| Packets lost | 0 of 172.8 million |
+| Sound that arrived exact | 99.99998% of 49.7 billion samples |
+| Silence | once, 1 ms on one Mac and 8 ms on the other, when the computer that ran both was late |
+| PTP | locked in all 57,100 readings |
+| **Memory of AES67 Manager** | **failed:** grew from 40 to 176 MB on one of the two Macs |
+
+0.1.0-alpha.7 limits that growth. We froze the app on purpose for about five minutes. With this change it grew by 0.7 KB a second, without it by 9.2 KB. We haven't proved that a frozen app was the cause in the 8 hours. Whether the change costs processor time is still open.
+
+These were virtual machines, not real hardware, and the 8 hours ran on a build from shortly before 0.1.0-alpha.7 with the same driver.
+
+[Full details of the test](Docs/StabilityTest.md)
 
 ## Installing
 
@@ -22,13 +42,15 @@ You need macOS 13 or later, on Apple Silicon or Intel.
 1. If you are updating, read [Updating](#updating) first.
 2. Download the latest `.pkg` from [Releases](https://github.com/soundsofthesir/AES67_macos_Driver/releases) and double-click it. It is signed and notarized. Core Audio restarts at the end, so all sound on the Mac stops for a moment.
 
-The package installs the driver, the AES67 Manager app (after 0.1.0-alpha.6), the `aes67ctl` command, the `aes67driver-report` command that collects files for a bug report, and a background service that keeps send streams running. Leave that service on in System Settings > General > Login Items & Extensions, or send streams can lose packets. To remove it all, run `sudo aes67driver-uninstall`. It asks whether to delete the app and your settings too.
+The package installs the driver, the AES67 Manager app, the `aes67ctl` command, the `aes67driver-report` command that collects files for a bug report, and a background service that keeps send streams running. Leave that service on in System Settings > General > Login Items & Extensions, or send streams can lose packets. To remove it all, run `sudo aes67driver-uninstall`. It asks whether to delete the app and your settings too.
 
-To hear about new releases, open the [project on GitHub](https://github.com/soundsofthesir/AES67_macos_Driver), choose Watch > Custom > Releases, and GitHub tells you about each one. `aes67ctl version` shows which release you have, in versions after 0.1.0-alpha.6. That one is build 24.
+To hear about new releases, open the [project on GitHub](https://github.com/soundsofthesir/AES67_macos_Driver), choose Watch > Custom > Releases, and GitHub tells you about each one. `aes67ctl version` shows which build you have. 0.1.0-alpha.7 is build 25, and 0.1.0-alpha.6 is build 24.
 
 ### Updating
 
 Your streams and PTP settings stay. **The sound can be louder after the update**, because the device starts at 0 dB and not muted each time Core Audio restarts. If you turned down or muted "AES67 Device", turn down the receiving equipment before you update. If you turned down its input, recordings get louder too.
+
+From 0.1.0-alpha.6 or earlier, receivers can get each stream twice for up to 5 seconds during the update.
 
 From 0.1.0-alpha.5 or earlier, also read [these points](Docs/StreamSetup.md#updating-from-010-alpha5-or-earlier). A stream you edited by hand can start by itself or go silent.
 
@@ -38,7 +60,7 @@ Connect the Mac to the AES67 network by cable. Most AES67 devices play a stream 
 
 ### With AES67 Manager
 
-Releases after 0.1.0-alpha.6 have this app in the Applications folder. Only an administrator of the Mac can change streams.
+The app is in the Applications folder, from 0.1.0-alpha.7 on. Only an administrator of the Mac can change streams.
 
 1. Open it. With nothing set up yet, it asks for the network and the clock. "Set up" needs your password and restarts Core Audio.
 2. **To receive,** click "Add" beside Receive. Choose a stream under "On the network" and click its "Add". Then choose "AES67 Device" as the input in your recording app.

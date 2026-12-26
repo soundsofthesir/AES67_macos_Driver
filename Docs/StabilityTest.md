@@ -1,0 +1,170 @@
+# Stability test: 8 hours, two virtual Macs
+
+On 26 December 2026 two virtual Macs sent each other sound through the driver for 8 hours. A program checked every sample.
+
+**The driver passed.** It ran for the whole time without a crash or a restart, and no packet was lost on the way. Each Mac heard one short silence, 1 ms and 8 ms, at the same moment.
+
+**One of the seven checks failed: the memory of the app.** AES67 Manager on one Mac used more and more memory for four and a half hours. The sound wasn't affected.
+
+This was a build from shortly before 0.1.0-alpha.7, not the published package. [Which build ran what](#which-build-ran-what) has the difference.
+
+| Check | Result | Seen |
+|---|---|---|
+| No crash report of the driver, Core Audio or the app | pass | none |
+| The driver and Core Audio weren't restarted | pass | one process of each on both Macs |
+| Every stream still ran at the end, and none was started again | pass | |
+| Every stream still sounded right in the last minute | pass | |
+| PTP locked throughout | pass | 0 of 57,100 answers without a lock |
+| Memory, threads and open files level after the first 30 minutes | **fail** | Manager app on B: 39.9 MB in the first tenth, 52.6 MB in the last, 176 MB at most |
+| Every wrong or silent sample is listed | pass | 2 faults, below |
+
+## What ran
+
+- Build 25 of version 0.1.0, commit `d6111fad`, from a signed package that wasn't published. SHA-256 `8b3d269b1599845c2928c186fa7d427f06e5a99cc2920149f7ea02b704a175e7`.
+- Two virtual machines, A and B, with macOS 27.3.1 on one Apple silicon Mac, connected by a virtual network.
+- One stream with 2 channels and one with 16 channels each way, 48 kHz, 1 ms packets. The 16 channels go out as two streams of 8.
+- A was the PTP grandmaster and B followed it.
+- A comparison stream ran beside them without the driver. It shows when the Mac or the virtual network was late, not the driver.
+- AES67 Manager, the app in the tables below, ran on both. Its window was open on B and closed on A.
+
+## Sound
+
+| Stream | Channels | Checked | Samples checked | Exact | Silent | Wrong or moved in time |
+|---|---|---|---|---|---|---|
+| B to A | 16 | 7.996 h | 22,107,881,472 | 99.9999965% | 1.0 ms | 0 |
+| B to A | 2 | 7.996 h | 2,763,485,184 | 99.9999965% | 1.0 ms | 0 |
+| A to B | 16 | 7.997 h | 22,109,306,880 | 99.9999722% | 8.0 ms | 0 |
+| A to B | 2 | 7.997 h | 2,763,663,360 | 99.9999722% | 8.0 ms | 0 |
+
+![Faults of the sound](StabilityTest/faults.svg)
+
+**Both faults** came at the same moment, after 2 h 41 min 42 s, and hit all streams. At that moment the comparison stream, which doesn't use the driver, had gaps of 9 ms and 8 ms, and the virtual machines woke up 4 and 6 ms late. So the computer that ran both was late. We don't know why.
+
+In the same 10 seconds, the driver on A skipped 8 packets of each stream that it sends, which fits the 8 ms of silence on B. One packet of each stream reached A too late to be played, which fits the 1 ms there.
+
+All six wraps of the 32-bit RTP timestamp passed with exact sound.
+
+![Longest gap between packets in each 10 s](StabilityTest/comparison.svg)
+
+![How early packets reached the driver](StabilityTest/margin.svg)
+
+## Packets
+
+| Mac | Received per stream | Lost | Late | Out of order | Failed to send | Skipped when sending |
+|---|---|---|---|---|---|---|
+| A | 28,795,541 | 0 | 1 | 0 | 0 | 8 |
+| B | 28,796,575 | 0 | 0 | 0 | 0 | 0 |
+
+The comparison stream lost none of its 57,578,958 packets either.
+
+## Memory and load
+
+| Mac | Process | Memory, first tenth | Memory, last tenth | Highest | CPU of one core, average |
+|---|---|---|---|---|---|
+| A | driver | 7.9 MB | 7.9 MB | 7.9 MB | 15.5% |
+| A | Core Audio | 79.0 MB | 79.0 MB | 79.1 MB | 2.6% |
+| A | Manager app, window closed | 39.9 MB | 39.9 MB | 39.9 MB | 0.0% |
+| B | driver | 8.1 MB | 8.2 MB | 8.2 MB | 15.5% |
+| B | Core Audio | 81.9 MB | 81.9 MB | 81.9 MB | 3.1% |
+| B | Manager app, window open | 39.9 MB | 52.6 MB | 175.7 MB | 0.8% |
+
+The first tenth begins after 30 minutes.
+
+![Memory](StabilityTest/memory.svg)
+
+**The Manager app on B.** From about 55 minutes to 5 h 32 min after the start, its memory grew by 30 MB an hour, from 40 to 176 MB. In that time it used about a seventh of its usual CPU. Then its usual load came back and most of the memory was free again, in steps, until it stayed at 53 MB. The sound wasn't affected. In the same period the driver and Core Audio used about a fifth more CPU on both Macs, also on A, where the app's window was closed. We don't know why. [What we did about it](#the-apps-memory-after-the-run) is below.
+
+![CPU](StabilityTest/cpu.svg)
+
+![Threads and open files of the driver's process](StabilityTest/threads.svg)
+
+## PTP
+
+B followed A with an offset of -2.8 to 1.2 samples and a path delay of 59 to 95 microseconds. Both virtual Macs count on the same clock, so this says nothing about accuracy. The chart draws only the highest offset of each 10 seconds, so the -2.8 isn't in it.
+
+![PTP on B, which follows A](StabilityTest/ptp.svg)
+
+## Faults on purpose, after the 8 hours
+
+| Step | All sound exact again | Last fault after |
+|---|---|---|
+| B's network off for 8 s | yes | 21.7 s |
+| A stream added on both | yes | no fault |
+| That stream moved on B | yes | no fault |
+| That stream removed | yes | no fault |
+| A program that opens and quits the device 20 times on each | yes | no fault |
+| Core Audio restarted on B | yes | 14.9 s |
+
+## Which build ran what
+
+| Build | What ran with it |
+|---|---|
+| `2bb11615` | the earlier runs of 24 December, and one side of the comparison with `jackd` |
+| `d6111fad` | the 8 hours, and the old app in the tests of the app's memory |
+| a build of the app with the change of [#686](https://github.com/soundsofthesir/AES67_macos_Driver/pull/686), made before it was merged | the new app in the tests of the app's memory |
+| `b06a5218`, the commit of 0.1.0-alpha.7 | the other side of the comparison with `jackd`. The published package installs the same files |
+
+The driver's source is the same in `d6111fad` and in 0.1.0-alpha.7. Between them, only the app's memory and the way the package is built changed. The 8 hours were not run again with 0.1.0-alpha.7.
+
+## The app's memory, after the run
+
+These two tests ran on 26 December too, each in a new virtual machine with both apps side by side.
+
+**With the main thread frozen on purpose,** the old app grew by 9.2 KB a second and the new one by 0.7 KB, over about five minutes. The main thread is the part of the app that draws the window. The old app kept every reading of the driver until the main thread went on. The new one keeps only the newest. Both apps were copies with another signature, because macOS doesn't let a test change the original ones.
+
+**Without any input for 100 minutes,** neither app grew. Both windows were drawn all the time, so the state of the 8 hours didn't come back. This test shows nothing about the cause.
+
+**The cause isn't proven.** In the 8 hours the app went on reading the driver, used little CPU and grew by about 8 KB a second. A frozen main thread fits that, but nothing recorded what the main thread did. It doesn't explain why the driver and Core Audio used more CPU in the same period, also on the Mac where the app's window was closed. So something outside the app may have played a part. We don't know what would have stopped the main thread, or why it went on later.
+
+**Open:** whether the change costs CPU time. That comparison isn't finished.
+
+## Breaks with small buffers
+
+On 26 December we also compared the driver with and without [#685](https://github.com/soundsofthesir/AES67_macos_Driver/pull/685), the fix for programs that go silent. `jackd` recorded received sound through each driver in turn, in 12 rounds, in one virtual machine without PTP. In each round, each driver ran twice with a buffer of 64 frames and once each with 128 and 256, for 20 seconds each time. The program that sent the sound ran in the same virtual machine. In half of the runs we strained it on purpose, with three busy programs and pauses of 1 to 12 ms every 3 to 5 seconds.
+
+Seconds with at least one break:
+
+| Load | Buffer | Without #685, `2bb11615` | With #685, `b06a5218` |
+|---|---|---|---|
+| none added | 64 frames | 15 of 238 (6.3%) | 19 of 235 (8.1%) |
+| none added | 128 frames | 1 of 118 (0.8%) | 5 of 114 (4.4%) |
+| none added | 256 frames | 3 of 116 (2.6%) | 5 of 115 (4.3%) |
+| strained | 64 frames | 60 of 236 (25.4%) | 60 of 238 (25.2%) |
+| strained | 128 frames | 29 of 116 (25.0%) | 24 of 117 (20.5%) |
+| strained | 256 frames | 16 of 115 (13.9%) | 16 of 117 (13.7%) |
+| all | all | 124 of 939 (13.2%) | 129 of 936 (13.8%) |
+
+So there were about as many with the fix as without it. A small difference can still be there: with 95% certainty, the fix adds at most 5.2 percentage points at 64 frames, 4.2 at 128 and 3.5 at 256.
+
+At 215 of the 253 seconds with a break, the virtual machine had woken an audio thread late. How small buffers do on a real Mac isn't known.
+
+## Earlier runs
+
+Two runs on 24 December, with build `2bb11615`, ended early.
+
+- **The first** measured for just under 2 hours. Another job overloaded the Mac that ran the test, a program that protects it from overload paused one virtual machine, and macOS then ended that machine.
+- **The second** measured for 2.9 of 8 hours. A program that played on B went silent after 2 h 44 min and stayed silent, so we ended the run to look for the cause. The build of the 8 hours has #685, the fix for programs that go silent. During this run we added the check that every stream still sounds right in the last minute.
+
+Two more starts never got as far as measuring, because a test program heard nothing.
+
+Before the 8-hour run, we ended some background programs on the Mac that ran the test.
+
+## What this test doesn't show
+
+- **Real networks and devices.** Both Macs were virtual, on one computer. No switch, cable, Dante device or other AES67 device took part.
+- **Clock accuracy.** Both virtual Macs count on the same clock, so the PTP figures say nothing about it.
+- **Sound at the output.** A program read the samples from the driver. No sound card or loudspeaker was involved.
+- **Other settings.** Only 48 kHz, 1 ms packets and at most 16 channels per stream ran. Intel Macs and older versions of macOS didn't.
+- **More than 8 hours.** A slower change can still be there.
+- **That programs can never go silent.** This run had no such fault, but only four programs used the device, and they ran without a break. In a separate test with many starts and pauses, 581 of 671 programs got a wrong time before the fix, and 2 of 353 with it. We don't fully understand the cause.
+
+## Figures
+
+The charts and tables use one line every 10 seconds. The CSV files have one line a minute for each stream or Mac, except `faults.csv`, which has one line for each fault. `seconds` counts from the start of the 8 hours. Counters go on between the lines, so nothing is missing from them. The highest and lowest values of the lines left out are only in the charts and tables. `coreaudiod` is the process of Core Audio.
+
+- [sound.csv](StabilityTest/sound.csv): the checked samples
+- [faults.csv](StabilityTest/faults.csv): each fault of the sound
+- [compare.csv](StabilityTest/compare.csv): the comparison stream
+- [wire.csv](StabilityTest/wire.csv): the driver's packets at the network card
+- [streams.csv](StabilityTest/streams.csv): the driver's own counters
+- [system.csv](StabilityTest/system.csv): PTP, memory, CPU, threads and open files
