@@ -99,10 +99,12 @@ B followed A with an offset of -2.8 to 1.2 samples and a path delay of 59 to 95 
 
 | Build | What ran with it |
 |---|---|
-| `2bb11615` | the earlier runs of 24 December, and one side of the comparison with `jackd` |
-| `d6111fad` | the 8 hours, and the old app in the tests of the app's memory |
-| a build of the app with the change of [#686](https://github.com/soundsofthesir/AES67_macos_Driver/pull/686), made before it was merged | the new app in the tests of the app's memory |
+| `2bb11615` | the earlier runs of 24 December, one side of the comparison with `jackd`, and the app in the two hours of 27 December |
+| `d6111fad` | the 8 hours, and the old app in the tests of the app's memory and CPU time |
+| a build of the app with the change of [#686](https://github.com/soundsofthesir/AES67_macos_Driver/pull/686), made before it was merged | the new app in the tests of the app's memory and CPU time |
 | `b06a5218`, the commit of 0.1.0-alpha.7 | the other side of the comparison with `jackd`. The published package installs the same files |
+| the driver of `2bb11615` with a log added for the test | [programs that go silent](#programs-that-go-silent), without #685 |
+| the same driver with #685. Apart from the log, its code is that of 0.1.0-alpha.7 | programs that go silent, with #685: the starts under load, the two hours and the new starts of the driver's time |
 
 The driver's source is the same in `d6111fad` and in 0.1.0-alpha.7. Between them, only the app's memory and the way the package is built changed. The 8 hours were not run again with 0.1.0-alpha.7.
 
@@ -116,7 +118,55 @@ These two tests ran on 26 December too, each in a new virtual machine with both 
 
 **The cause isn't proven.** In the 8 hours the app went on reading the driver, used little CPU and grew by about 8 KB a second. A frozen main thread fits that, but nothing recorded what the main thread did. It doesn't explain why the driver and Core Audio used more CPU in the same period, also on the Mac where the app's window was closed. So something outside the app may have played a part. We don't know what would have stopped the main thread, or why it went on later.
 
-**Open:** whether the change costs CPU time. That comparison isn't finished.
+**A small cost in CPU time is likely, but not proven.** On 27 December both apps ran side by side in another new virtual machine, with both windows drawn. We launched them four times and measured each launch twice, for about 3 minutes each. Share of one processor core:
+
+| Launch | Old app | New app | Difference in percentage points |
+|---|---|---|---|
+| 1 | 2.6% | 3.0% | +0.4 |
+| 2 | 3.2% | 2.9% | -0.3 |
+| 3 | 2.8% | 3.3% | +0.5 |
+| 4 | 2.7% | 3.2% | +0.5 |
+| mean | 2.8% | 3.1% | +0.3 |
+
+The old app alone varied by 0.6 points from launch to launch, more than the mean difference. Both apps used more here than the app did in the 8 hours. We don't know why, so only the difference between them counts.
+
+## Programs that go silent
+
+Before [#685](https://github.com/soundsofthesir/AES67_macos_Driver/pull/685), Core Audio could give programs a wrong time for their sound after a moment in which the Mac was too busy. The time was often hours ahead, and the programs stayed silent. These tests ran in virtual machines with macOS 27.3.1, not on a real Mac.
+
+### Starts under load
+
+We paused a virtual machine for 8 to 50 ms again and again, and kept its processor busy for two of every four minutes. Two programs stayed on the device and a third started anew every 4 seconds. A program counts as wrong if its time was more than 0.1 s off.
+
+| Date | Driver | Length | Wrong programs |
+|---|---|---|---|
+| 25 December | without #685 | 45 min | 581 of 671 (86.6%) |
+| 25 December | with #685 | 43 min | 2 of 353 (0.6%) |
+| 27 December | without #685 | 12 min | 99 of 133 (74.4%) |
+
+So the fault came back when we took the fix out. The 2 programs with the fix were 0.1 s off for a moment, together with programs on test devices that have none of this driver's code.
+
+### Two hours of sound with the fix
+
+This run of 27 December had the same streams as the 8 hours. Each of the 4 streams arrived at least 99.985% exact, with about 1 second of silence in all. There were 196 faults, 99 heard on A and 97 on B, and the longest silence was 51 ms. The comparison stream had a gap at the same moment each time, so the computer that ran both virtual machines was late. No program went silent for good.
+
+The programs started before the measuring, and we made no pauses on purpose. So this run says nothing about starts under load.
+
+Two of the seven checks failed:
+
+- **Crash reports.** The driver's process ended once in each virtual machine, about 4 minutes before the measuring, when the test script replaced the driver's file while it ran. Both reports are lost, so the reason is an inference: the same step in the next test left a report too, and there macOS had ended the process for an invalid code signature.
+- **The app's memory.** On B, where its window was open, it grew from 40 to 71 MB. This build of the app is from before [#686](https://github.com/soundsofthesir/AES67_macos_Driver/pull/686), which limits that growth.
+
+### New starts of the driver's time
+
+The driver counts its time from 0 again after some changes. In a test of 7.5 minutes on 27 December, without pauses, three steps led to that: the sample rate to 44.1 kHz, back to 48 kHz, and the first send stream. After each one, the two programs that stayed on the device had the right position. Of the 100 programs that started during the test, none was wrong.
+
+### What these tests don't show
+
+- **The sound of a program that starts under load with the fix.** We measured its time, not its sound.
+- **The fix under pauses together with the keepalive service.**
+- **A real Mac under load, or another version of macOS.**
+- **The whole cause.** Test devices that repeat a time as the old driver did stayed right, and we don't know why.
 
 ## Breaks with small buffers
 
@@ -156,7 +206,7 @@ Before the 8-hour run, we ended some background programs on the Mac that ran the
 - **Sound at the output.** A program read the samples from the driver. No sound card or loudspeaker was involved.
 - **Other settings.** Only 48 kHz, 1 ms packets and at most 16 channels per stream ran. Intel Macs and older versions of macOS didn't.
 - **More than 8 hours.** A slower change can still be there.
-- **That programs can never go silent.** This run had no such fault, but only four programs used the device, and they ran without a break. In a separate test with many starts and pauses, 581 of 671 programs got a wrong time before the fix, and 2 of 353 with it. We don't fully understand the cause.
+- **That programs can never go silent.** This run had no such fault, but only four programs used the device, and they ran without a break. The tests of [programs that go silent](#programs-that-go-silent) had many starts under load. With the fix, 2 of 353 programs got a wrong time, and only for a moment. Those tests have limits of their own, and we don't fully understand the cause.
 
 ## Figures
 
