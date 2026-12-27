@@ -29,7 +29,7 @@ On 26 December 2026 two virtual Macs sent each other sound for 8 hours, with 2 a
 | PTP | locked in all 57,100 readings |
 | **Memory of AES67 Manager** | **failed:** grew from 40 to 176 MB on one of the two Macs |
 
-0.1.0-alpha.7 limits that growth. We froze the app on purpose for about five minutes. With this change it grew by 0.7 KB a second, without it by 9.2 KB. We haven't proved that a frozen app was the cause in the 8 hours. Whether the change costs processor time is still open.
+0.1.0-alpha.7 limits that growth. We froze the app on purpose for about five minutes. With this change it grew by 0.7 KB a second, without it by 9.2 KB. We haven't proved that a frozen app was the cause in the 8 hours. With its window open, the app used about 3.1% of one processor core with this change and 2.8% without it. We compared four launches in a virtual machine, and it used more in three and less in one, so a small cost is likely but not proven.
 
 These were virtual machines, not real hardware, and the 8 hours ran on a build from shortly before 0.1.0-alpha.7 with the same driver.
 
