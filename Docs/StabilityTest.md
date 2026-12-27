@@ -148,25 +148,25 @@ So the fault came back when we took the fix out. The 2 programs with the fix wer
 
 ### Two hours of sound with the fix
 
-This run of 27 December had the same streams as the 8 hours. Each of the 4 streams arrived at least 99.985% exact, with about 1 second of silence in all. There were 196 faults, 99 heard on A and 97 on B, and the longest silence was 51 ms. The comparison stream had a gap at the same moment each time, so the computer that ran both virtual machines was late. No program went silent for good.
+This run of 27 December had the same streams as the 8 hours. Of the samples that were checked, at least 99.985% of each of the 4 streams were exact. In each stream about 1 second was silent, up to 39 ms were wrong and up to 39 ms were moved in time. Another 255 to 268 ms of each stream weren't checked, because Core Audio skipped them for the checking program. All of this belongs to 196 faults, 99 heard on A and 97 on B. The longest silence was 51 ms. The comparison stream had a gap at the same moment each time, so the computer that ran both virtual machines was late. No program went silent for good.
 
 The programs started before the measuring, and we made no pauses on purpose. So this run says nothing about starts under load.
 
 Two of the seven checks failed:
 
 - **Crash reports.** The driver's process ended once in each virtual machine, about 4 minutes before the measuring, when the test script replaced the driver's file while it ran. Both reports are lost, so the reason is an inference: the same step in the next test left a report too, and there macOS had ended the process for an invalid code signature.
-- **The app's memory.** On B, where its window was open, it grew from 40 to 71 MB. This build of the app is from before [#686](https://github.com/soundsofthesir/AES67_macos_Driver/pull/686), which limits that growth.
+- **The app's memory.** On B, where its window was open, it grew from 40 to 73.5 MB and was highest at the end. This build of the app is from before [#686](https://github.com/soundsofthesir/AES67_macos_Driver/pull/686), which limits that growth.
 
 ### New starts of the driver's time
 
-The driver counts its time from 0 again after some changes. In a test of 7.5 minutes on 27 December, without pauses, three steps led to that: the sample rate to 44.1 kHz, back to 48 kHz, and the first send stream. After each one, the two programs that stayed on the device had the right position. Of the 100 programs that started during the test, none was wrong.
+The driver counts its time from 0 again after some changes. In a test of 7.5 minutes on 27 December, without pauses, three steps led to that: the sample rate to 44.1 kHz, back to 48 kHz, and the first send stream. Each time Core Audio stopped the sound of the two programs that stayed on the device and started it again, and then they had the right position. Of the 100 programs that started during the test, none was wrong.
 
 ### What these tests don't show
 
 - **The sound of a program that starts under load with the fix.** We measured its time, not its sound.
 - **The fix under pauses together with the keepalive service.**
 - **A real Mac under load, or another version of macOS.**
-- **The whole cause.** Test devices that repeat a time as the old driver did stayed right, and we don't know why.
+- **The whole cause.** Test devices that repeat a time as the old driver did stayed right, and we don't know why. On two other test devices, also without this driver's code, most programs got a wrong time: 138 of 158 and 140 of 156 under the pauses of 27 December, and 127 of 133 and 110 of 130 without pauses. Those two start their time at 0 again every 20 seconds while the sound runs on. The driver starts at 0 again too, but in the test above 0 of 100 programs were wrong. The reason may be that Core Audio stops the sound first, but we haven't tested that.
 
 ## Breaks with small buffers
 
