@@ -386,13 +386,16 @@ Late lateDuring(Rig& rig, const StreamID& id, const StageBox& box, Body body) {
 // equally long stretches without a change in which only the stream was.
 //
 // It finds a fault that skips packets in at least a quarter of the changes, and
-// mostly one in a tenth. It can miss a rarer one, one on a machine that is held
-// up in most rounds, and a change that loads the machine so much that the stage
-// box is late as well.
+// mostly one in a tenth. It can miss a rarer one, one that shows later than
+// kSettles after the change, one on a machine that is held up in most rounds, and
+// a change that loads the machine so much that the stage box is late as well.
 template <typename Body>
 void checkNotHeldUp(Rig& rig, const StreamID& id, const StageBox& box, Body change) {
     constexpr int kRounds = 20;  // and as many again for each one that counts
     constexpr int kMostRounds = 120;
+    // A change can hold up the thread just after it returned. Without this wait
+    // the skipped packets would count for the stretch without a change.
+    constexpr auto kSettles = std::chrono::milliseconds(20);
     // By simulation, under 1 in 1000 runs fail on a machine that makes both late
     // alone equally often, and under 1 in 100 if one is late three times as often
     constexpr int kMargin = 6;
@@ -403,7 +406,10 @@ void checkNotHeldUp(Rig& rig, const StreamID& id, const StageBox& box, Body chan
     int withoutChange = 0;
     while (rounds < kMostRounds && boxOnTime < kRounds * (onlyStream + 1)) {
         const auto start = std::chrono::steady_clock::now();
-        const Late changing = lateDuring(rig, id, box, [&] { change(rounds); });
+        const Late changing = lateDuring(rig, id, box, [&] {
+            change(rounds);
+            std::this_thread::sleep_for(kSettles);
+        });
         const auto took = std::chrono::steady_clock::now() - start;
         const Late still = lateDuring(rig, id, box, [&] { std::this_thread::sleep_for(took); });
         ++rounds;
