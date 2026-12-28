@@ -718,6 +718,12 @@ struct PacketTime {
     uint64_t hostTime{0};
 };
 
+// What the receiver's hook says, on its thread
+struct TakenLog {
+    std::vector<PacketTime> packets;  // when the thread took each one up
+    PacketTime first;                 // when the first one arrived, as the receiver has it
+};
+
 // Packets too far behind the sender's own schedule, which starts at the first
 // arrival. The receiver plays the first packet a link offset (8 ms) after it
 // arrived. A later one is missed in part from 7 ms behind and dropped from 8.
@@ -730,6 +736,17 @@ size_t packetsBehind(const std::vector<PacketTime>& times, const PacketTime& fir
         const auto sentFrames = static_cast<int32_t>(time.timestamp - first.timestamp);
         return static_cast<double>(ticks) * framesPerTick - sentFrames > kLateFrames;
     }));
+}
+
+// The schedule is the receiver's. The kernel stamps a packet for each socket in
+// turn, for the test's log after the receiver, and a machine can be held up in
+// between. If that was the first packet, a schedule from the log is too late,
+// and a packet that the receiver was right to drop looks prompt.
+void countLate(LoopbackRun& run, const std::vector<PacketTime>& arrived, const TakenLog& taken, double senderPpm) {
+    run.arrived = arrived.size();
+    run.taken = taken.packets.size();
+    run.arrivedLate = packetsBehind(arrived, taken.first, senderPpm);
+    run.takenLate = packetsBehind(taken.packets, taken.first, senderPpm);
 }
 
 // The checks on a run's packets (#364). A machine that holds a thread up makes
@@ -808,7 +825,7 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
     mapping.deviceChannelStart = 0;
     mapping.deviceChannelCount = 2;
 
-    std::vector<PacketTime> taken;  // before the receiver, whose thread fills it
+    TakenLog taken;  // before the receiver, whose thread fills it
 
     // On lo0 by name, both ends: joining on the default interface needs a
     // route for the group, and a machine without one at that moment (a VPN
@@ -816,8 +833,11 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
     RTPReceiver receiver(sdp, mapping, context, "lo0");
 #ifdef AES67_LOAD_TEST_HOOK
     receiver.placementContextForTesting = &taken;
-    receiver.placementObserverForTesting = [](void* log, uint32_t timestamp, uint64_t, RtpPlacement::Verdict, bool) {
-        static_cast<std::vector<PacketTime>*>(log)->push_back({timestamp, hostTimeNow()});
+    receiver.placementObserverForTesting = [](void* context, uint32_t timestamp, uint64_t arrivalHost,
+                                              RtpPlacement::Verdict, bool) {
+        auto& log = *static_cast<TakenLog*>(context);
+        if (log.packets.empty()) log.first = {timestamp, arrivalHost};
+        log.packets.push_back({timestamp, hostTimeNow()});
     };
 #endif
     ArrivalLog arrivalLog(group, port, INADDR_LOOPBACK);
@@ -833,7 +853,7 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
     AudioThreadPriority::configureForRealTime();
     const auto period = std::chrono::nanoseconds(static_cast<int64_t>(1e6 / (1.0 + senderPpm * 1e-6)));
     const auto packets = static_cast<uint32_t>(seconds * 1000.0);
-    taken.reserve(packets);
+    taken.packets.reserve(packets);
     arrived.reserve(packets);
     CHECK(receiver.start(), "receiver should start");
     const uint32_t measureFrom = packets > 3000 ? packets - 3000 : 0;
@@ -843,6 +863,7 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
         const MediaPosition p = harness.clock.snapshot().positionAt(host);
         return static_cast<double>(p.sample) + p.fraction;
     };
+    const uint64_t startHost = hostTimeNow();
     SendPacer pacer(period);
     for (uint32_t i = 0; i < packets; ++i) {
         if (i == measureFrom) {
@@ -875,12 +896,9 @@ LoopbackRun receiveDriftingSender(const char* group, uint16_t port, double sende
     run.lateSends = pacer.lateSends();
     run.maxBehindMs = pacer.maxBehindMs();
     readArrivals();
-    run.arrived = arrived.size();
-    run.taken = taken.size();
-    if (!arrived.empty()) {
-        run.arrivedLate = packetsBehind(arrived, arrived.front(), senderPpm);
-        run.takenLate = packetsBehind(taken, arrived.front(), senderPpm);
-    }
+    countLate(run, arrived, taken, senderPpm);
+    // An earlier time would make prompt packets look late, and excuse a drop
+    CHECK(taken.first.hostTime >= startHost, "the receiver's time for the first packet isn't before it was sent");
     CHECK(recovery.reference() == nullptr, "a stopped receiver should release the reference");
     return run;
 }
@@ -1037,6 +1055,29 @@ void testLoopbackChecks() {
     };
     CHECK(behind(0.0) == 0 && behind(5.5) == 0, "packets with time to spare are not late");
     CHECK(behind(6.5) == 1, "a packet about to miss playout is late");
+
+    // The counts of a nightly run on 27 December 2026. The sender was held up for
+    // 16.4 ms, and its 9 packets from 8 ms behind were dropped. With the log's
+    // time for the first packet 2.9 ms late, only 8 of them looked late
+    TakenLog taken;
+    std::vector<PacketTime> arrived;
+    const auto hostAt = [](double ms) {
+        return static_cast<uint64_t>(ms / 1000.0 * HostTimebase::current().ticksPerSecond());
+    };
+    for (uint32_t i = 0; i < 8000; ++i) {
+        const double due = 1000.0 + i / 1.0015;
+        const double sent = i >= 5000 ? std::max(due, 1000.0 + 5000 / 1.0015 + 16.4) : due;
+        taken.packets.push_back({i * kFramesPerPacket, hostAt(sent)});
+        arrived.push_back({i * kFramesPerPacket, hostAt(sent + (i == 0 ? 2.9 : 0.0))});
+    }
+    taken.first = taken.packets.front();
+    LoopbackRun nightly = good;
+    nightly.stats.lateDrops = 9;
+    nightly.gaps = 9 * kFramesPerPacket;
+    countLate(nightly, arrived, taken, 1500.0);
+    CHECK(nightly.arrivedLate == 11 && nightly.takenLate == 11,
+          "the packets from 6 ms behind are late (" << nightly.arrivedLate << " and " << nightly.takenLate << ")");
+    CHECK(verdicts(nightly).empty(), "a first packet that the log has late changes nothing (" << verdicts(nightly) << ")");
 }
 
 void testLoopbackDriftingSender() {
