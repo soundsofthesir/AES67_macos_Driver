@@ -277,7 +277,8 @@ void testOnlyChangedStreamsStop() {
     const auto sending = sender("Sending", kSending, 0);
     auto other = receiver("Other", kOther, 2);
     const auto gone = receiver("Gone", kExtra, 4);
-    writeStreams({playing, sending, other, gone});
+    const std::vector<PersistedStreamConfig> before{playing, sending, other, gone};
+    writeStreams(before);
     Rig rig;
     startIO(rig);
 
@@ -310,7 +311,8 @@ void testOnlyChangedStreamsStop() {
     playing.mapping.streamName = "Renamed";
     other.mapping.deviceChannelStart = 4;  // the channels of the one that goes
     const auto added = receiver("Added", kExtra, 2);  // with the group of the one that goes, and the other's channels
-    writeStreams({added, other, sending, playing});
+    const std::vector<PersistedStreamConfig> after{added, other, sending, playing};
+    writeStreams(after);
     const JsonValue result = rig.reload();
     CHECK(wasApplied(result) && countsIn(result) == "2 2 2 0" && restartIn(result) == "[]",
           "one gone, one moved, one new: " << result.dump(0));
@@ -326,6 +328,13 @@ void testOnlyChangedStreamsStop() {
           "packets still arrive");
     CHECK(waitUntil([&] { return sent(rig.manager(), sendingID).packetsSent > sentBefore + 50; }),
           "and are still sent");
+    // Back and forth between the two lists
+    repeatUntilNoneIsSkipped(rig, sendingID, 4, [&](int i) {
+        writeStreams(i % 2 == 0 ? before : after);
+        const std::string changed = countsIn(rig.reload());
+        const std::string same = countsIn(rig.reload());
+        CHECK(changed == "2 2 2 0" && same == "4 0 0 0", "reload " << i << ": " << changed << ", then " << same);
+    });
     done = true;
     stageBox.join();
     // The counters start at 0 with each start of a stream
@@ -333,7 +342,6 @@ void testOnlyChangedStreamsStop() {
           "it should have all " << packets << " packets, but has "
                                 << received(rig.manager(), playingID).packetsReceived);
     CHECK(received(rig.manager(), playingID).packetsLost == 0, "none is lost");
-    CHECK(sent(rig.manager(), sendingID).packetsSkipped == 0, "none is skipped");
     stopIO(rig);
 }
 

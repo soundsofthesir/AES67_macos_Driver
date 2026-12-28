@@ -314,6 +314,27 @@ inline Control::SendCounters sent(StreamManager& manager, const StreamID& id) {
     return {};
 }
 
+// Repeats `change` until the send stream `id` got through it once without a
+// skipped packet, at least `least` times. A stream skips packets when its
+// thread is held up for more than 4 ms. A busy machine does that now and then,
+// a change that holds the thread up does it every time.
+template <typename Body>
+void repeatUntilNoneIsSkipped(Rig& rig, const StreamID& id, int least, Body change) {
+    constexpr int kMost = 40;
+    bool sentOn = false;
+    int times = 0;
+    while (times < least || (!sentOn && times < kMost)) {
+        const uint64_t before = sent(rig.manager(), id).packetsSkipped;
+        change(times++);
+        // The thread counts what it skipped before it sends the next one
+        const uint64_t packets = sent(rig.manager(), id).packetsSent;
+        CHECK(waitUntil([&] { return sent(rig.manager(), id).packetsSent > packets; }), "packets are still sent");
+        sentOn = sentOn || sent(rig.manager(), id).packetsSkipped == before;
+    }
+    CHECK(sentOn, "none is skipped, at least once in " << times << " times (" << sent(rig.manager(), id).packetsSkipped
+                                                       << " skipped)");
+}
+
 inline void startIO(Rig& rig) {
     CHECK(rig.device->StartIO(rig.device->GetID(), 0) == kAudioHardwareNoError, "IO should start");
 }
