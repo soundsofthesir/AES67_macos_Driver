@@ -65,9 +65,6 @@ class SilentIO {
 public:
     ~SilentIO() { stop(); }
 
-    bool running() const { return proc_ != nullptr; }
-    AudioObjectID device() const { return device_; }
-
     bool start(AudioObjectID device) {
         AudioDeviceIOProcID proc = nullptr;
         if (AudioDeviceCreateIOProcID(device, writeSilence, nullptr, &proc) != noErr || !proc) return false;
@@ -109,26 +106,18 @@ void logKeepAlive(const std::string& text, std::ostream& terminal) {
 
 int keepAlive(const std::function<std::optional<bool>()>& wantsIO) {
     SilentIO io;
-    bool wanted = false;
-    NewProblems startProblems;
-    for (;;) {
-        if (const auto answer = wantsIO()) wanted = *answer;
-        const auto device = findDevice();
-
-        // Not wanted any more, the driver is gone, or coreaudiod restarted
-        // (a new device ID, or the same one no longer running)
-        if (io.running() && (!wanted || !device || *device != io.device() || !isRunning(*device))) {
-            io.stop();
-            logKeepAlive("stopped", std::cout);
-        }
-        if (wanted && device && !io.running()) {
-            // Tried again each time round, and logged once until it works (#613)
-            const std::string problem = io.start(*device) ? "" : "couldn't start IO on the AES67 device";
-            if (problem.empty()) logKeepAlive("running IO on the AES67 device", std::cout);
-            if (startProblems.isNews(problem)) logKeepAlive(problem, std::cerr);
-        }
+    KeepAliveSteps steps;
+    steps.findDevice = [] { return findDevice(); };
+    steps.startIO = [&io](AudioObjectID device) { return io.start(device); };
+    steps.stopIO = [&io] { io.stop(); };
+    steps.isRunning = isRunning;
+    steps.log = logKeepAlive;
+    steps.wait = [] {
         std::this_thread::sleep_for(kPollInterval);
-    }
+        return true;
+    };
+    keepAliveLoop(wantsIO, steps);
+    return 0;  // never reached
 }
 
 }  // namespace Ctl
