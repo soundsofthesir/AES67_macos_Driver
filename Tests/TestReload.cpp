@@ -651,7 +651,8 @@ void testReloadsDuringIO() {
 }
 
 // The same for a receiver and a sender that are stopped and started again, as
-// for a change of the network. They keep the buffers that the IO thread uses.
+// for a change of the network. The sender keeps the buffer that the IO thread
+// uses, and the receiver gets a new one.
 void testRestartsDuringIO() {
     std::cout << "Streams restart while audio runs" << std::endl;
     const auto playing = receiver("Playing", kPlaying, 0);
