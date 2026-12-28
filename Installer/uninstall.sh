@@ -96,7 +96,7 @@ HAS_LOGS=false; { [ -f "$KEEPALIVE_LOG" ] || [ -f "$INSTALL_LOG" ]; } && HAS_LOG
 HAS_SETTINGS=false
 if [ -n "$USER_HOME" ]; then
     as_user test -f "$USER_CONFIG_DIR/config.json" && HAS_SETTINGS=true
-    # The backups that ConfigurationStore.swift writes can be all that is left
+    # The backups that the Manager app wrote before #666 can be all that is left
     # (#449). find does not follow a link.
     [ -n "$(as_user find "$USER_CONFIG_DIR" -maxdepth 1 -type f \
         \( -name config.json.bak -o -name 'config.json.unreadable-*' \) 2>/dev/null)" ] && HAS_SETTINGS=true
