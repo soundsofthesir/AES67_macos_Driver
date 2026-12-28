@@ -4813,10 +4813,17 @@ void testStreamCallbacksMayUseTheManager() {
         expect({"added Three 2/2"}, "and is reported");
 
         manager.removeAllStreams();
+        // The monitor's thread can be the one that reports them, after the call returns
+        TestWait::waitUntil([&] {
+            std::lock_guard<std::mutex> lock(eventsMutex);
+            return events.size() >= 2;
+        });
         std::lock_guard<std::mutex> lock(eventsMutex);
         std::sort(events.begin(), events.end());  // removed in the order of their random IDs
+        std::string got;
+        for (const auto& event : events) got += "[" + event + "]";
         CHECK(events == (std::vector<std::string>{"removed Three 0/0", "removed Two 0/0"}),
-              "each stream is reported removed, once all are gone");
+              "each stream is reported removed, once all are gone (got " << got << ")");
     });
 }
 

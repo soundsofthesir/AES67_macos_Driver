@@ -277,22 +277,13 @@ void testOnlyChangedStreamsStop() {
     const auto sending = sender("Sending", kSending, 0);
     auto other = receiver("Other", kOther, 2);
     const auto gone = receiver("Gone", kExtra, 4);
-    writeStreams({playing, sending, other, gone});
+    const std::vector<PersistedStreamConfig> before{playing, sending, other, gone};
+    writeStreams(before);
     Rig rig;
     startIO(rig);
 
     // Packets go on through every reload below
-    std::atomic<bool> done{false};
-    std::atomic<uint32_t> packets{0};
-    std::thread stageBox([&] {
-        LoopbackSender out(kPlaying, playing.sdp.port, "lo0");
-        SendPacer pacer;
-        while (!done) {
-            const uint32_t n = packets++;
-            out.sendL24(static_cast<uint16_t>(n), 1000 + n * kFramesPerPacket, 2, 0.25f);
-            pacer.wait();
-        }
-    });
+    StageBox stageBox(kPlaying);
     const StreamID playingID = playing.mapping.streamID;
     const StreamID sendingID = sending.mapping.streamID;
     CHECK(waitUntil([&] {
@@ -310,7 +301,8 @@ void testOnlyChangedStreamsStop() {
     playing.mapping.streamName = "Renamed";
     other.mapping.deviceChannelStart = 4;  // the channels of the one that goes
     const auto added = receiver("Added", kExtra, 2);  // with the group of the one that goes, and the other's channels
-    writeStreams({added, other, sending, playing});
+    const std::vector<PersistedStreamConfig> after{added, other, sending, playing};
+    writeStreams(after);
     const JsonValue result = rig.reload();
     CHECK(wasApplied(result) && countsIn(result) == "2 2 2 0" && restartIn(result) == "[]",
           "one gone, one moved, one new: " << result.dump(0));
@@ -326,14 +318,19 @@ void testOnlyChangedStreamsStop() {
           "packets still arrive");
     CHECK(waitUntil([&] { return sent(rig.manager(), sendingID).packetsSent > sentBefore + 50; }),
           "and are still sent");
-    done = true;
-    stageBox.join();
+    // Back and forth between the two lists
+    checkNotHeldUp(rig, sendingID, stageBox, [&](int i) {
+        writeStreams(i % 2 == 0 ? before : after);
+        const std::string changed = countsIn(rig.reload());
+        const std::string same = countsIn(rig.reload());
+        CHECK(changed == "2 2 2 0" && same == "4 0 0 0", "reload " << i << ": " << changed << ", then " << same);
+    });
+    const uint32_t packets = stageBox.stop();
     // The counters start at 0 with each start of a stream
-    CHECK(waitUntil([&] { return received(rig.manager(), playingID).packetsReceived == packets.load(); }),
+    CHECK(waitUntil([&] { return received(rig.manager(), playingID).packetsReceived == packets; }),
           "it should have all " << packets << " packets, but has "
                                 << received(rig.manager(), playingID).packetsReceived);
     CHECK(received(rig.manager(), playingID).packetsLost == 0, "none is lost");
-    CHECK(sent(rig.manager(), sendingID).packetsSkipped == 0, "none is skipped");
     stopIO(rig);
 }
 
@@ -654,7 +651,8 @@ void testReloadsDuringIO() {
 }
 
 // The same for a receiver and a sender that are stopped and started again, as
-// for a change of the network. They keep the buffers that the IO thread uses.
+// for a change of the network. The sender keeps the buffer that the IO thread
+// uses, and the receiver gets a new one.
 void testRestartsDuringIO() {
     std::cout << "Streams restart while audio runs" << std::endl;
     const auto playing = receiver("Playing", kPlaying, 0);

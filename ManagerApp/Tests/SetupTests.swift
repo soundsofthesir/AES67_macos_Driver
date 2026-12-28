@@ -33,7 +33,8 @@ private final class SetupWindow {
 
     var commands: [String] { lock.withLock { taken }.map { $0.joined(separator: " ") } }
 
-    init(_ file: DriverSettings, networks ids: [String] = ["en0", "en7"], longestWait: TimeInterval = 60) {
+    init(_ file: DriverSettings, networks ids: [String] = ["en0", "en7"], longestWait: TimeInterval = 60,
+         later: @escaping (TimeInterval, DispatchWorkItem) -> Void = DriverSetup.laterOnMain) {
         self.file = file
         model = ManagerModel(monitor: nil, settings: AppSettings(defaults: nil), interfaceNames: { [:] },
                              appNames: { _ in AppsInUse() }, appVersion: "1.0")
@@ -42,7 +43,8 @@ private final class SetupWindow {
         var read: () -> DriverSettings = { DriverSettings() }
         var started: (String) -> Void = { _ in }
         setup = DriverSetup(model: model, networks: networks.list(), run: { run($0) }, read: { read() },
-                            localAddresses: { [("en0", "192.168.1.20")] }, longestWait: longestWait)
+                            localAddresses: { [("en0", "192.168.1.20")] }, longestWait: longestWait,
+                            later: later)
         changes = StreamChanges(model: model, search: NetworkSearch(start: { interface, _, _ in
             started(interface)
             return {}
@@ -315,26 +317,30 @@ private func testWindowInFront() {
     expectTrue(setup.canApply && setup.reason(at: .settings) != nil, "it can be tried again")
 }
 
-/// The driver comes back at once from the first change, and slowly from the second
+/// The driver comes back at once from the first change, and slowly from the second.
+/// The test says when the time of each wait is up, so a slow machine changes nothing
 private func testTwoWaits() {
-    let window = SetupWindow(saved, longestWait: 0.6)
+    var limits: [DispatchWorkItem] = []
+    let window = SetupWindow(saved, later: { limits.append($1) })
     let setup = window.setup
     window.connect(Situation.runningNow)
     func change(_ domain: Int) {
+        let waits = limits.count
         setup.use(domain: domain)
         window.disconnect()
         window.end(.restarted)
-        waitUntil("the restart") { setup.isRestarting }
-        window.settle()
+        waitUntil("the wait for the driver") { limits.count == waits + 1 }
+        expectTrue(setup.isRestarting, "the restart")
     }
     change(3)
     window.connect(Situation.runningNow)
     waitUntil("the first end") { setup.applying == nil }
-    RunLoop.main.run(until: Date().addingTimeInterval(0.3))
     change(4)
-    RunLoop.main.run(until: Date().addingTimeInterval(0.35))
+    guard limits.count == 2 else { return }
+    limits[0].perform()
     expectTrue(setup.isRestarting, "the first wait doesn't end the second")
-    waitUntil("the second ends by itself") { setup.applying == nil }
+    limits[1].perform()
+    expectTrue(setup.applying == nil, "the second ends by itself")
 }
 
 private func testLatenciesOfStreams() {
