@@ -2201,6 +2201,67 @@ void testStartRetryLooksAtEachStreamAgain() {
     manager.setIOActive(false);
 }
 
+// #654: Core Audio's threads start and stop IO and ask for another rate while
+// the monitor's thread tries starts again, opens sockets again and joins groups
+// again. Most of all for ThreadSanitizer.
+void testIOStartsAndStopsWhileTheMonitorWorks() {
+    std::cout << "#654: IO starts and stops while the monitor works on the streams" << std::endl;
+    useEmptyConfig("monitorbusy");
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(1);
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
+    constexpr uint64_t kMs = 1'000'000;
+    manager.setRejoinTimesForTesting({kMs, kMs, kMs, kMs});
+
+    // One stream is silent, as every send of its sender fails, and another sender can't start
+    constexpr const char* kGroup = "239.69.99.136";
+    const uint16_t port = testPort(25182);
+    const StreamManager::TxOptions onLoopback{"lo0", 0};
+    const StreamID silent = manager.addStream(makeRxSDP(kGroup, port, 2), makeMapping(2, 0), "lo0");
+    const StreamID failing = manager.createTxStream("Failing TX", kGroup, port, 2, makeMapping(2, 0), onLoopback);
+    const StreamID stuck =
+        manager.createTxStream("Stuck TX", "239.69.99.137", testPort(25184), 2, makeMapping(2, 2), onLoopback);
+    CHECK(!silent.isNull() && !failing.isNull() && !stuck.isNull(), "the streams should be added");
+    failSends(1'000'000, ENXIO);
+    CHECK(manager.failTransmitterStartsForTesting(stuck), "the stream has a transmitter");
+    manager.interfaceChangedForTesting("lo0");
+
+    int turns = 0;
+    int rateChanges = 0;
+    const bool monitorDidAll = TestWait::waitUntil([&] {
+        manager.setIOActive(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(turns++ % 10));
+        if (manager.setDeviceSampleRate(96000.0)) ++rateChanges;
+        manager.setIOActive(false);
+        return manager.getStartRetryCount() > 0 && manager.getSendReopenCount() > 0 &&
+               manager.getGroupRejoinCount() > 0;
+    }, std::chrono::seconds(30));
+    CHECK(monitorDidAll, "the monitor tries starts again (" << manager.getStartRetryCount() << "), opens sockets again ("
+                             << manager.getSendReopenCount() << ") and joins groups again ("
+                             << manager.getGroupRejoinCount() << ")");
+    CHECK(rateChanges == 0, "the streams hold the rate throughout");
+
+    // With the faults gone every stream runs. With the default times again, so
+    // that the group isn't left between two packets
+    failSends(0, 0);
+    CHECK(manager.failTransmitterStartsForTesting(stuck, false), "the stream still has a transmitter");
+    manager.setRejoinTimesForTesting({});
+    manager.setIOActive(true);
+    const auto received = [&] {
+        const auto stats = manager.getStreamStatistics(silent);
+        return stats ? stats->packetsReceived : 0;
+    };
+    CHECK(TestWait::waitUntil([&] { return received() > 100; }), "the silent stream hears its sender");
+    CHECK(TestWait::waitUntil([&] {
+        const auto streams = manager.streamStatuses();
+        return std::all_of(streams.begin(), streams.end(),
+                           [](const auto& s) { return s.state == Control::StreamState::Running; });
+    }, std::chrono::seconds(20)), "every stream runs");
+    manager.setIOActive(false);
+}
+
 // ---------------------------------------------------------------------------
 // A fractional packet time (#22) is kept through save and reload, and
 // StreamInfo reports it in microseconds as documented.
@@ -7212,6 +7273,7 @@ int main() {
     testInterfaceRestartLetsOthersIn();
     testStartRetryLetsOthersIn();
     testStartRetryLooksAtEachStreamAgain();
+    testIOStartsAndStopsWhileTheMonitorWorks();
     testInputAndOutputChannelsAreSeparate();
     testEveryDeviceChannelCanCarryAStream();
     testStreamThatCannotStartIsNotReportedActive();
