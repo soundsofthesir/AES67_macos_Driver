@@ -661,6 +661,55 @@ void testReloadsDuringIO() {
     stopIO(rig);
 }
 
+// The same for a receiver and a sender that are stopped and started again, as
+// for a change of the network. They keep the buffers that the IO thread uses.
+void testRestartsDuringIO() {
+    std::cout << "Streams restart while audio runs" << std::endl;
+    const auto playing = receiver("Playing", kPlaying, 0);
+    const auto sending = sender("Sending", kSending, 0);
+    writeStreams({playing, sending});
+    Rig rig;
+    StreamManager& manager = rig.manager();
+    startIO(rig);
+    duringIO(rig, playing, [&] {
+        for (int i = 0; i < 12; ++i) {
+            const uint64_t restarts = manager.getNetworkRestartCount();
+            manager.interfaceChangedForTesting("lo0");
+            CHECK(manager.getNetworkRestartCount() == restarts + 2, "both restart");
+            const uint64_t in = received(manager, playing.mapping.streamID).packetsReceived;
+            const uint64_t out = sent(manager, sending.mapping.streamID).packetsSent;
+            CHECK(waitUntil([&] {
+                return received(manager, playing.mapping.streamID).packetsReceived > in &&
+                       sent(manager, sending.mapping.streamID).packetsSent > out;
+            }), "and both go on, restart " << i);
+        }
+    });
+    stopIO(rig);
+}
+
+// The same for the volume and mute controls, which an app sets on another thread
+void testLevelsDuringIO() {
+    std::cout << "Volume and mute change while audio runs" << std::endl;
+    const auto playing = receiver("Playing", kPlaying, 0);
+    writeStreams({playing, sender("Sending", kSending, 0)});
+    Rig rig;
+    const AES67Device& device = *rig.device;
+    startIO(rig);
+    duringIO(rig, playing, [&] {
+        for (int i = 0; i < 100; ++i) {
+            for (const auto& volume : {device.GetInputVolumeControl(), device.GetOutputVolumeControl()}) {
+                CHECK(volume->SetScalarValue(static_cast<Float32>(i % 11) / 10.0f) == kAudioHardwareNoError,
+                      "the volume should change");
+            }
+            for (const auto& mute : {device.GetInputMuteControl(), device.GetOutputMuteControl()}) {
+                CHECK(mute->SetIsMuted(i % 3 == 0) == kAudioHardwareNoError, "mute should change");
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    stopIO(rig);
+}
+
 } // namespace
 
 int main() {
@@ -683,6 +732,8 @@ int main() {
     testLatency();
     testSettingsThatNeedARestart();
     testReloadsDuringIO();
+    testRestartsDuringIO();
+    testLevelsDuringIO();
 
     return finishRig();
 }

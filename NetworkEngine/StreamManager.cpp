@@ -1264,8 +1264,8 @@ std::optional<StreamManager::PtpGrandmaster> StreamManager::ptpGrandmaster() con
 }
 
 namespace {
-// Between streams restarted on an interface change or a reload: long enough for
-// a thread woken on the streams lock to take it
+// Between streams restarted one after another: long enough for a thread woken on
+// the streams lock to take it
 constexpr auto kRestartPause = std::chrono::microseconds(500);
 }
 
@@ -1533,12 +1533,28 @@ void StreamManager::checkReceiveAddresses() {
 }
 
 void StreamManager::retryFailedStarts() {
-    UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
-    std::lock_guard<std::mutex> lock(streamsMutex_);
-    const auto now = std::chrono::steady_clock::now();
-    for (auto& [id, managed] : streams_) {
-        // Without IO a receiver is tried when IO next starts
-        if (!managed.lifecycle.retryDue(now, ioActive_.load())) continue;
+    // Without IO a receiver is tried when IO next starts
+    const auto isDue = [this](const ManagedStream& managed) {
+        return managed.lifecycle.retryDue(std::chrono::steady_clock::now(), ioActive_.load());
+    };
+    std::vector<StreamID> due;
+    {
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        for (const auto& [id, managed] : streams_) {
+            if (isDue(managed)) due.push_back(id);
+        }
+    }
+
+    // One stream at a time under the lock, as in onInterfaceChanged()
+    for (const StreamID& id : due) {
+        std::this_thread::sleep_for(kRestartPause);
+        UndoOnExit deliver([this] { deliverStreamEvents(); });  // after unlocking
+        std::lock_guard<std::mutex> lock(streamsMutex_);
+        auto it = streams_.find(id);
+        if (it == streams_.end() || !isDue(it->second)) {
+            continue;  // removed, started or without IO meanwhile
+        }
+        ManagedStream& managed = it->second;
         const bool started = managed.lifecycle.restart();
         if (managed.receiver()) {
             followRtcp(id, managed);

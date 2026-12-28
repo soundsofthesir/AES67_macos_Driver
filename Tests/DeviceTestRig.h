@@ -358,10 +358,14 @@ void duringIO(Rig& rig, const PersistedStreamConfig& playing, Body body) {
             const Float64 now = static_cast<Float64>(rig.device->GetMediaClock().snapshot().sampleAt(hostTimeNow()));
             AudioServerPlugInIOCycleInfo cycle{};
             cycle.mInputTime.mSampleTime = cycle.mOutputTime.mSampleTime = now;
-            rig.device->DoIOOperation(rig.device->GetID(), rig.device->GetInputStream()->GetID(), 0,
-                                      kAudioServerPlugInIOOperationReadInput, kFrames, &cycle, samples.data(), nullptr);
-            rig.device->DoIOOperation(rig.device->GetID(), rig.device->GetOutputStream()->GetID(), 0,
-                                      kAudioServerPlugInIOOperationWriteMix, kFrames, &cycle, samples.data(), nullptr);
+            const auto run = [&](const std::shared_ptr<aspl::Stream>& stream, UInt32 operation) {
+                rig.device->DoIOOperation(rig.device->GetID(), stream->GetID(), 0, operation, kFrames, &cycle,
+                                          samples.data(), nullptr);
+            };
+            run(rig.device->GetInputStream(), kAudioServerPlugInIOOperationReadInput);
+            run(rig.device->GetInputStream(), kAudioServerPlugInIOOperationProcessInput);
+            run(rig.device->GetOutputStream(), kAudioServerPlugInIOOperationProcessMix);
+            run(rig.device->GetOutputStream(), kAudioServerPlugInIOOperationWriteMix);
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
         }
     });

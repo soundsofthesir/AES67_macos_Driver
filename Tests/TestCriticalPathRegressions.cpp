@@ -1993,6 +1993,66 @@ void testManagerRejoinsRtcpSocketsAfterAnInterfaceChange() {
 // for every stream at once, so StartIO waited out all the thread joins (#71).
 // Each stream now restarts under the lock on its own.
 // ---------------------------------------------------------------------------
+
+// How long others waited for the streams lock while the monitor restarted streams
+struct RestartTiming {
+    using Clock = std::chrono::steady_clock;
+    bool everyStreamRestarted{true};
+    Clock::duration longestWait{};
+    Clock::duration restartTook{};
+
+    bool letOthersIn() const { return longestWait * 4 < restartTook; }
+    std::string text() const {
+        const auto us = [](Clock::duration d) {
+            return std::to_string(std::chrono::duration_cast<std::chrono::microseconds>(d).count()) + " us";
+        };
+        return "the longest wait for the lock (" + us(longestWait) + ") is a fraction of the whole restart (" +
+               us(restartTook) + ")";
+    }
+};
+
+// Times a cheap locked call over and over while `streams` streams restart.
+// `restart` sets that off, and `restarts` counts them.
+template <typename Restarts, typename Restart>
+RestartTiming timeRestarts(const StreamManager& manager, uint64_t streams, Restarts restarts, Restart restart) {
+    using Clock = RestartTiming::Clock;
+    RestartTiming timing;
+    std::atomic<bool> probing{true};
+    std::thread probe([&] {
+        while (probing.load()) {
+            const auto start = Clock::now();
+            manager.getStreamCount();
+            timing.longestWait = std::max(timing.longestWait, Clock::now() - start);
+        }
+    });
+    const uint64_t before = restarts();
+    const auto asked = Clock::now();
+    restart();
+    // From the first stream restarted to the last: the monitor's polling delay doesn't count
+    std::optional<Clock::time_point> firstRestarted;
+    while (restarts() < before + streams && Clock::now() - asked < std::chrono::seconds(5)) {
+        if (!firstRestarted && restarts() > before) firstRestarted = Clock::now();
+        std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+    timing.restartTook = Clock::now() - firstRestarted.value_or(asked);
+    probing = false;
+    probe.join();
+    timing.everyStreamRestarted = restarts() == before + streams;
+    return timing;
+}
+
+// A probe thread descheduled by a loaded machine looks like a long wait, so
+// this takes the best of three tries: holding the lock throughout fails all three.
+template <typename Try>
+void checkRestartsLetOthersIn(Try timeOnce) {
+    RestartTiming timing;
+    for (int attempt = 0; attempt < 3 && timing.everyStreamRestarted && !timing.letOthersIn(); ++attempt) {
+        timing = timeOnce(attempt);
+    }
+    CHECK(timing.everyStreamRestarted, "every stream restarts");
+    CHECK(timing.letOthersIn(), timing.text());
+}
+
 void testInterfaceRestartLetsOthersIn() {
     std::cout << "#71: restarting streams on an interface change doesn't hold the streams lock throughout" << std::endl;
     useEmptyConfig("ifacelock");
@@ -2020,52 +2080,186 @@ void testInterfaceRestartLetsOthersIn() {
     manager.setIOActive(true);
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-    // Time a cheap locked call over and over while the streams restart. A
-    // probe thread descheduled by a loaded machine looks like a long wait, so
-    // take the best of three restarts: holding the lock throughout fails all three.
-    using Clock = std::chrono::steady_clock;
-    const auto us = [](Clock::duration d) {
-        return std::chrono::duration_cast<std::chrono::microseconds>(d).count();
-    };
-    bool letOthersIn = false;
-    bool everyStreamRestarted = true;
-    Clock::duration longestWait{};
-    Clock::duration restartTook{};
-    for (int attempt = 0; attempt < 3 && !letOthersIn && everyStreamRestarted; ++attempt) {
-        std::atomic<bool> probing{true};
-        longestWait = {};
-        std::thread probe([&] {
-            while (probing.load()) {
-                const auto start = Clock::now();
-                manager.getStreamCount();
-                longestWait = std::max(longestWait, Clock::now() - start);
-            }
-        });
-        const auto restartsBefore = manager.getNetworkRestartCount();
-        const auto changed = Clock::now();
-        {
+    checkRestartsLetOthersIn([&](int attempt) {
+        return timeRestarts(manager, kStreams, [&] { return manager.getNetworkRestartCount(); }, [&] {
             std::lock_guard<std::mutex> lock(stateMutex);
             loopback->ipv4 = attempt % 2 == 0 ? "127.0.0.2" : "127.0.0.1";
-        }
-        // From the first stream restarted to the last: the monitor's polling delay doesn't count
-        std::optional<Clock::time_point> firstRestarted;
-        while (manager.getNetworkRestartCount() < restartsBefore + kStreams &&
-               Clock::now() - changed < std::chrono::seconds(5)) {
-            if (!firstRestarted && manager.getNetworkRestartCount() > restartsBefore) firstRestarted = Clock::now();
-            std::this_thread::sleep_for(std::chrono::microseconds(100));
-        }
-        restartTook = Clock::now() - firstRestarted.value_or(changed);
-        probing = false;
-        probe.join();
-        everyStreamRestarted = manager.getNetworkRestartCount() == restartsBefore + kStreams;
-        letOthersIn = longestWait * 4 < restartTook;
-    }
+        });
+    });
     manager.setIOActive(false);
+}
 
-    CHECK(everyStreamRestarted, "every stream restarts");
-    CHECK(letOthersIn, "the longest wait for the lock (" << us(longestWait)
-                                             << " us) is a fraction of the whole restart (" << us(restartTook)
-                                             << " us)");
+// #654: the same for the retry of failed starts. Streams that failed at the
+// same moment are all due in one pass of the monitor.
+struct FailedReceivers {
+    explicit FailedReceivers(const std::string& name, uint16_t count) {
+        useEmptyConfig(name);
+        NetworkMonitor::Config network;
+        network.interval = std::chrono::milliseconds(20);
+        network.provider = [this](const std::string& setting, const std::string& destination) {
+            ++polls;
+            std::lock_guard<std::mutex> wait(monitorMutex);
+            return NetworkInterfaceDetection::currentState(setting, destination);
+        };
+        manager = std::make_unique<StreamManager>(harness.context(), TxContext{harness.clock, txRouting}, testSap(),
+                                                  network);
+        for (uint16_t i = 0; i < count; ++i) {
+            const std::string group = "239.69.99." + std::to_string(120 + i);
+            const StreamID id = manager->addStream(
+                makeRxSDP(group.c_str(), static_cast<uint16_t>(testPort(25150) + 2 * i), 2),
+                makeMapping(2, static_cast<uint16_t>(2 * i)), "lo0");
+            CHECK(!id.isNull(), "RX stream " << i << " should be added");
+            ids.push_back(id);
+        }
+    }
+
+    // Starts IO while no stream can start, and returns once every stream could
+    // and is due. The monitor waits for the lock that this returns.
+    std::unique_lock<std::mutex> failAll() {
+        std::unique_lock<std::mutex> monitorWaits(monitorMutex);
+        std::vector<std::unique_ptr<TimestampedAudioBuffer>> blockers;
+        for (size_t i = 0; i < RxRouting::kMaxRoutes; ++i) {
+            blockers.push_back(std::make_unique<TimestampedAudioBuffer>(1, 256));
+            CHECK(harness.routing.publish(blockers.back().get(), 100), "a blocking route is published");
+        }
+        manager->setIOActive(true);
+        for (const auto& blocker : blockers) harness.routing.unpublish(blocker.get());
+        const bool allDue = TestWait::waitUntil([&] {
+            const auto streams = manager->streamStatuses();
+            return std::all_of(streams.begin(), streams.end(), [](const auto& s) { return s.nextTryInMs == 0u; });
+        });
+        CHECK(allDue, "every start fails, and is due again");
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));  // 0 can be a part of a millisecond
+        return monitorWaits;
+    }
+
+    size_t running() const {
+        const auto streams = manager->streamStatuses();
+        return static_cast<size_t>(std::count_if(streams.begin(), streams.end(), [](const auto& s) {
+            return s.state == Control::StreamState::Running;
+        }));
+    }
+
+    RxHarness harness;
+    TxRouting txRouting;
+    std::mutex monitorMutex;
+    std::atomic<int> polls{0};  // that the monitor began
+    std::vector<StreamID> ids;
+    std::unique_ptr<StreamManager> manager;  // last, as its threads use the rest
+};
+
+void testStartRetryLetsOthersIn() {
+    std::cout << "#654: retrying failed starts doesn't hold the streams lock throughout" << std::endl;
+    constexpr uint16_t kStreams = 16;
+    FailedReceivers failed("retrylock", kStreams);
+    StreamManager& manager = *failed.manager;
+    checkRestartsLetOthersIn([&](int) {
+        auto monitorWaits = failed.failAll();
+        const RestartTiming timing = timeRestarts(manager, kStreams, [&] { return manager.getStartRetryCount(); },
+                                                  [&] { monitorWaits.unlock(); });
+        CHECK(failed.running() == kStreams, "every stream runs");
+        manager.setIOActive(false);
+        return timing;
+    });
+}
+
+// #654: what others change between two streams counts for the streams after
+// that. Each start is reported once the lock is free, so the changes are made there.
+void testStartRetryLooksAtEachStreamAgain() {
+    std::cout << "#654: a stream removed or stopped during the retries isn't started" << std::endl;
+    constexpr uint16_t kStreams = 6;
+    std::mutex startedMutex;
+    std::vector<uint64_t> triesAtStart;  // for each stream that started
+    FailedReceivers failed("retryagain", kStreams);
+    StreamManager& manager = *failed.manager;
+    auto monitorWaits = failed.failAll();
+    manager.setStreamStatusCallback([&](const StreamInfo& info) {
+        if (!info.isActive) return;
+        std::lock_guard<std::mutex> lock(startedMutex);
+        triesAtStart.push_back(manager.getStartRetryCount());
+        if (triesAtStart.size() == 1) {
+            manager.removeStream(failed.ids[failed.ids[0] == info.id ? 1 : 0]);
+        } else if (triesAtStart.size() == 3) {
+            std::thread([&] { manager.setIOActive(false); }).join();  // on a thread of its own, as StopIO
+        }
+    });
+    monitorWaits.unlock();
+    const auto tries = [&] {
+        std::lock_guard<std::mutex> lock(startedMutex);
+        return triesAtStart;
+    };
+    CHECK(TestWait::waitUntil([&] { return tries().size() >= 3; }), "the first streams start");
+    const int polls = failed.polls;
+    CHECK(TestWait::waitUntil([&] { return failed.polls > polls; }), "the monitor should go on");
+    CHECK((tries() == std::vector<uint64_t>{1, 2, 3}), "each start is reported before the next stream is tried");
+    CHECK(manager.getStartRetryCount() == 3,
+          "neither the removed stream nor one that IO no longer needs is tried (" << manager.getStartRetryCount()
+                                                                                  << " tries)");
+    CHECK(failed.running() == 0 && manager.getStreamCount() == kStreams - 1, "no receiver runs without IO");
+    manager.setIOActive(true);
+    CHECK(failed.running() == kStreams - 1, "the others start with IO");
+    manager.setIOActive(false);
+}
+
+// #654: Core Audio's threads start and stop IO and ask for another rate while
+// the monitor's thread tries starts again, opens sockets again and joins groups
+// again. Most of all for ThreadSanitizer.
+void testIOStartsAndStopsWhileTheMonitorWorks() {
+    std::cout << "#654: IO starts and stops while the monitor works on the streams" << std::endl;
+    useEmptyConfig("monitorbusy");
+    NetworkMonitor::Config network;
+    network.interval = std::chrono::milliseconds(1);
+    RxHarness harness;
+    TxRouting txRouting;
+    StreamManager manager(harness.context(), TxContext{harness.clock, txRouting}, testSap(), network);
+    constexpr uint64_t kMs = 1'000'000;
+    manager.setRejoinTimesForTesting({kMs, kMs, kMs, kMs});
+
+    // One stream is silent, as every send of its sender fails, and another sender can't start
+    constexpr const char* kGroup = "239.69.99.136";
+    const uint16_t port = testPort(25182);
+    const StreamManager::TxOptions onLoopback{"lo0", 0};
+    const StreamID silent = manager.addStream(makeRxSDP(kGroup, port, 2), makeMapping(2, 0), "lo0");
+    const StreamID failing = manager.createTxStream("Failing TX", kGroup, port, 2, makeMapping(2, 0), onLoopback);
+    const StreamID stuck =
+        manager.createTxStream("Stuck TX", "239.69.99.137", testPort(25184), 2, makeMapping(2, 2), onLoopback);
+    CHECK(!silent.isNull() && !failing.isNull() && !stuck.isNull(), "the streams should be added");
+    failSends(1'000'000, ENXIO);
+    CHECK(manager.failTransmitterStartsForTesting(stuck), "the stream has a transmitter");
+    manager.interfaceChangedForTesting("lo0");
+
+    int turns = 0;
+    int rateChanges = 0;
+    const bool monitorDidAll = TestWait::waitUntil([&] {
+        manager.setIOActive(true);
+        std::this_thread::sleep_for(std::chrono::milliseconds(turns++ % 10));
+        if (manager.setDeviceSampleRate(96000.0)) ++rateChanges;
+        manager.setIOActive(false);
+        return manager.getStartRetryCount() > 0 && manager.getSendReopenCount() > 0 &&
+               manager.getGroupRejoinCount() > 0;
+    }, std::chrono::seconds(30));
+    CHECK(monitorDidAll, "the monitor tries starts again (" << manager.getStartRetryCount() << "), opens sockets again ("
+                             << manager.getSendReopenCount() << ") and joins groups again ("
+                             << manager.getGroupRejoinCount() << ")");
+    CHECK(rateChanges == 0, "the streams hold the rate throughout");
+
+    // With the faults gone every stream runs. With the default times again, so
+    // that the group isn't left between two packets
+    failSends(0, 0);
+    CHECK(manager.failTransmitterStartsForTesting(stuck, false), "the stream still has a transmitter");
+    manager.setRejoinTimesForTesting({});
+    manager.setIOActive(true);
+    const auto received = [&] {
+        const auto stats = manager.getStreamStatistics(silent);
+        return stats ? stats->packetsReceived : 0;
+    };
+    CHECK(TestWait::waitUntil([&] { return received() > 100; }), "the silent stream hears its sender");
+    CHECK(TestWait::waitUntil([&] {
+        const auto streams = manager.streamStatuses();
+        return std::all_of(streams.begin(), streams.end(),
+                           [](const auto& s) { return s.state == Control::StreamState::Running; });
+    }, std::chrono::seconds(20)), "every stream runs");
+    manager.setIOActive(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -7084,6 +7278,9 @@ int main() {
     testGroupIsJoinedAgainAfterAnInterfaceChange();
     testManagerRejoinsRtcpSocketsAfterAnInterfaceChange();
     testInterfaceRestartLetsOthersIn();
+    testStartRetryLetsOthersIn();
+    testStartRetryLooksAtEachStreamAgain();
+    testIOStartsAndStopsWhileTheMonitorWorks();
     testInputAndOutputChannelsAreSeparate();
     testEveryDeviceChannelCanCarryAStream();
     testStreamThatCannotStartIsNotReportedActive();
