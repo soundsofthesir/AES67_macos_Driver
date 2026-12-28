@@ -158,6 +158,62 @@ void testNewProblems() {
     CHECK(lines == 1 && !start.isNews("") && start.isNews("couldn't start IO"), "one line until it has worked");
 }
 
+/// One look of keepalive at the streams file and the device
+struct KeepAliveRound {
+    const char* what;
+    std::optional<bool> wanted;      ///< nullopt: the file can't be read
+    std::optional<uint32_t> device;  ///< nullopt: Core Audio hasn't loaded the driver
+    bool isRunning;                  ///< what Core Audio says of the device
+    bool starts;                     ///< whether IO can start on it
+    std::string expected;            ///< what keepalive does and logs
+};
+
+void testKeepAliveLoop() {
+    std::cout << "#642: keepalive starts IO again after a restart of Core Audio" << std::endl;
+    const std::string stops = "stop; [stopped] ";
+    const std::string runs = "[running IO on the AES67 device] ";
+    const std::string fails = "[couldn't start IO on the AES67 device] ";
+    const std::vector<KeepAliveRound> rounds = {
+        {"no send stream", false, 50, false, true, ""},
+        {"a send stream", true, 50, false, true, "start 50; " + runs},
+        {"IO goes on", true, 50, true, true, ""},
+        {"the file can't be read", std::nullopt, 50, true, true, ""},
+        {"a restart, the device has the same ID", true, 50, false, true, stops + "start 50; " + runs},
+        {"IO goes on after it", true, 50, true, true, ""},
+        {"a restart, the device has another ID", true, 71, true, true, stops + "start 71; " + runs},
+        {"IO goes on with that ID", true, 71, true, true, ""},
+        {"a restart, the driver isn't loaded yet", true, std::nullopt, false, true, stops},
+        {"it still isn't", true, std::nullopt, false, true, ""},
+        {"it is, but IO can't start", true, 50, false, false, "start 50; " + fails},
+        {"it still can't", true, 50, false, false, "start 50; "},
+        {"now it can", true, 50, false, true, "start 50; " + runs},
+        {"a restart, and IO can't start again", true, 50, false, false, stops + "start 50; " + fails},
+        {"it can, while the file can't be read", std::nullopt, 50, false, true, "start 50; " + runs},
+        {"a restart, the file can't be read", std::nullopt, 50, false, true, stops + "start 50; " + runs},
+        {"the send stream is removed", false, 50, true, true, stops},
+        {"a restart without a send stream", false, 71, false, true, ""},
+        {"a send stream again", true, 71, false, true, "start 71; " + runs},
+    };
+    size_t round = 0;
+    std::string done;
+    KeepAliveSteps steps;
+    steps.findDevice = [&] { return rounds[round].device; };
+    steps.startIO = [&](uint32_t device) {
+        done += "start " + std::to_string(device) + "; ";
+        return rounds[round].starts;
+    };
+    steps.stopIO = [&] { done += "stop; "; };
+    steps.isRunning = [&](uint32_t device) { return device == rounds[round].device && rounds[round].isRunning; };
+    steps.log = [&](const std::string& text, std::ostream&) { done += "[" + text + "] "; };
+    steps.wait = [&] {
+        CHECK(done == rounds[round].expected, rounds[round].what << ": " << done);
+        done.clear();
+        return ++round < rounds.size();
+    };
+    keepAliveLoop([&] { return rounds[round].wanted; }, steps);
+    CHECK(round == rounds.size(), "every round ran");
+}
+
 void testSetupPlan() {
     std::cout << "#590: setup changes the default output only for a send stream" << std::endl;
     const auto setup = [](const std::vector<std::string>& words) {
@@ -3138,6 +3194,7 @@ int main() {
     std::signal(SIGPIPE, SIG_IGN);  // RtspTestServer writes to connections the client has closed
     testArgs();
     testNewProblems();
+    testKeepAliveLoop();
     testSetupPlan();
     testOwnVariables();
     testParsers();
