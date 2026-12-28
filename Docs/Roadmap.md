@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Experimental.** Updated 24 December 2026.
+> **Experimental.** Updated 28 December 2026.
 
 A free, open-source AES67 driver for the Mac. The goal is to get a console's network audio onto a Mac without a licence, and to send the Mac's apps back out to the network as separate streams.
 
@@ -71,14 +71,14 @@ Before the driver is used on networks other people control. #339, #337 and #342 
 
 ### Phase 6: Manager app and control channel
 
-The Manager app controls the driver directly. It lists the streams announced on the network, which `aes67ctl browse` finds, and adds one with a click, without a restart of Core Audio. It shows PTP lock and offset, packet loss, audio that was written too late to play, and the network in use, live. Left:
+The Manager app controls the driver directly, as set out in the [plan](ControlChannel-Plan.md), since 0.1.0-alpha.7. It lists the streams announced on the network, which `aes67ctl browse` finds, and adds one with a click. An administrator can add, move and remove streams without a restart of Core Audio. The app shows PTP lock and offset, packet loss, audio that was written too late to play, and the network in use, live. Left:
 
 - Plain warnings for common network problems: no IGMP querier on the switch, the AES67 interface in a bridge (Internet Sharing), Energy Efficient Ethernet, Wi-Fi, and streams outside Dante's 239.69.x.x range.
 
-1. [#27](https://github.com/soundsofthesir/AES67_macos_Driver/issues/27): The app controls the driver, as set out in the [plan](ControlChannel-Plan.md). The probe that tests the channel passed on a GitHub runner with macOS 15 and in a virtual machine with macOS 27. The key file that lets only administrators change streams works there with System Integrity Protection on. Nobody has tested macOS 26. The driver publishes driver info, status and the stream list, with a reason for a stream that doesn't start. `aes67ctl status` and the Manager app's window show them. It also adds, replaces and removes streams, and moves them to other channels, for a program that an administrator runs, and the app uses that. The app changes the network, the clock and the latency through `aes67ctl`, which needs a password and restarts Core Audio. Left: changing PTP and the clock source without a restart, and a trial on a real Mac.
-2. [#38](https://github.com/soundsofthesir/AES67_macos_Driver/issues/38): App overhaul. The new window, the changes to streams and the settings are built. Left: a trial on a real Mac, also with VoiceOver, the keyboard and larger text.
-3. [#170](https://github.com/soundsofthesir/AES67_macos_Driver/issues/170): Changing the clock source without a restart. The app shows the clock and offers the network's PTP clock, this Mac or none. Following one chosen stream is set with `clockSource` in `streams.json`, which the driver reads when Core Audio starts.
-4. [#178](https://github.com/soundsofthesir/AES67_macos_Driver/issues/178): Manager: translation. The app can be translated, but has only English so far ([how to translate it](Translation.md)). The views have VoiceOver labels, but nobody has tried them with VoiceOver yet.
+1. [#692](https://github.com/soundsofthesir/AES67_macos_Driver/issues/692): Try the app on a real Mac: the first start, the changes to streams and the settings, also with the keyboard alone and with larger text. So far it has run only in virtual machines with macOS 27. Nobody has tested the app or its control channel on macOS 26. In an 8-hour test the app's memory grew from 40 to 176 MB on one of two virtual Macs. 0.1.0-alpha.7 limits that growth, but the cause isn't proven ([stability test](StabilityTest.md#the-apps-memory-after-the-run)). The issue also lists small faults in the app.
+2. [#170](https://github.com/soundsofthesir/AES67_macos_Driver/issues/170): Changing PTP and the clock source without a restart of Core Audio. The app now sets the network, the clock and the receive latency through `aes67ctl`, which needs an administrator's password and restarts Core Audio. For the clock it offers the network's PTP clock, this Mac or none. Following one chosen stream is set with `clockSource` in `streams.json`, which the driver reads when Core Audio starts.
+3. [#178](https://github.com/soundsofthesir/AES67_macos_Driver/issues/178): Manager: translation. The app can be translated, but has only English so far ([how to translate it](Translation.md)). The views have VoiceOver labels, but nobody has tried them with VoiceOver yet.
+4. [#693](https://github.com/soundsofthesir/AES67_macos_Driver/issues/693): Level meters for each stream, to see whether sound arrives or leaves. The driver has to measure the levels without delaying its audio threads. The app reads the status only once a second, so meters need a faster way, such as [shared memory](ControlChannel-Plan.md#shared-memory).
 
 ### Phase 7: Per-app routing, later features
 
@@ -97,7 +97,7 @@ Example for a service or live show, with up to 8 channels per stream:
 | Reaper | Virtual soundcheck playback, picks its own channels | 15-46 | Streams 5-8 |
 | Everything else | Notifications and system sounds | - | Not sent |
 
-1. [#142](https://github.com/soundsofthesir/AES67_macos_Driver/issues/142): The driver can move each app to its own channels, but nothing sets a route yet, so every app plays as before. Left: setting routes through the control channel (#27) and saving them in `streams.json`, a decision on apps without a route, which now pass through unchanged, and a check on a Mac that Core Audio runs the added step. So far only tests that stand in for Core Audio have run it.
+1. [#142](https://github.com/soundsofthesir/AES67_macos_Driver/issues/142): The driver can move each app to its own channels, but nothing sets a route yet, so every app plays as before. Left: setting routes through the [control channel](ControlChannel-Plan.md) and saving them in `streams.json`, a decision on apps without a route, which now pass through unchanged, and a check on a Mac that Core Audio runs the added step. So far only tests that stand in for Core Audio have run it.
 2. [#47](https://github.com/soundsofthesir/AES67_macos_Driver/issues/47): More than one Core Audio device.
 3. [#43](https://github.com/soundsofthesir/AES67_macos_Driver/issues/43): Resampling for senders on unrelated clocks that can't follow PTP.
 4. [#177](https://github.com/soundsofthesir/AES67_macos_Driver/issues/177): SAP over IPv6.
