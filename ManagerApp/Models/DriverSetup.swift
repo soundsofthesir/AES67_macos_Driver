@@ -27,6 +27,7 @@ final class DriverSetup: ObservableObject {
     private let read: () -> DriverSettings
     private let localAddresses: () -> [LocalAddress]
     private let longestWait: TimeInterval
+    private let later: (TimeInterval, DispatchWorkItem) -> Void
     /// Runs after the first start, with the driver back
     var firstStartEnded: () -> Void = {}
     private static let queueName = "com.aes67.manager.setup"
@@ -36,22 +37,29 @@ final class DriverSetup: ObservableObject {
     private var waiting: (loadID: String?, done: () -> Void, limit: DispatchWorkItem)?
 
     /// `run` is on a queue of its own, as it waits for the password. After it,
-    /// the driver gets `longestWait` seconds to come back.
+    /// the driver gets `longestWait` seconds to come back. `later` runs the
+    /// end of that wait.
     init(model: ManagerModel, networks: NetworkList = NetworkList(),
          run: @escaping ([String]) -> RestartOutcome = runSetup,
          read: @escaping () -> DriverSettings = { readDriverSettings() },
-         localAddresses: @escaping () -> [LocalAddress] = { localNetworkAddresses() }, longestWait: TimeInterval = 5) {
+         localAddresses: @escaping () -> [LocalAddress] = { localNetworkAddresses() }, longestWait: TimeInterval = 5,
+         later: @escaping (TimeInterval, DispatchWorkItem) -> Void = laterOnMain) {
         self.model = model
         self.networks = networks
         self.run = run
         self.read = read
         self.localAddresses = localAddresses
         self.longestWait = longestWait
+        self.later = later
         // Both come before the change
         model.objectWillChange.receive(on: DispatchQueue.main)
             .sink { [weak self] in self?.modelChanged() }.store(in: &subscriptions)
         networks.$reading.receive(on: DispatchQueue.main)
             .sink { [weak self] _ in self?.networksChanged() }.store(in: &subscriptions)
+    }
+
+    static func laterOnMain(_ seconds: TimeInterval, _ work: DispatchWorkItem) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
     // MARK: - The Settings window
@@ -152,7 +160,7 @@ final class DriverSetup: ObservableObject {
             // If the driver doesn't come, the window says so
             let limit = DispatchWorkItem { [weak self] in self?.stopWaiting() }
             waiting = (earlier, done, limit)
-            DispatchQueue.main.asyncAfter(deadline: .now() + longestWait, execute: limit)
+            later(longestWait, limit)
             modelChanged()
         }
     }
