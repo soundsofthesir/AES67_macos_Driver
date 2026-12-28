@@ -29,7 +29,7 @@ sudo build/Tests/LoadTest --streams 16 --seconds 60 --buffer 256 --json load-16.
 
 Run it as root, or from Terminal, which macOS allows without asking. Another terminal app needs Local Network permission on macOS 15 or later: turn it on in System Settings > Privacy & Security > Local Network if it is listed there, or allow it when macOS asks. Close other apps and check `uptime` first: the numbers are only as good as how idle the Mac is. If the 224.0.0.0/4 route goes through a VPN interface the streams get no packets (`netstat -rn -f inet | grep 224`).
 
-The streams use 239.69.95.1 to 239.69.95.16, ports 16000 to 16030. With the default TTL of 0 nothing leaves the Mac. To include a network interface's send path, pass `--interface` and a TTL of 1, on an isolated test network only: 16 streams send about 157 Mbit/s onto it.
+The streams use 239.69.95.1 to 239.69.95.16, ports 16000 to 16030. With the default TTL of 0 the audio packets stay in the Mac. macOS still sends IGMP membership reports for the test's groups on the interface that multicast is routed to, about 32 in a run with 16 streams. To include a network interface's send path, pass `--interface` and a TTL of 1, on an isolated test network only: 16 streams send about 157 Mbit/s onto it.
 
 ## What it reports
 
