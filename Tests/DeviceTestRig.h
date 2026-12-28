@@ -14,6 +14,8 @@
 #include "../NetworkEngine/Clock/HostTime.h"
 #include "../NetworkEngine/Control/ControlKey.h"
 #include "../NetworkEngine/Json.h"
+#include "../NetworkEngine/RTP/CriticalWait.h"
+#include "../NetworkEngine/RTP/RTPTransmitter.h"
 #include "../NetworkEngine/StreamConfig.h"
 #include "RxTestSupport.h"
 #include "TestWait.h"
@@ -25,6 +27,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -36,6 +39,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <utility>
@@ -314,25 +318,106 @@ inline Control::SendCounters sent(StreamManager& manager, const StreamID& id) {
     return {};
 }
 
-// Repeats `change` until the send stream `id` got through it once without a
-// skipped packet, at least `least` times. A stream skips packets when its
-// thread is held up for more than 4 ms. A busy machine does that now and then,
-// a change that holds the thread up does it every time.
-template <typename Body>
-void repeatUntilNoneIsSkipped(Rig& rig, const StreamID& id, int least, Body change) {
-    constexpr int kMost = 40;
-    bool sentOn = false;
-    int times = 0;
-    while (times < least || (!sentOn && times < kMost)) {
-        const uint64_t before = sent(rig.manager(), id).packetsSkipped;
-        change(times++);
-        // The thread counts what it skipped before it sends the next one
-        const uint64_t packets = sent(rig.manager(), id).packetsSent;
-        CHECK(waitUntil([&] { return sent(rig.manager(), id).packetsSent > packets; }), "packets are still sent");
-        sentOn = sentOn || sent(rig.manager(), id).packetsSkipped == before;
+// A device on the network that sends `group` a packet each millisecond, until
+// stop(). Its thread has the priority and the timer of the driver's send
+// threads, and counts its packets that are as late as those the driver skips.
+class StageBox {
+public:
+    explicit StageBox(const char* group, uint16_t channels = 2)
+        : thread_([this, group, channels] { run(group, channels); }) {}
+    ~StageBox() { stop(); }
+    StageBox(const StageBox&) = delete;
+    StageBox& operator=(const StageBox&) = delete;
+
+    // How many packets it sent
+    uint32_t stop() {
+        done_ = true;
+        if (thread_.joinable()) thread_.join();
+        return packets_;
     }
-    CHECK(sentOn, "none is skipped, at least once in " << times << " times (" << sent(rig.manager(), id).packetsSkipped
-                                                       << " skipped)");
+    uint32_t packets() const { return packets_; }
+    uint32_t latePackets() const { return latePackets_; }
+
+private:
+    void run(const char* group, uint16_t channels) {
+        AudioThreadPriority::configureForRealTime();
+        LoopbackSender out(group, rigPort, "lo0");
+        CriticalWait wait;
+        const auto period = static_cast<uint64_t>(HostTimebase::current().ticksPerSecond() * 0.001);
+        const uint64_t tooLate = static_cast<uint64_t>(RTPTransmitter::kMaxLatePackets) * period;
+        for (uint64_t due = hostTimeNow(); !done_; due += period) {
+            if (hostTimeNow() < due) wait.until(due);
+            if (hostTimeNow() >= due + tooLate) ++latePackets_;
+            const uint32_t n = packets_++;
+            out.sendL24(static_cast<uint16_t>(n), 1000 + n * kFramesPerPacket, channels, 0.25f);
+        }
+    }
+
+    std::atomic<bool> done_{false};
+    std::atomic<uint32_t> packets_{0};
+    std::atomic<uint32_t> latePackets_{0};
+    std::thread thread_;  // last: it uses the others
+};
+
+// Whether the send stream skipped packets and whether the stage box was late
+struct Late {
+    bool stream{false};
+    bool box{false};
+};
+template <typename Body>
+Late lateDuring(Rig& rig, const StreamID& id, const StageBox& box, Body body) {
+    const uint64_t skippedBefore = sent(rig.manager(), id).packetsSkipped;
+    const uint32_t lateBefore = box.latePackets();
+    body();
+    // Each thread counts how late it was before it sends the next packet
+    const uint64_t streamPackets = sent(rig.manager(), id).packetsSent;
+    const uint32_t boxPackets = box.packets();
+    CHECK(waitUntil([&] {
+              return sent(rig.manager(), id).packetsSent > streamPackets && box.packets() > boxPackets;
+          }),
+          "the stream and the stage box still send");
+    return {sent(rig.manager(), id).packetsSkipped != skippedBefore, box.latePackets() != lateBefore};
+}
+
+// Repeats `change`, which must not hold up the thread of the send stream `id`.
+// The stream skips packets when its thread is 4 ms late, but a busy machine makes
+// it late too. So a round counts only if the stage box was on time in it. These
+// rounds are compared with those in which only the stage box was late, and with
+// equally long stretches without a change in which only the stream was.
+//
+// It finds a fault that skips packets in at least a quarter of the changes, and
+// mostly one in a tenth. It can miss a rarer one, one on a machine that is held
+// up in most rounds, and a change that loads the machine so much that the stage
+// box is late as well.
+template <typename Body>
+void checkNotHeldUp(Rig& rig, const StreamID& id, const StageBox& box, Body change) {
+    constexpr int kRounds = 20;  // and as many again for each one that counts
+    constexpr int kMostRounds = 120;
+    // By simulation, under 1 in 1000 runs fail on a machine that makes both late
+    // alone equally often, and under 1 in 100 if one is late three times as often
+    constexpr int kMargin = 6;
+    int rounds = 0;
+    int boxOnTime = 0;
+    int onlyStream = 0;
+    int onlyBox = 0;
+    int withoutChange = 0;
+    while (rounds < kMostRounds && boxOnTime < kRounds * (onlyStream + 1)) {
+        const auto start = std::chrono::steady_clock::now();
+        const Late changing = lateDuring(rig, id, box, [&] { change(rounds); });
+        const auto took = std::chrono::steady_clock::now() - start;
+        const Late still = lateDuring(rig, id, box, [&] { std::this_thread::sleep_for(took); });
+        ++rounds;
+        if (!changing.box) ++boxOnTime;
+        if (changing.stream && !changing.box) ++onlyStream;
+        if (changing.box && !changing.stream) ++onlyBox;
+        if (still.stream && !still.box) ++withoutChange;
+    }
+    std::ostringstream counts;
+    counts << "late in " << rounds << " rounds: only the stream " << onlyStream << ", only the stage box " << onlyBox
+           << ", only the stream without a change " << withoutChange << ", the stage box on time in " << boxOnTime;
+    std::cout << "  " << counts.str() << std::endl;
+    CHECK(onlyStream < 2 * std::max(onlyBox, withoutChange) + kMargin,
+          "a change doesn't make the stream skip packets: " << counts.str());
 }
 
 inline void startIO(Rig& rig) {

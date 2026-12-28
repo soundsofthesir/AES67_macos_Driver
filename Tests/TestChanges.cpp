@@ -324,33 +324,6 @@ PersistedStreamConfig wrongReceiver(const std::string& name, const char* group, 
     return stream;
 }
 
-// Sends stereo to `group` until it goes
-class StageBox {
-public:
-    explicit StageBox(const char* group, uint16_t channels = 2) : thread_([this, group, channels] {
-        LoopbackSender out(group, rigPort, "lo0");
-        SendPacer pacer;
-        while (!done_) {
-            const uint32_t n = packets_++;
-            out.sendL24(static_cast<uint16_t>(n), 1000 + n * kFramesPerPacket, channels, 0.25f);
-            pacer.wait();
-        }
-    }) {}
-    ~StageBox() { stop(); }
-    StageBox(const StageBox&) = delete;
-    StageBox& operator=(const StageBox&) = delete;
-    uint32_t stop() {
-        done_ = true;
-        if (thread_.joinable()) thread_.join();
-        return packets_;
-    }
-
-private:
-    std::atomic<bool> done_{false};
-    std::atomic<uint32_t> packets_{0};
-    std::thread thread_;  // last: it uses the others
-};
-
 bool receives(Rig& rig, const StreamID& id) {
     const uint64_t before = received(rig.manager(), id).packetsReceived;
     return waitUntil([&] { return received(rig.manager(), id).packetsReceived > before + 5; });
@@ -760,17 +733,7 @@ void testTheOthersPlayOn() {
     writeStreams({playing, sending});
     Rig rig;
     startIO(rig);
-    std::atomic<bool> done{false};
-    std::atomic<uint32_t> packets{0};
-    std::thread stageBox([&] {
-        LoopbackSender out(kPlaying, rigPort, "lo0");
-        SendPacer pacer;
-        while (!done) {
-            const uint32_t n = packets++;
-            out.sendL24(static_cast<uint16_t>(n), 1000 + n * kFramesPerPacket, 2, 0.25f);
-            pacer.wait();
-        }
-    });
+    StageBox stageBox(kPlaying);
     const StreamID playingID = playing.mapping.streamID;
     const StreamID sendingID = sending.mapping.streamID;
     CHECK(waitUntil([&] {
@@ -778,7 +741,7 @@ void testTheOthersPlayOn() {
                      sent(rig.manager(), sendingID).packetsSent > 50;
           }),
           "both should run");
-    repeatUntilNoneIsSkipped(rig, sendingID, 5, [&](int i) {
+    checkNotHeldUp(rig, sendingID, stageBox, [&](int i) {
         const JsonValue in = rig.ask(Control::toJSON(addReceive(rig, kOther, 8)));
         const JsonValue out = rig.ask(Control::toJSON(addSend(rig, nullptr, 32)));
         auto ids = idsIn(in);
@@ -794,10 +757,9 @@ void testTheOthersPlayOn() {
                   isAt(rig, playingID, first) && isAt(rig, sendingID, first),
               "round " << i << ": both move");
     });
-    done = true;
-    stageBox.join();
+    const uint32_t packets = stageBox.stop();
     // The counters start at 0 with each start of a stream
-    CHECK(waitUntil([&] { return received(rig.manager(), playingID).packetsReceived == packets.load(); }),
+    CHECK(waitUntil([&] { return received(rig.manager(), playingID).packetsReceived == packets; }),
           "it should have all " << packets << " packets, but has "
                                 << received(rig.manager(), playingID).packetsReceived);
     CHECK(received(rig.manager(), playingID).packetsLost == 0, "none is lost");

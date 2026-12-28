@@ -283,17 +283,7 @@ void testOnlyChangedStreamsStop() {
     startIO(rig);
 
     // Packets go on through every reload below
-    std::atomic<bool> done{false};
-    std::atomic<uint32_t> packets{0};
-    std::thread stageBox([&] {
-        LoopbackSender out(kPlaying, playing.sdp.port, "lo0");
-        SendPacer pacer;
-        while (!done) {
-            const uint32_t n = packets++;
-            out.sendL24(static_cast<uint16_t>(n), 1000 + n * kFramesPerPacket, 2, 0.25f);
-            pacer.wait();
-        }
-    });
+    StageBox stageBox(kPlaying);
     const StreamID playingID = playing.mapping.streamID;
     const StreamID sendingID = sending.mapping.streamID;
     CHECK(waitUntil([&] {
@@ -329,16 +319,15 @@ void testOnlyChangedStreamsStop() {
     CHECK(waitUntil([&] { return sent(rig.manager(), sendingID).packetsSent > sentBefore + 50; }),
           "and are still sent");
     // Back and forth between the two lists
-    repeatUntilNoneIsSkipped(rig, sendingID, 4, [&](int i) {
+    checkNotHeldUp(rig, sendingID, stageBox, [&](int i) {
         writeStreams(i % 2 == 0 ? before : after);
         const std::string changed = countsIn(rig.reload());
         const std::string same = countsIn(rig.reload());
         CHECK(changed == "2 2 2 0" && same == "4 0 0 0", "reload " << i << ": " << changed << ", then " << same);
     });
-    done = true;
-    stageBox.join();
+    const uint32_t packets = stageBox.stop();
     // The counters start at 0 with each start of a stream
-    CHECK(waitUntil([&] { return received(rig.manager(), playingID).packetsReceived == packets.load(); }),
+    CHECK(waitUntil([&] { return received(rig.manager(), playingID).packetsReceived == packets; }),
           "it should have all " << packets << " packets, but has "
                                 << received(rig.manager(), playingID).packetsReceived);
     CHECK(received(rig.manager(), playingID).packetsLost == 0, "none is lost");
