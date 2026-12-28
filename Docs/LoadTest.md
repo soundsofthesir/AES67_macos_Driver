@@ -29,7 +29,7 @@ sudo build/Tests/LoadTest --streams 16 --seconds 60 --buffer 256 --json load-16.
 
 Run it as root, or from Terminal, which macOS allows without asking. Another terminal app needs Local Network permission on macOS 15 or later: turn it on in System Settings > Privacy & Security > Local Network if it is listed there, or allow it when macOS asks. Close other apps and check `uptime` first: the numbers are only as good as how idle the Mac is. If the 224.0.0.0/4 route goes through a VPN interface the streams get no packets (`netstat -rn -f inet | grep 224`).
 
-The streams use 239.69.95.1 to 239.69.95.16, ports 16000 to 16030. With the default TTL of 0 the audio packets stay in the Mac. macOS still sends IGMP membership reports for the test's groups on the interface that multicast is routed to, about 32 in a run with 16 streams. To include a network interface's send path, pass `--interface` and a TTL of 1, on an isolated test network only: 16 streams send about 157 Mbit/s onto it.
+The streams use 239.69.95.1 to 239.69.95.16, ports 16000 to 16030. With the default TTL of 0 the audio packets stay in the Mac. macOS still sends IGMP membership reports for the test's groups on the interface that multicast is routed to. To include a network interface's send path, pass `--interface` and a TTL of 1, on an isolated test network only: 16 streams send about 157 Mbit/s onto it.
 
 ## What it reports
 
@@ -125,7 +125,7 @@ The driver keeps time-constraint for now. Precedence for every stream thread wou
 
 ## On a real Mac
 
-On 28 December 2026 a Mac with an M5 Pro (18 cores) and macOS 27.3.1 had no late and no lost packet. `LoadTest` was built from 18df8325 and ran eight times for 60 s, each case twice, with the second half in reverse order. The counts are both runs together, and the times are from the slower one.
+On 28 December 2026 a Mac with an M5 Pro (18 cores) and macOS 27.3.1 had no late and no lost packet. It ran on mains power in the High Power mode. Other apps were open, and with the load test the processor was 5 to 11% busy. `LoadTest` was built from 18df8325 and ran eight times for 60 s, each case twice, with the second half in reverse order. The counts are both runs together, and the times are from the slower one.
 
 | Streams each way | Stream threads | Late or lost | `sendto` to arrival p99 / max | Send packets skipped |
 |---|---|---|---|---|
@@ -136,4 +136,4 @@ On 28 December 2026 a Mac with an M5 Pro (18 cores) and macOS 27.3.1 had no late
 
 The kernel dropped no packet from a socket buffer or from the loopback queue.
 
-So this Mac doesn't have the fault of #309, and the driver keeps time-constraint. That is one Mac and a minute for each run. A Mac with fewer cores can still have it, and that is left to measure. The packets went through loopback, so this says nothing about packets that come in through a network card.
+So this Mac didn't show the fault of #309, and the driver keeps time-constraint. That is one Mac and a minute for each run. A Mac with fewer cores can still have it, and that is left to measure. The packets went through loopback, so this says nothing about packets that come in through a network card.
