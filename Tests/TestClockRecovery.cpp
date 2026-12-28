@@ -711,6 +711,7 @@ struct LoopbackRun {
     size_t arrivedLate{0};
     size_t taken{0};
     size_t takenLate{0};
+    double firstLogDelayMs{NAN};  // how much later than the receiver the test's log has the first packet
 };
 
 struct PacketTime {
@@ -747,6 +748,12 @@ void countLate(LoopbackRun& run, const std::vector<PacketTime>& arrived, const T
     run.taken = taken.packets.size();
     run.arrivedLate = packetsBehind(arrived, taken.first, senderPpm);
     run.takenLate = packetsBehind(taken.packets, taken.first, senderPpm);
+    const auto first = std::find_if(arrived.begin(), arrived.end(), [&](const PacketTime& time) {
+        return time.timestamp == taken.first.timestamp;
+    });
+    if (first == arrived.end()) return;
+    const auto ticks = static_cast<int64_t>(first->hostTime - taken.first.hostTime);
+    run.firstLogDelayMs = static_cast<double>(ticks) * 1000.0 / HostTimebase::current().ticksPerSecond();
 }
 
 // The checks on a run's packets (#364). A machine that holds a thread up makes
@@ -794,7 +801,8 @@ std::string lossSummary(const LoopbackRun& run) {
         << run.stats.earlyDrops << " early, " << run.stats.foreignDrops << " foreign, " << run.stats.missedPlayout
         << " missed playout; " << run.lateSends << " sent late, worst " << run.maxBehindMs << " ms behind; "
         << run.arrivedLate << " of " << run.arrived << " arrived late, " << run.takenLate << " of " << run.taken
-        << " taken up late";
+        << " taken up late; the test's log has the first packet " << run.firstLogDelayMs
+        << " ms later than the receiver";
     return out.str();
 }
 
@@ -1056,9 +1064,9 @@ void testLoopbackChecks() {
     CHECK(behind(0.0) == 0 && behind(5.5) == 0, "packets with time to spare are not late");
     CHECK(behind(6.5) == 1, "a packet about to miss playout is late");
 
-    // The counts of a nightly run on 27 December 2026. The sender was held up for
-    // 16.4 ms, and its 9 packets from 8 ms behind were dropped. With the log's
-    // time for the first packet 2.9 ms late, only 8 of them looked late
+    // The counts of a nightly run on 27 December 2026. The sender's longest
+    // hold-up was 16.4 ms, and its 9 packets from 8 ms behind were dropped. With the
+    // log's time for the first packet 2.9 ms late, only 8 of them looked late
     TakenLog taken;
     std::vector<PacketTime> arrived;
     const auto hostAt = [](double ms) {
@@ -1078,6 +1086,8 @@ void testLoopbackChecks() {
     CHECK(nightly.arrivedLate == 11 && nightly.takenLate == 11,
           "the packets from 6 ms behind are late (" << nightly.arrivedLate << " and " << nightly.takenLate << ")");
     CHECK(verdicts(nightly).empty(), "a first packet that the log has late changes nothing (" << verdicts(nightly) << ")");
+    CHECK(std::fabs(nightly.firstLogDelayMs - 2.9) < 0.001,
+          "and the summary says how late (" << nightly.firstLogDelayMs << " ms)");
 }
 
 void testLoopbackDriftingSender() {
