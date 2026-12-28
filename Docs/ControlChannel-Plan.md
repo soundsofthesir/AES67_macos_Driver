@@ -347,7 +347,7 @@ macOS 26 was not tested, but the versions before and after it gave the same answ
 
 Step 10 has work of its own. `StartPtp` counts on the PTP clock living until the device is destroyed. That has to change before PTP can be turned off or replaced.
 
-Per-app routing ([#142](https://github.com/soundsofthesir/AES67_macos_Driver/issues/142)) can later be another command and another section of `streams.json`. The app overhaul ([#38](https://github.com/soundsofthesir/AES67_macos_Driver/issues/38)) can start once step 4 shows real data.
+Per-app routing ([#142](https://github.com/soundsofthesir/AES67_macos_Driver/issues/142)) can later be another command and another section of `streams.json`. The app overhaul ([#38](https://github.com/soundsofthesir/AES67_macos_Driver/issues/38)) is done and uses this channel, since 0.1.0-alpha.7.
 
 ### Step 0: probe
 

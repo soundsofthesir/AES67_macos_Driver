@@ -43,7 +43,7 @@ Run these in the folder of the repository.
    sudo Tools/ControlProbe/remove.sh
    ```
 
-5. Paste `control-probe-result.txt` under [Results](#results), or into [#27](https://github.com/soundsofthesir/AES67_macos_Driver/issues/27). It has the date, the macOS version, the processor type and the results. It has no user name, computer name or serial number.
+5. Paste `control-probe-result.txt` under [Results](#results), or into [#692](https://github.com/soundsofthesir/AES67_macos_Driver/issues/692). It has the date, the macOS version, the processor type and the results. It has no user name, computer name or serial number.
 
 6. Delete the folder `build-probe`.
 
