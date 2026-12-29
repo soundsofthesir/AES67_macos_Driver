@@ -138,7 +138,7 @@ The Mac can be the master with `--ptp-grandmaster`. Don't use this if one of you
 - A stream carries at most 8 channels when the Mac sends it, and fewer at 88.2 kHz and up. `setup` splits a wider send into several streams.
 - With more than 8 streams each way, packets can arrive late and play as silence. This was seen on GitHub's virtual machines with 3 cores. A Mac with 18 cores didn't have it in a [test inside the Mac](Docs/LoadTest.md#on-a-real-mac), without a network card.
 - All streams run at one sample rate. Without PTP, senders on different clocks drift apart and the sound can jump.
-- PTP can say that it is locked while the Mac's time is more than 0.1 ms off, mostly for seconds and sometimes for minutes.
+- PTP can say that it is locked while the Mac's time is more than 0.1 ms off, mostly for seconds and sometimes for minutes. [Locked and unlocked](Docs/StreamConfig.md#locked-and-unlocked) says what the driver checks and what it can't see.
 - Each change to PTP restarts Core Audio, which stops all sound on the Mac for a moment. So does each change to the streams in releases up to 0.1.0-alpha.6. Restart as rarely as you can.
 - The Mac doesn't go to sleep on its own while a send stream is set up.
 - Some apps can't open a device with 128 channels.
