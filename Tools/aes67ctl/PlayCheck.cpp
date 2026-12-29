@@ -162,7 +162,7 @@ bool playsOwn(const PersistedStreamConfig& in, const PersistedStreamConfig& out,
 }  // namespace
 
 void readLock(const PtpLog& log, PtpHere& ptp) {
-    ptp.grandmaster = lockedGrandmaster(log.lock);
+    ptp.grandmaster = followedGrandmaster(log.lock);
     ptp.lockKnown = log.readable;
     ptp.isLogCutOff = log.isCutOff;
 }

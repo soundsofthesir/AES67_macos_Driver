@@ -30,6 +30,11 @@ std::optional<Ptp::ClockIdentity> selectedGrandmaster(const Ptp::TimeReceiver::S
 
 uint64_t hostNowNanos() { return HostTimebase::current().ticksToNanos(hostTimeNow()); }
 
+LockWord lockWordOf(const Ptp::TimeReceiver::Status& received) {
+    const bool isConfirmed = received.state == Ptp::Servo::State::Locked && received.isTimeConfirmed;
+    return isConfirmed ? LockWord::Locked : LockWord::Unlocked;
+}
+
 // The grandmaster the lock line names
 Ptp::ClockIdentity grandmasterInLockLine(const Ptp::TimeReceiver::Status& received) {
     return received.isGrandmaster ? received.master->sender.clock : received.master->announce.grandmasterIdentity;
@@ -175,11 +180,11 @@ void PtpClockSource::run() {
                     // Without a master no other line follows, and aes67ctl status would
                     // go on showing "interface not usable" or the failed start
                     if (wasLocked) {
-                        AES67_NOTICEF("%s interface '%s' came back", Ptp::LogLines::kNotLockedSince,
+                        AES67_NOTICEF("%s interface '%s' came back", Ptp::LogLines::kUnlockedSince,
                                       interfaceName().c_str());
                         wasLocked = false;
                     } else if (!loggedStartFailure_.empty()) {
-                        AES67_NOTICEF("%s PTP started on '%s'", Ptp::LogLines::kNotLockedSince,
+                        AES67_NOTICEF("%s PTP started on '%s'", Ptp::LogLines::kUnlockedSince,
                                       interfaceName().c_str());
                     }
                     loggedStartFailure_.clear();
@@ -314,15 +319,20 @@ void PtpClockSource::step() {
         grandmaster = nextAnnouncedGrandmaster(control_.active(), reference.following, selectedGrandmaster(received),
                                                status_.announcedGrandmaster);
     }
-    if (received.isGrandmaster && !wasGrandmaster) {
-        logLock(received);  // also straight from holdover, with no change of lock
-    } else if (locked != locked_.load(std::memory_order_acquire)) {
-        if (locked && received.master) {
-            logLock(received);
-        } else if (!locked) {
-            AES67_NOTICEF("%s; PTP lets go of the clock",
-                          received.master ? Ptp::LogLines::kAcquiring : Ptp::LogLines::kNoMaster);
+    const bool wasLocked = locked_.load(std::memory_order_acquire);
+    const LockWord word = lockWordOf(received);
+    const auto now = std::chrono::steady_clock::now();
+    if (locked) {
+        const bool isNew = !wasLocked || (received.isGrandmaster && !wasGrandmaster);  // that also straight from holdover
+        if (isNew || lockWords_.isDue(word, received.generation, now)) {
+            logLock(received, word, grandmaster);
+            lockWords_.logged(word, received.generation, now);
         }
+        // Not for a change of the word: often enough, it would keep the daily lines from ever being due
+        if (isNew) lockLine_.logged(now);
+    } else if (wasLocked) {
+        AES67_NOTICEF("%s; PTP lets go of the clock",
+                      received.master ? Ptp::LogLines::kAcquiring : Ptp::LogLines::kNoMaster);
     }
     publishLock(locked, domain, grandmaster);
 
@@ -330,8 +340,10 @@ void PtpClockSource::step() {
     // a new grandmaster that isn't followed yet
     const bool isSteady = locked && received.state == Ptp::Servo::State::Locked && received.master &&
                           (!grandmaster || *grandmaster == grandmasterInLockLine(received));
-    if (lockLine_.isDue(isSteady, std::chrono::steady_clock::now())) {
-        logLock(received);
+    if (lockLine_.isDue(isSteady, now)) {
+        logLock(received, word, grandmaster);
+        lockWords_.logged(word, received.generation, now);
+        lockLine_.logged(now);
         // aes67ctl sdp looks for this line after the lock line. StreamManager
         // logged it when it was told, in publishLock()
         if (grandmaster) {
@@ -341,19 +353,26 @@ void PtpClockSource::step() {
     }
 }
 
-// aes67ctl status shows the last line that starts "PTP: locked"
-void PtpClockSource::logLock(const Ptp::TimeReceiver::Status& received) {
-    const std::string grandmaster = grandmasterInLockLine(received).toString();
+// Without an answer from the driver, aes67ctl status shows the last of these lines
+void PtpClockSource::logLock(const Ptp::TimeReceiver::Status& received, LockWord word,
+                             const std::optional<Ptp::ClockIdentity>& announced) {
     if (received.isGrandmaster) {
         AES67_NOTICEF("%s %s%s, which is the grandmaster: domain %u had none", Ptp::LogLines::kLockedTo,
-                      grandmaster.c_str(), Ptp::LogLines::kViaThisMac,
+                      grandmasterInLockLine(received).toString().c_str(), Ptp::LogLines::kViaThisMac,
                       static_cast<unsigned>(config_.receiver.domain));
+    } else if (received.state == Ptp::Servo::State::Holdover || !received.master) {
+        // The master may be gone, so the one that the clock still follows is the last one announced
+        const std::string following = announced ? Ptp::LogLines::kFollowing + announced->toString() : "";
+        AES67_NOTICEF("%s%s", Ptp::LogLines::kNoSync, following.c_str());
     } else {
-        AES67_NOTICEF("%s %s via %s, path delay %.1f us, rate %+.2f ppm", Ptp::LogLines::kLockedTo,
-                      grandmaster.c_str(), received.master->sender.clock.toString().c_str(),
-                      received.pathDelayNs / 1000.0, received.estimate ? (received.estimate->rate - 1.0) * 1e6 : 0.0);
+        const std::string start = word == LockWord::Locked
+                                      ? std::string(Ptp::LogLines::kLockedTo) + " "
+                                      : std::string(Ptp::LogLines::kUnconfirmed) + Ptp::LogLines::kFollowing;
+        AES67_NOTICEF("%s%s via %s, path delay %.1f us, rate %+.2f ppm", start.c_str(),
+                      grandmasterInLockLine(received).toString().c_str(),
+                      received.master->sender.clock.toString().c_str(), received.pathDelayNs / 1000.0,
+                      received.estimate ? (received.estimate->rate - 1.0) * 1e6 : 0.0);
     }
-    lockLine_.logged(std::chrono::steady_clock::now());
 }
 
 std::string PtpClockSource::interfaceName() const {

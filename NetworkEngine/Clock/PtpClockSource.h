@@ -4,6 +4,7 @@
 #pragma once
 
 #include "LockLineRepeat.h"
+#include "LockWordLog.h"
 #include "MediaClock.h"
 #include "PtpClockControl.h"
 #include "../PTP/PtpOwnTimeFile.h"
@@ -86,7 +87,9 @@ public:
     /// PTP has the clock: it set the offset for the device's current
     /// timeline, or the device carried PTP's offset over to it (#244).
     bool active() const;
-    /// PTP is being followed: the clock is stable and on the grandmaster.
+    /// PTP is being followed: the clock is stable and on the grandmaster. Also
+    /// while the time isn't confirmed (Ptp::TimeCheck): that changes only what
+    /// people read, not what Core Audio is told.
     bool locked() const { return locked_.load(std::memory_order_acquire); }
     /// Devices on the same grandmaster and domain share it. Set on the first
     /// lock, kept while unlocked or in holdover, changed when a different
@@ -119,7 +122,8 @@ private:
     bool interfaceExists() const;
     std::string interfaceName() const;  // for logs
     void restartReceiver();
-    void logLock(const Ptp::TimeReceiver::Status& received);
+    void logLock(const Ptp::TimeReceiver::Status& received, LockWord word,
+                 const std::optional<Ptp::ClockIdentity>& grandmaster);
     void publishLock(bool locked, uint32_t domain, const std::optional<Ptp::ClockIdentity>& grandmaster);
 
     const Config config_;
@@ -138,6 +142,7 @@ private:
     std::atomic<uint64_t> receiverRestarts_{0};
     std::atomic<bool> interfaceChanged_{false};
     LockLineRepeat lockLine_{config_.lockLineInterval};  // run thread only
+    LockWordLog lockWords_;                              // run thread only
     std::string loggedStartFailure_;  // run thread only: the last start failure logged
     std::unique_ptr<NetworkMonitor> monitor_;
     // kActiveBit plus the clock generation PTP set the offset for; 0 while not active

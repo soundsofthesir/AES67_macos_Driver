@@ -132,14 +132,15 @@ void testSamplePtp() {
     if (!answer.live) return;
     CHECK(!needsLog(answer.live->status), "the log isn't needed with a lock");
     expect(driverRows(answer, {}, "no ptp.json now"),
-           "ptp      locked to grandmaster 00-1D-C1-FF-FE-D1-7B-F3, path delay 1.3 us, offset -0.12 samples\n"
+           "ptp      locked to grandmaster 00-1D-C1-FF-FE-D1-7B-F3, path delay 1.3 us, largest possible error 16.3 us, "
+           "offset -0.12 samples\n"
            "delay    being measured, 00-1D-C1-FF-FE-D1-7B-F3 answers Delay_Req\n"
            "clock    48000 Hz, follows PTP\n",
            "a lock");
 
     driver.status = sample("aess-no-master");
     expect(driverRows(driver.read()),
-           "ptp      not locked (no master)\n"
+           "ptp      unlocked (no master)\n"
            "ignored  grandmaster 00-1D-C1-FF-FE-D1-7B-F3 announced from 192.168.1.66 (priority1 128, clockClass 6): "
            "not in expectedGrandmasters\n"
            "domain   no master on domain 0; Announces on domain 1 from grandmaster 00-1D-C1-FF-FE-D1-7B-F3\n"
@@ -155,10 +156,22 @@ void testPtpStates() {
         return driverRows(driver.read(), log, fileProblem);
     };
     const std::string locked = sample("aess");
-    CHECK(has(rows(with(locked, "\"locked\"", "\"acquiring\"")), "ptp      not locked (acquiring)\n"), "acquiring");
+    CHECK(has(rows(with(locked, "\"locked\"", "\"acquiring\"")), "ptp      unlocked (acquiring)\n"), "acquiring");
     const std::string holdover = rows(with(locked, "\"locked\"", "\"holdover\""));
-    CHECK(has(holdover, "ptp      locked to grandmaster 00-1D-C1-FF-FE-D1-7B-F3, but it gives no usable time now"),
-          "holdover isn't a plain lock: " << holdover);
+    CHECK(has(holdover, "ptp      unlocked (no Sync now), following grandmaster 00-1D-C1-FF-FE-D1-7B-F3\n"),
+          "holdover isn't a lock: " << holdover);
+    const std::string checking = rows(with(locked, "\"timeConfirmed\": true,\n\"largestPossibleErrorNs\": 16250.5",
+                                           "\"timeConfirmed\": false"));
+    CHECK(has(checking, "ptp      unlocked (time not confirmed), following grandmaster 00-1D-C1-FF-FE-D1-7B-F3, "
+                        "path delay 1.3 us\n"),
+          "a time that isn't confirmed is no lock, and has no offset: " << checking);
+    const std::string older = rows(with(locked, ",\n\"timeConfirmed\": true,\n\"largestPossibleErrorNs\": 16250.5", ""));
+    CHECK(has(older, "ptp      locked to grandmaster 00-1D-C1-FF-FE-D1-7B-F3, path delay 1.3 us, offset -0.12 samples\n"),
+          "a driver from before the check shows what it did: " << older);
+    const std::string unnamed = "\"grandmaster\": \"00-1D-C1-FF-FE-D1-7B-F3\",\n";
+    CHECK(has(rows(with(with(locked, unnamed, ""), "\"timeConfirmed\": true", "\"timeConfirmed\": false")),
+              "ptp      unlocked (time not confirmed), path delay"),
+          "also without the grandmaster's name");
 
     PtpLog log;
     log.cannotStart = "last failed on 'en9': no such interface, logged 2026-11-18 15:08:16";
@@ -166,7 +179,7 @@ void testPtpStates() {
     log.lock = "locked to grandmaster 11-11-11-11-11-11-11-11 via x";
     const std::string deaf = with(locked, "\"receiving\": true", "\"receiving\": false");
     const std::string deafRows = rows(deaf, log, "interface en9 in ptp.json not found");
-    CHECK(deafRows.rfind("ptp      not locked (interface not usable); interface en9 in ptp.json not found\n"
+    CHECK(deafRows.rfind("ptp      unlocked (interface not usable); interface en9 in ptp.json not found\n"
                          "start    last failed on 'en9': no such interface, logged 2026-11-18 15:08:16\n", 0) == 0,
           "the log has the reason, and its older lock isn't shown: " << deafRows);
     const std::string own = with(locked, "\"isGrandmaster\": false", "\"isGrandmaster\": true");
@@ -378,12 +391,12 @@ void testPtpStarting() {
     driver.renewedAs = receives;
     LiveAnswer answer = driver.read();
     CHECK(answer.live && driver.sleeps == 5, "it waits for the next one, slept " << driver.sleeps);
-    CHECK(has(driverRows(answer), "ptp      not locked (no master)\n"), "got: " << driverRows(answer));
+    CHECK(has(driverRows(answer), "ptp      unlocked (no master)\n"), "got: " << driverRows(answer));
 
     driver = {};
     driver.status = starting;
     answer = driver.read();
-    CHECK(has(driverRows(answer), "ptp      not locked (interface not usable)"),
+    CHECK(has(driverRows(answer), "ptp      unlocked (interface not usable)"),
           "the next one says the same, got: " << driverRows(answer));
 }
 
@@ -412,7 +425,9 @@ void testDamaged() {
         {"\"offsetSamples\": -0.125", "\"offsetSamples\": \"x\""},
         {"11111111-2222", "x1111111-2222"},     {"\"running\"", "\"resting\""},
         {"\"direction\": \"send\"", "\"direction\": 1"},
-        {"\"source\": \"ptp\"", "\"source\": null"}};
+        {"\"source\": \"ptp\"", "\"source\": null"},
+        {"\"timeConfirmed\": true", "\"timeConfirmed\": 1"},
+        {"\"largestPossibleErrorNs\": 16250.5", "\"largestPossibleErrorNs\": false"}};
     for (const auto& [from, to] : changes) {
         FakeDriver driver = good;
         driver.status = with(driver.status, from, to);

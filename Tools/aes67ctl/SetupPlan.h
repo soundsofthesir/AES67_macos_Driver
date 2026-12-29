@@ -259,7 +259,7 @@ inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Setti
                                              const std::string& ptpFile, const std::string& fileProblem) {
     const auto startsWith = [&log](const char* words) { return Ptp::LogLines::startsWith(log.lock, words); };
     const bool hasOtherDomain = isOwnGrandmaster(log.lock) && !log.otherDomain.empty();
-    if (!log.readable || log.isOff || (startsWith(Ptp::LogLines::kLocked) && !hasOtherDomain) ||
+    if (!log.readable || log.isOff || (Ptp::LogLines::saysFollowing(log.lock) && !hasOtherDomain) ||
         startsWith(Ptp::LogLines::kInterfaceNotUsable)) {
         return {};
     }

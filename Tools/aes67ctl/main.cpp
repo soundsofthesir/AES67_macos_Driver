@@ -595,6 +595,9 @@ int doctor(const Args& args) {
     facts.autoRoutes = autoRoutes(entries, interfaceFor);
     facts.hasEnabledSend = Setup::hasEnabledSend(entries);
     if (facts.hasEnabledSend) facts.keepAlive = keepAliveState();
+    // Only by the driver's own status: a line in the log can be hours old
+    const LiveAnswer answer = liveStatus();
+    if (answer.live && answer.live->status.ptp) facts.ptpLock = ptpFromDriver(answer.live->status, {}).lock;
     auto findings = diagnose(facts);
     addFileFindings(findings, ptpPath(), Ptp::Settings::kMaxFileBytes, "status", ptpProblem.str());
     addFileFindings(findings, streamsPath(), StreamConfigManager::kMaxFileBytes, "keepalive", streamsProblem.str());

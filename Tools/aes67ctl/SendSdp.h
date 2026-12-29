@@ -27,9 +27,10 @@ struct DriverNow {
     bool isClockKnown{false};                ///< the log says what `grandmaster` is, also if it is none
     std::optional<SdpPtpClock> grandmaster;  ///< the one its descriptions name now
     std::optional<bool> isLocked;            ///< by its last line about the lock; nullopt: the log has none
+    bool isFollowing{false};                 ///< by that line the clock follows PTP, locked or not
 };
 
-/// Sets `isClockKnown`, `grandmaster` and `isLocked` from the driver's lines in
+/// Sets `isClockKnown`, `grandmaster`, `isLocked` and `isFollowing` from the driver's lines in
 /// `log show` output. macOS drops old lines, so a log without a line about the
 /// clock doesn't mean that the driver follows none.
 void readClockLog(const std::string& logShowOutput, DriverNow& driver);

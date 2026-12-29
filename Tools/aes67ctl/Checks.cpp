@@ -256,6 +256,11 @@ std::vector<Finding> diagnose(const Facts& facts) {
             "(sudo chown _coreaudiod:wheel \"/Library/Application Support/AES67Driver\")");
     }
 
+    if (!facts.ptpLock.empty()) {
+        const bool isLocked = LogLines::startsWith(facts.ptpLock, LogLines::kLocked);
+        add(findings, isLocked ? L::Ok : L::Warn, LogLines::kPrefix + facts.ptpLock);
+    }
+
     const std::string keepAlive = facts.hasEnabledSend ? keepAliveProblem(facts.keepAlive) : "";
     if (!keepAlive.empty()) add(findings, L::Warn, keepAlive);
 
@@ -333,7 +338,8 @@ static bool isStartLine(const std::string& message) {
 
 std::string ptpLogPredicate() {
     std::string starts;
-    for (const char* start : {LogLines::kLocked, LogLines::kNotLocked, LogLines::kOff, LogLines::kServoWindow,
+    for (const char* start : {LogLines::kLocked, LogLines::kUnlocked, LogLines::kNotLocked, LogLines::kOff,
+                              LogLines::kServoWindow,
                               "PTP: path delay", "PTP: ignoring grandmaster", LogLines::kCannotStart,
                               "PTP: sending as the grandmaster", "PTP: no master on domain", "PTP: domain "}) {
         starts += std::string(starts.empty() ? "" : " OR ") + "composedMessage BEGINSWITH \"" + start + "\"";
@@ -358,14 +364,14 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
         from = end + 1;
         const size_t at = line.find(kPrefix);
         if (at == std::string::npos) continue;
-        const std::string message = line.substr(at + kPrefix.size());
+        const std::string message = LogLines::inTodaysWords(line.substr(at + kPrefix.size()));
         // It can come after the first failed start, so it says nothing about that
         if (isStartLine(message)) {
             log.hasStart = true;
             continue;
         }
         const std::string logged = at > kDateTimeLength ? ", logged " + line.substr(0, kDateTimeLength) : "";
-        // Any other message here shows that it started since. The driver logs "not locked
+        // Any other message here shows that it started since. The driver logs "unlocked
         // since PTP started" for that. An older driver doesn't, so this row can be out of date
         const bool failed = LogLines::startsWith(message, LogLines::kCannotStart);
         log.cannotStart = failed ? failedStartText(message) + logged : "";
@@ -383,16 +389,15 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
         } else if (message.rfind(kSending + "as the grandmaster ", 0) == 0) {
             const bool fails = message.rfind(kSending + "as the grandmaster fails", 0) == 0;
             log.sendFailure = fails ? message.substr(kSending.size()) + logged : "";
-        } else if (LogLines::startsWith(message, LogLines::kLocked) ||
-                   LogLines::startsWith(message, LogLines::kNotLocked)) {
+        } else if (LogLines::saysFollowing(message) || LogLines::startsWith(message, LogLines::kUnlocked)) {
             log.lock = message;
             const bool isGrandmaster = isOwnGrandmaster(message);
             if (!isGrandmaster) log.sendFailure.clear();
             const bool noMaster = LogLines::startsWith(message, LogLines::kNoMaster);
             // Without its interface the driver hears no master on any domain (#563),
-            // and after "not locked since" it has only just started to listen
+            // and after "unlocked since" it has only just started to listen
             if (noMaster || LogLines::startsWith(message, LogLines::kInterfaceNotUsable) ||
-                LogLines::startsWith(message, LogLines::kNotLockedSince)) {
+                LogLines::startsWith(message, LogLines::kUnlockedSince)) {
                 log.pathDelay.clear();
             }
             if (isGrandmaster) {
@@ -402,7 +407,7 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
             }
             // "locked to grandmaster G via M, ...": an older line about another master is out of date
             const size_t via = message.find(" via ");
-            if (LogLines::startsWith(message, LogLines::kLocked) && via != std::string::npos) {
+            if (LogLines::saysFollowing(message) && via != std::string::npos) {
                 const size_t name = via + 5;
                 const std::string master = message.substr(name, message.find(',', name) - name);
                 if (log.pathDelay.find(master) == std::string::npos) log.pathDelay.clear();
@@ -410,7 +415,7 @@ PtpLog parsePtpLog(const std::string& logShowOutput) {
         }
     }
     // Logged once, maybe before the lock was lost, so it is kept until here
-    if (LogLines::startsWith(log.lock, LogLines::kLocked)) log.ignored.clear();
+    if (LogLines::saysFollowing(log.lock)) log.ignored.clear();
     return log;
 }
 
@@ -457,7 +462,7 @@ std::string ptpFileProblem(const PtpFile& file, const ResolveInterface& resolve)
 
 std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource, const std::string& fileProblem) {
     if (!log.lock.empty()) {
-        const bool addsProblem = log.isLive && !fileProblem.empty() && LogLines::startsWith(log.lock, LogLines::kNotLocked);
+        const bool addsProblem = log.isLive && !fileProblem.empty() && LogLines::startsWith(log.lock, LogLines::kUnlocked);
         return addsProblem ? log.lock + "; " + fileProblem : log.lock;
     }
     const std::string off = ptpOffText(clockSource);
@@ -472,11 +477,15 @@ std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource, c
     return fileProblem.empty() ? text : text + "; " + fileProblem;
 }
 
-std::string lockedGrandmaster(const std::string& lock) {
-    if (!LogLines::startsWith(lock, LogLines::kLockedTo)) return "";
+std::string followedGrandmaster(const std::string& lock) {
     const std::string line = LogLines::kPrefix + lock;
-    const size_t from = std::string(LogLines::kLockedTo).size() + 1;
-    return from < line.size() ? line.substr(from, line.find(' ', from) - from) : "";
+    for (const std::string& before : {LogLines::kLockedTo + std::string(" "), std::string(LogLines::kFollowing)}) {
+        const size_t at = line.find(before);
+        if (at == std::string::npos) continue;
+        const size_t from = at + before.size();
+        return line.substr(from, line.find_first_of(" ,:", from) - from);
+    }
+    return "";
 }
 
 bool hasFailure(const std::vector<Finding>& findings) {

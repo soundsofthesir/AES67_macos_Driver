@@ -20,7 +20,7 @@ namespace Ctl {
 struct PtpHere {
     bool enabled{false};      ///< ptp.json turns it on
     int domain{0};
-    std::string grandmaster;  ///< the one the driver is locked to, or ""
+    std::string grandmaster;  ///< the one the driver follows, or ""
     ClockSourceSetting clockSource{};  ///< from streams.json; it can keep PTP off
     bool lockKnown{true};     ///< false: the log with the lock can't be read
     bool isLogCutOff{false};  ///< PtpLog::isCutOff

@@ -254,6 +254,40 @@ void testLockLinesAreRepeated() {
     CHECK(TestSupport::noticesLogged == stopped, "none once it is stopped");
 }
 
+// What people read changes with the check of the time; what Core Audio is told doesn't
+void testTheWordChangesAndTheLockDoesNot() {
+    std::cout << "A time that isn't confirmed changes the word, and nothing for the device" << std::endl;
+    Device device;
+    ScriptedMaster master(ScriptedMaster::Settings{});
+    PtpClockSource::Config config;
+    config.receiver = receiverConfig();
+    config.receiver.timeCheck = {2.0, 5e6, 1.0, 2.0};  // short, and wide enough for a busy machine
+    PtpClockSource source(config, device.clock, device.sampleRate, [](uint32_t, double) {}, [&] { ++device.changes; });
+    const auto isConfirmed = [&] { return source.status().receiver.isTimeConfirmed; };
+    const int atStart = TestSupport::noticesLogged;
+    source.start();
+    CHECK(waitFor([&] { return source.locked() && source.active(); }, 20), "locks and has the clock");
+    CHECK(waitFor(isConfirmed, 10), "the time is confirmed soon after");
+    CHECK(waitFor([&] { return TestSupport::noticesLogged >= atStart + 2; }, 1), "a line for each of the two words");
+
+    const int changes = device.changes;
+    const uint32_t domain = source.clockDomain();
+    const uint32_t generation = source.status().receiver.generation;
+    const int before = TestSupport::noticesLogged;
+    master.setAnswering(false);
+    CHECK(waitFor([&] { return !isConfirmed(); }, 10), "no more answers: not confirmed");
+    CHECK(waitFor([&] { return TestSupport::noticesLogged == before + 1; }, 1), "which is logged");
+    CHECK(source.status().receiver.state == Ptp::Servo::State::Locked, "while the servo is Locked as before");
+    master.setAnswering(true);
+    CHECK(waitFor(isConfirmed, 10), "answers again: confirmed again");
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(TestSupport::noticesLogged == before + 1, "logged at most once a minute");
+    CHECK(source.locked() && source.active() && source.clockDomain() == domain && device.changes == changes &&
+              source.status().receiver.generation == generation,
+          "the lock, the clock, its domain and what the device is told stay as they were");
+    source.stop();
+}
+
 // #244: active() reported the old timeline's state until the next update
 // (up to 125 ms) after the device timeline restarted
 void testActiveFollowsTheDeviceTimeline() {
@@ -314,6 +348,7 @@ void testRejoinsWhenItsInterfaceChanges() {
     PtpClockSource::Config config;
     config.receiver = receiverConfig();
     config.retryPeriod = std::chrono::milliseconds(100);
+    config.receiver.timeCheck.returnSeconds = 1000.0;  // or its line could be the one counted below
     config.monitor.interval = std::chrono::milliseconds(100);
     config.monitor.provider = [&](const std::string&, const std::string&) {
         std::lock_guard<std::mutex> lock(stateMutex);
@@ -600,6 +635,7 @@ int main() {
     testInterfaceLossWithoutLockIsLoggedOnce();
     testFollowsAMaster();
     testLockLinesAreRepeated();
+    testTheWordChangesAndTheLockDoesNot();
     testADeviceTimelineRestart();
     testActiveFollowsTheDeviceTimeline();
     testRejoinsWhenItsInterfaceChanges();
