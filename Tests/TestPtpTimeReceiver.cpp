@@ -966,26 +966,35 @@ void testSleepEndsTheConfirmation() {
 }
 
 void testTheServoGetsTheSameWithTheCheck() {
-    std::cout << "The servo does the same whether its time is checked or not" << std::endl;
+    std::cout << "The servo in a receiver, which checks its time, does the same as a servo alone" << std::endl;
     const SyncFeed::Path path{50000, 20000, 30000};
     CheckedFeed checked;
-    SyncFeed plain;
-    plain.announce(checked.first, SyncFeed::grandmaster(1), 2);
-    plain.announce(checked.first, SyncFeed::grandmaster(1), 2);
+    Servo alone{TimeReceiver::Config{}.servo};  // no receiver, so nothing checks it
+    const uint32_t begun = checked.feed.servo().generation() - alone.generation();
+    const HostTimebase timebase = HostTimebase::current();
     int differences = 0;
+    int doubts = 0;
     for (int i = 0; i < 960; ++i) {
         const int64_t offsetNs = i < 320 ? 0 : i < 640 ? -200000 : 150000;
+        const bool wasConfirmed = checked.isConfirmed();
+        const uint64_t hostNs = checked.feed.hostNs;
+        const uint64_t masterNs = SyncFeed::kEpochNs + static_cast<uint64_t>(offsetNs) + hostNs;
         checked.syncs(checked.first, 0.125, offsetNs, path);
-        plain.syncs(checked.first, 0.125, offsetNs, path);
+        // The same Sync and exchange. The receiver gets the Sync's time in ticks
+        alone.setSyncInterval(-3);
+        alone.onSync(timebase.ticksToNanos(timebase.nanosToTicks(hostNs)), masterNs - path.delayNs - path.syncQueueNs, 0.0);
+        alone.onDelay(hostNs, masterNs + path.delayNs + path.delayQueueNs, 0.0);
+        doubts += wasConfirmed && !checked.isConfirmed();
         const auto a = checked.feed.servo().estimate();
-        const auto b = plain.servo().estimate();
+        const auto b = alone.estimate();
         const bool isSameLine = a.has_value() == b.has_value() &&
                                 (!a || (a->hostAnchorNs == b->hostAnchorNs && a->masterAnchorNs == b->masterAnchorNs &&
                                         a->rate == b->rate));
-        differences += !isSameLine || checked.feed.servo().state() != plain.servo().state() ||
-                       checked.feed.servo().generation() != plain.servo().generation() ||
-                       checked.feed.servo().pathDelayNs() != plain.servo().pathDelayNs();
+        differences += !isSameLine || checked.feed.servo().state() != alone.state() ||
+                       checked.feed.servo().generation() != alone.generation() + begun ||
+                       checked.feed.servo().pathDelayNs() != alone.pathDelayNs();
     }
+    CHECK(doubts > 0, "the check has doubted the time on the way (" << doubts << " times)");
     CHECK(differences == 0, "the same line, state, timeline and path delay (" << differences << " differ)");
 }
 
