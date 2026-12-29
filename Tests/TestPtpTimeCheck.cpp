@@ -138,6 +138,31 @@ void testADoubtCountsAtOnce() {
     CHECK(queued.run(30.0, 2000.0) == 30.0, "and one on time among many at the same moment still counts");
 }
 
+// The network can send any timestamp. The sanitizer builds stop on an overflow
+void testATimestampThatIsFarOff() {
+    std::cout << "A timestamp that is hundreds of years off is compared like any other" << std::endl;
+    // From about here the master's time less the host's no longer fits 63 bits,
+    // and its distance from that of a right packet doesn't fit 64
+    constexpr uint64_t kFarNs = 10000000000ULL * 1000000000ULL;
+    for (const bool isFirst : {false, true}) {
+        ByHand mac;
+        mac.run(60.0);
+        const auto boundNs = mac.check.largestErrorNs();
+        const auto far = [&] {
+            mac.check.onSync(mac.hostNs, kFarNs, 0.0);
+            mac.check.onDelay(mac.hostNs, kFarNs, 0.0);
+        };
+        mac.hostNs += TimeCheck::kSlotNs;
+        if (isFirst) far();
+        mac.sync(0.0);
+        mac.delay(0.0);
+        if (!isFirst) far();
+        mac.check.update(mac.hostNs, mac.now);
+        CHECK(mac.check.isConfirmed() && boundNs && mac.check.largestErrorNs() == boundNs,
+              (isFirst ? "before" : "after") << " a right one of the same moment: nothing changes");
+    }
+}
+
 void testTheWordDoesNotFlicker() {
     std::cout << "After a doubt the packets have to fit for a while again" << std::endl;
     const TimeCheck::Config config;
@@ -434,6 +459,7 @@ int main() {
     testAFreshLockHasToBeConfirmed();
     testNoAnswerIsNoConfirmation();
     testADoubtCountsAtOnce();
+    testATimestampThatIsFarOff();
     testTheWordDoesNotFlicker();
     testOnlyWhileTheServoIsLocked();
     testPacketsFromBeforeSayNothing();

@@ -138,8 +138,9 @@ private:
         void add(const Packet& packet) {
             ++added_;
             if (!kept_.empty() && kept_.back().hostNs / kSlotNs == packet.hostNs / kSlotNs) {
-                const int64_t gain = packet.difference() - kept_.back().difference();
-                if (kHighest ? gain > 0 : gain < 0) kept_.back() = packet;
+                // Not by their difference: it overflows if a timestamp is far enough off
+                const int64_t kept = kept_.back().difference();
+                if (kHighest ? packet.difference() > kept : packet.difference() < kept) kept_.back() = packet;
                 return;
             }
             kept_.push_back(packet);
