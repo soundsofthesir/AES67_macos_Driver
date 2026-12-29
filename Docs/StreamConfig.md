@@ -373,7 +373,7 @@ This has been tested in simulation and on the Mac's loopback interface only, not
 - The first port to answer is the neighbour. Answers from another port or address are ignored until the neighbour has left at least four in a row unanswered.
 - A delay over 0.5 ms is too long for one link and isn't used. The log then has a line `PTP: ignored N Pdelay_Resp`, at most every 10 seconds.
 - The path delay on the `PTP: locked` line is that of the link to the neighbour.
-- A step down in the master's time of up to 10 ms isn't recognised as a step. End to end, the Delay_Req answers tell such a step from Syncs that are held up on the way, and here there are none. The driver keeps the old time at first, and may report lock on it until enough Syncs have come. After a step of more than 0.2 ms it then loses lock, and it comes back only as the Syncs from before the step leave the window, `windowSeconds` long. After a smaller one it can stay locked while its time is wrong by up to that much, for up to 32 seconds before it says [`unlocked`](#locked-and-unlocked). It does recognise a step of more than 10 ms down, from the Syncs alone, once they have been late for 4 seconds, and a step up is followed as it is end to end.
+- A step down in the master's time of up to 10 ms isn't recognised as a step. End to end, the Delay_Req answers tell such a step from Syncs that are held up on the way, and here there are none. The driver keeps the old time at first, and may report lock on it until enough Syncs have come. After a step of more than 0.2 ms it then loses lock, and it comes back only as the Syncs from before the step leave the window, `windowSeconds` long. After a smaller one it can stay locked while its time is wrong by up to that much, for up to 32 seconds before it says [`unlocked`](#locked-and-unlocked). After a step of less than about 75 µs it never says so. It does recognise a step of more than 10 ms down, from the Syncs alone, once they have been late for 4 seconds, and a step up is followed as it is end to end.
 - When the same grandmaster starts arriving through another device, the driver always starts a new timeline, which can interrupt streams.
 
 The driver logs these lines instead of the [path delay messages](#path-delay-messages). `aes67ctl status` doesn't show them.
@@ -433,11 +433,11 @@ How the time is confirmed:
 
 - Of the Delay_Reqs of the last 32 seconds, the one held up least must give the path delay in use to within 75 µs. If the master asks for less than one every 2 seconds, it is the last 16 instead, but at most 128 seconds. One that asks for one every 16 seconds gives so few that a right time often counts as not confirmed.
 - One look at which they don't fit is enough for `unlocked`. For `locked` they must have fitted for 8 seconds, and at least 3 new ones must have come. So the word doesn't change back and forth with each packet.
-- One answer with a wrong time can make it `unlocked` for up to 32 seconds.
+- One answer with a wrong time can make it `unlocked` for about 40 seconds. That answer counts for 32 seconds, and then the others must have fitted for 8. With a master that asks for one Delay_Req every 8 seconds it can take about 150 seconds.
 - With [`peerDelay`](#peer-to-peer-delay) there are no Delay_Reqs. Then the neighbour's link must be measured, and the Sync held up least must lie within 75 µs of the driver's time. That is weaker, because the time comes from the same Syncs.
 - While the Mac is the grandmaster, the time is its own, and it is always `locked`. The Manager app says "This Mac" then.
 
-While it is locked, `aes67ctl status` and Stats in the Manager app also show the largest possible error. By the packets of the last 16 seconds, the time can't be further off than that, whatever the delay is in each direction. It is the path delay or a little more, so it is a limit and not a measurement. It takes the packets' times to be right to within 15 µs. With `peerDelay`, and as the grandmaster, there is none.
+While it is locked, `aes67ctl status` and Stats in the Manager app also show the largest possible error. By the packets of the last 16 seconds, the time can't be further off than that, whatever the delay is in each direction. It is the path delay or a little more, so it is a limit and not a measurement. It takes the packets' times to be right to within 15 µs. There is none with `peerDelay`, or while the Mac is the grandmaster. With a master that asks for one Delay_Req every 16 seconds or less often, it comes and goes, because the last 16 seconds don't always have a Delay_Req.
 
 The check doesn't make the time more accurate, and it can't see everything:
 
@@ -459,7 +459,7 @@ In simulation, `unlocked` covered these parts of the seconds in which the servo 
 
 After a step, the driver said `locked` with a wrong time for 28 seconds at most. With the forged answers it went on until the run ended. A right time was called `unlocked` for 0.0% and 0.1% of the time on a network without faults, and 0.7% and 6.4% on a rough one with many delayed or lost packets.
 
-The log has a line for each change of the word. `PTP: locked` on the same timeline comes at most once a minute, so the log can say `unlocked` for up to a minute longer than `aes67ctl status` does. Releases up to 0.1.0-alpha.7 don't confirm the time, and write `PTP: not locked`. `aes67ctl` shows that as `unlocked` too.
+The log has a line for each change of the word, and for `(time not confirmed)` changing to `(no Sync now)` or back. To keep the lines to two a minute, `PTP: locked` on the same timeline and a changed reason can come up to a minute later than in `aes67ctl status`. `unlocked` after `locked` comes at once. Releases up to 0.1.0-alpha.7 don't confirm the time, and write `PTP: not locked`. `aes67ctl` shows that as `unlocked` too.
 
 ### Path delay messages
 
