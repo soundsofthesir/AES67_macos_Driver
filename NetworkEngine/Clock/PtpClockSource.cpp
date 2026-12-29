@@ -31,8 +31,10 @@ std::optional<Ptp::ClockIdentity> selectedGrandmaster(const Ptp::TimeReceiver::S
 uint64_t hostNowNanos() { return HostTimebase::current().ticksToNanos(hostTimeNow()); }
 
 LockWord lockWordOf(const Ptp::TimeReceiver::Status& received) {
-    const bool isConfirmed = received.state == Ptp::Servo::State::Locked && received.isTimeConfirmed;
-    return isConfirmed ? LockWord::Locked : LockWord::Unlocked;
+    if (received.isGrandmaster) return LockWord::Locked;
+    if (received.state == Ptp::Servo::State::Holdover || !received.master) return LockWord::NoSync;
+    return received.state == Ptp::Servo::State::Locked && received.isTimeConfirmed ? LockWord::Locked
+                                                                                   : LockWord::Unconfirmed;
 }
 
 // The grandmaster the lock line names
@@ -360,7 +362,7 @@ void PtpClockSource::logLock(const Ptp::TimeReceiver::Status& received, LockWord
         AES67_NOTICEF("%s %s%s, which is the grandmaster: domain %u had none", Ptp::LogLines::kLockedTo,
                       grandmasterInLockLine(received).toString().c_str(), Ptp::LogLines::kViaThisMac,
                       static_cast<unsigned>(config_.receiver.domain));
-    } else if (received.state == Ptp::Servo::State::Holdover || !received.master) {
+    } else if (word == LockWord::NoSync) {
         // The master may be gone, so the one that the clock still follows is the last one announced
         const std::string following = announced ? Ptp::LogLines::kFollowing + announced->toString() : "";
         AES67_NOTICEF("%s%s", Ptp::LogLines::kNoSync, following.c_str());
