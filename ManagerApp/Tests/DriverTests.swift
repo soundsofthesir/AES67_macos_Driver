@@ -107,7 +107,7 @@ func testDriver(messagesFolder: String) {
 
 private func testSampleMessages(_ samples: Samples) throws {
     let info = try DriverMessage.decode(DriverMessage.Info.self, from: samples.info)
-    expectTrue(info == .init(protocolMajor: 1, protocolMinor: 2, commands: ["reload", "add", "remove", "remap"],
+    expectTrue(info == .init(protocolMajor: 1, protocolMinor: 3, commands: ["reload", "add", "remove", "remap"],
                              loadID: "0f8fad5b-d9cb-469f-a165-70867728950e"), "aesi")
 
     let status = try DriverMessage.decode(DriverMessage.Status.self, from: samples.status)
@@ -117,7 +117,8 @@ private func testSampleMessages(_ samples: Samples) throws {
                                    isGrandmaster: false, offsetSamples: -0.125, pathDelayNs: 1250.5,
                                    ignoredGrandmaster: nil, otherDomain: nil,
                                    pathDelayReport: "being measured, 00-1D-C1-FF-FE-D1-7B-F3 answers Delay_Req",
-                                   networkInterface: "en0", fixedInterface: true),
+                                   networkInterface: "en0", fixedInterface: true, timeConfirmed: true,
+                                   largestPossibleErrorNs: 16250.5),
                "PTP")
     expectTrue(status.streams.map(\.networkInterface) == ["en0", nil, nil], "interface of each stream")
     expectTrue(status.streams.map(\.runningForMs) == [360_500, nil, nil], "how long each stream runs")
@@ -339,7 +340,7 @@ private func testConnections(_ samples: Samples) {
         return session.connection
     }
     let connected = data(connection { _ in })
-    expectTrue(connected?.version == version && connected?.info.protocolMinor == 2 &&
+    expectTrue(connected?.version == version && connected?.info.protocolMinor == 3 &&
                    connected?.status?.madeAtMs == sampleTime && connected?.streams.count == 4, "connected")
 
     expectTrue(connection { $0.device = nil } == .noDriver(isInstalled: true), "no driver")
@@ -556,7 +557,7 @@ private func testDescriptions(_ samples: Samples) {
 
     // A driver before 1.2 doesn't have them
     let older = samples.driver()
-    older.texts[.info] = samples.info.replacingOccurrences(of: "Minor\": 2", with: "Minor\": 1")
+    older.texts[.info] = samples.info.replacingOccurrences(of: "Minor\": 3", with: "Minor\": 1")
     let olderSession = DriverSession(source: older, now: { date(sampleTime) })
     olderSession.start()
     olderSession.setWatched(true)

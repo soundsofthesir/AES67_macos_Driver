@@ -83,6 +83,8 @@ DriverStatus sampleStatus() {
     ptp.pathDelayReport = std::string("being measured, ") + kGrandmaster + " answers Delay_Req";
     ptp.networkInterface = "en0";
     ptp.fixedInterface = true;
+    ptp.timeConfirmed = true;
+    ptp.largestPossibleErrorNs = 16250.5;
     status.ptp = ptp;
     status.outputLatencySamples = 48;
 
@@ -128,6 +130,7 @@ void testSampleFiles() {
     noMaster.ptp->otherDomain =
         std::string("no master on domain 0; Announces on domain 1 from grandmaster ") + kGrandmaster;
     noMaster.ptp->domainWithClock = 1;
+    noMaster.ptp->timeConfirmed = false;
     checkSample("aess-no-master", toText(noMaster));
 
     auto running = makeConfig(kFirst, "B\xC3\xBChne \"Links\" \\ 1\t\x07", "239.69.1.1", 2, 0);
@@ -395,7 +398,7 @@ void testLargestMessages() {
     status.clock = {ClockSource::Internal, kLongNumber, false, std::numeric_limits<uint32_t>::max()};
     const std::string sentence(1000, 'x');
     status.ptp = PtpStatus{PtpState::Acquiring, 255, false, kGrandmaster, false, kLongNumber, kLongNumber,
-                           sentence, sentence, sentence, 255, sentence};
+                           sentence, sentence, sentence, 255, sentence, false, false, kLongNumber};
     const ReceiveCounters counters{kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost, kMost,
                                    kLongNumber, WrongFormat{255, std::numeric_limits<uint32_t>::max()}};
     const std::string longestInterface(15, 'x');  // IFNAMSIZ less the 0
