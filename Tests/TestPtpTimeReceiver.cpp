@@ -89,6 +89,8 @@ struct TimeReceiverTestAccess {
     static void decideGrandmaster(TimeReceiver& r, uint64_t nowNs) { r.decideGrandmaster(nowNs); }
     /// And about the Mac's sleep, with the time asleep so far (#563)
     static void followSleep(TimeReceiver& r, uint64_t asleepNs) { r.followSleep(asleepNs); }
+    /// And about the check of the servo's time
+    static void checkTime(TimeReceiver& r, uint64_t nowNs, uint64_t asleepNs = 0) { r.checkTime(nowNs, asleepNs); }
     static bool isGrandmaster(const TimeReceiver& r) { return r.ownMaster_.active(); }
     static unsigned groupInterface(const TimeReceiver& r) { return r.groupInterface_; }
     static const Servo& servo(const TimeReceiver& r) { return *r.servo_; }
@@ -763,6 +765,7 @@ struct SyncFeed {
         int copies{1};             // how often the master sends each Sync, kRepeatNs apart
         int exchanges{1};          // after a Sync, kRepeatNs apart
         uint64_t exchangeEvery{1}; // only after every so many Syncs
+        int8_t logDelayReqInterval{-3};  // how often the master says it wants a Delay_Req
     };
     static constexpr uint64_t kRepeatNs = 20000;
     // Syncs and exchanges for `seconds`
@@ -784,7 +787,8 @@ struct SyncFeed {
                 const uint64_t t4 = master + t3 + path.delayNs + path.delayQueueNs;
                 TimeReceiverTestAccess::sent(receiver, delaySequence, t3, t3);
                 TimeReceiverTestAccess::receive(
-                    receiver, buildDelayResp(from, 0, delaySequence, -3, timestampOf(t4), self), 0, addressOf(from));
+                    receiver, buildDelayResp(from, 0, delaySequence, path.logDelayReqInterval, timestampOf(t4), self), 0,
+                    addressOf(from));
                 ++delaySequence;
             }
         }
@@ -834,6 +838,155 @@ void testGrandmasterChangeBehindTheSameSender() {
     feed.announce(boundary, SyncFeed::grandmaster(2), 1);
     feed.announce(boundary, SyncFeed::grandmaster(2), 1);
     CHECK(feed.servo().generation() == generation + 1, "the same grandmaster again changes nothing");
+}
+
+// The receiver's side of TimeCheck: which packets it gets, and when it starts afresh
+struct CheckedFeed {
+    SyncFeed feed;
+    PortIdentity first = SyncFeed::sender(0x01);
+    uint64_t asleepNs{0};
+
+    explicit CheckedFeed(const TimeReceiver::Config& config = {}) : feed(config) {
+        feed.announce(first, SyncFeed::grandmaster(1), 2);
+        feed.announce(first, SyncFeed::grandmaster(1), 2);
+    }
+    // One pass of the thread after each Sync
+    void syncs(const PortIdentity& from, double seconds, int64_t offsetNs, const SyncFeed::Path& path) {
+        for (double t = 0; t < seconds; t += 0.125) {
+            feed.syncs(from, 0.125, offsetNs, path);
+            TimeReceiverTestAccess::checkTime(feed.receiver, feed.hostNs - SyncFeed::kIntervalNs, asleepNs);
+        }
+    }
+    TimeReceiver::Status status() { return TimeReceiverTestAccess::published(feed.receiver); }
+    bool isLocked() { return status().state == Servo::State::Locked; }
+    bool isConfirmed() { return status().isTimeConfirmed; }
+};
+
+void testTheStatusSaysWhetherTheTimeIsConfirmed() {
+    std::cout << "The status says whether the last packets confirm the servo's time" << std::endl;
+    const SyncFeed::Path path{50000};
+    CheckedFeed mac;
+    mac.syncs(mac.first, 12, 0, path);
+    CHECK(mac.isLocked() && !mac.isConfirmed() && !mac.status().largestErrorNs, "locked, and not confirmed yet");
+    mac.syncs(mac.first, 10, 0, path);
+    CHECK(mac.isConfirmed(), "confirmed");
+    const double boundNs = mac.status().largestErrorNs.value_or(-1.0);
+    CHECK(std::fabs(boundNs - 50000.0 - TimeCheck::kTimestampNoiseNs) < 2000.0,
+          "the largest possible error is the path delay and some for the timestamps (" << boundNs << " ns)");
+
+    // The master goes back by 200 us: the servo takes it for Syncs that wait,
+    // and refuses the answers to its Delay_Reqs
+    mac.syncs(mac.first, 0.5, -200000, path);
+    CHECK(mac.isLocked() && std::fabs(mac.feed.phaseErrorNs(-200000)) > 100000 && !mac.isConfirmed(),
+          "a step back: Locked, " << mac.feed.phaseErrorNs(-200000) << " ns off, and not confirmed");
+
+    SyncFeed::Path silent = path;
+    silent.answers = false;
+    CheckedFeed unanswered;
+    unanswered.syncs(unanswered.first, 60, 0, silent);
+    CHECK(unanswered.isLocked() && !unanswered.isConfirmed(), "a master that never answers is never confirmed");
+}
+
+void testAnotherSenderIsConfirmedAgain() {
+    std::cout << "The time through another sender has to be confirmed again" << std::endl;
+    const SyncFeed::Path path{50000};
+    const PortIdentity second = SyncFeed::sender(0x02);
+    CheckedFeed mac;
+    mac.syncs(mac.first, 30, 0, path);
+    CHECK(mac.isConfirmed(), "confirmed through the first");
+    const uint32_t generation = mac.feed.servo().generation();
+    mac.feed.announce(second, SyncFeed::grandmaster(1), 1);
+    mac.feed.announce(second, SyncFeed::grandmaster(1), 1);
+    TimeReceiverTestAccess::checkTime(mac.feed.receiver, mac.feed.hostNs, 0);
+    CHECK(TimeReceiverTestAccess::checkingPath(mac.feed.receiver) && mac.isLocked() && !mac.isConfirmed(),
+          "not while the second is measured, though the line is kept");
+    mac.syncs(second, 5, 0, path);
+    CHECK(!TimeReceiverTestAccess::checkingPath(mac.feed.receiver) && mac.feed.servo().generation() == generation &&
+              !mac.isConfirmed(),
+          "nor at once after it");
+    mac.syncs(second, 10, 0, path);
+    CHECK(mac.isConfirmed(), "but once its packets fit");
+}
+
+void testASlowMasterIsJudgedOverMoreTime() {
+    std::cout << "A master that wants few Delay_Reqs is judged over more time" << std::endl;
+    SyncFeed::Path path{50000};
+    path.exchangeEvery = 64;  // one every 8 s, as it says
+    path.logDelayReqInterval = 3;
+    CheckedFeed mac;
+    mac.syncs(mac.first, 100, 0, path);
+    CHECK(mac.isConfirmed(), "confirmed");
+    path.delayQueueNs = 200000;
+    mac.syncs(mac.first, 60, 0, path);
+    CHECK(mac.isConfirmed(), "still, after 60 s in which each of its few answers was to a Delay_Req that waited");
+}
+
+void testNewSocketsEndTheConfirmation() {
+    std::cout << "Once the sockets are opened again the time has to be confirmed again" << std::endl;
+    ScriptedMaster master(ScriptedMaster::Settings{});
+    TimeReceiver::Config config = receiverConfig();
+    config.timeCheck = {30.0, 5e6, 0.5, 2.0};  // wide enough for a busy machine
+    TimeReceiver receiver(config);
+    const auto isConfirmed = [&] { return receiver.status().isTimeConfirmed; };
+    CHECK(receiver.start(), "the receiver should start");
+    CHECK(TestWait::waitUntil(isConfirmed, std::chrono::seconds(30)), "confirmed");
+
+    master.setAnswerError(10000000);
+    CHECK(receiver.reopen() && !isConfirmed(), "not on new sockets");
+    const uint64_t answers = receiver.status().delayResponses;
+    CHECK(TestWait::waitUntil([&] { return receiver.status().delayResponses >= answers + 16; }, kStateTimeout) &&
+              receiver.status().state == Servo::State::Locked && !isConfirmed(),
+          "nor by what came on the old ones, if nothing that comes now fits");
+    master.setAnswerError(0);
+    CHECK(TestWait::waitUntil(isConfirmed, std::chrono::seconds(20)), "but once it does");
+
+    receiver.stop();
+    CHECK(receiver.start() && !isConfirmed(), "nor when it starts afresh");
+    receiver.stop();
+}
+
+void testSleepEndsTheConfirmation() {
+    std::cout << "After the Mac has slept the time has to be confirmed again" << std::endl;
+    const SyncFeed::Path path{50000};
+    CheckedFeed mac;
+    mac.asleepNs = 7200ULL * 1000000000ULL;  // before PTP started
+    mac.syncs(mac.first, 30, 0, path);
+    CHECK(mac.isConfirmed(), "confirmed");
+    mac.asleepNs += OwnMaster::kShortestSleepNs / 2;
+    TimeReceiverTestAccess::checkTime(mac.feed.receiver, mac.feed.hostNs, mac.asleepNs);
+    CHECK(mac.isConfirmed(), "the two clocks that tell the sleep can differ a little");
+    // No packet has come since, and the servo doesn't know yet
+    mac.asleepNs += 600ULL * 1000000000ULL;
+    TimeReceiverTestAccess::checkTime(mac.feed.receiver, mac.feed.hostNs, mac.asleepNs);
+    CHECK(mac.isLocked() && !mac.isConfirmed(), "asleep for 10 minutes: not confirmed at the first look");
+    CheckedFeed awake;
+    awake.syncs(awake.first, 30, 0, path);
+    TimeReceiverTestAccess::checkTime(awake.feed.receiver, awake.feed.hostNs, 0);
+    CHECK(awake.isConfirmed(), "without a sleep that look changes nothing");
+}
+
+void testTheServoGetsTheSameWithTheCheck() {
+    std::cout << "The servo does the same whether its time is checked or not" << std::endl;
+    const SyncFeed::Path path{50000, 20000, 30000};
+    CheckedFeed checked;
+    SyncFeed plain;
+    plain.announce(checked.first, SyncFeed::grandmaster(1), 2);
+    plain.announce(checked.first, SyncFeed::grandmaster(1), 2);
+    int differences = 0;
+    for (int i = 0; i < 960; ++i) {
+        const int64_t offsetNs = i < 320 ? 0 : i < 640 ? -200000 : 150000;
+        checked.syncs(checked.first, 0.125, offsetNs, path);
+        plain.syncs(checked.first, 0.125, offsetNs, path);
+        const auto a = checked.feed.servo().estimate();
+        const auto b = plain.servo().estimate();
+        const bool isSameLine = a.has_value() == b.has_value() &&
+                                (!a || (a->hostAnchorNs == b->hostAnchorNs && a->masterAnchorNs == b->masterAnchorNs &&
+                                        a->rate == b->rate));
+        differences += !isSameLine || checked.feed.servo().state() != plain.servo().state() ||
+                       checked.feed.servo().generation() != plain.servo().generation() ||
+                       checked.feed.servo().pathDelayNs() != plain.servo().pathDelayNs();
+    }
+    CHECK(differences == 0, "the same line, state, timeline and path delay (" << differences << " differ)");
 }
 
 // Two boundary clocks forward the same grandmaster. When the selected one
@@ -2575,6 +2728,7 @@ void testPeerDelayBehindTransparentClocks() {
                             buildSync(from, 0, feed.sequence++, -3, false, SyncFeed::timestampOf(t1),
                                       static_cast<int64_t>(correction) * 65536),
                             HostTimebase::current().nanosToTicks(t2), 0);
+            Access::checkTime(feed.receiver, t2);
             if (i % 8 != 0) continue;
             // Sent 30 us after the time read before sendto(): only the kernel's stamp shows it
             const uint16_t sequence = feed.delaySequence++;
@@ -2600,11 +2754,26 @@ void testPeerDelayBehindTransparentClocks() {
         CHECK(std::llabs(error) < 1000, "to the master's time (" << error << " ns)");
     }
 
+    run(master, 10 * 8);
+    CHECK(Access::published(feed.receiver).isTimeConfirmed && !Access::published(feed.receiver).largestErrorNs,
+          "a measured link and Syncs on the line confirm the time, without saying how far off it can be");
+
     // The same grandmaster by another sender: no exchange with it can show that the line still holds
     const PortIdentity backup = SyncFeed::sender(2);
     for (int i = 0; i < 2; ++i) feed.announce(backup, SyncFeed::grandmaster(1), 0);
     CHECK(feed.follows(backup) && !Access::checkingPath(feed.receiver), "another sender is not checked");
     CHECK(feed.servo().generation() == status.generation + 1, "but starts a new timeline");
+}
+
+void testPeerDelayWithoutAnAnswer() {
+    std::cout << "With peer delay the time isn't confirmed before the link is measured" << std::endl;
+    TimeReceiver::Config config;
+    config.peerDelay = true;
+    CheckedFeed mac(config);
+    SyncFeed::Path path{50000};
+    path.answers = false;
+    mac.syncs(mac.first, 30, 0, path);
+    CHECK(mac.isLocked() && !mac.isConfirmed(), "locked, and no neighbour has answered");
 }
 
 void testPeerDelayOnTheWire() {
@@ -2834,6 +3003,7 @@ void testPeerDelayAsGrandmaster() {
           "still measures the link");
     const auto after = ours.status();
     CHECK(after.isGrandmaster && after.state == Servo::State::Locked && after.pathDelayNs == 0.0, "with no path delay");
+    CHECK(after.isTimeConfirmed && !after.largestErrorNs, "our own time needs no confirmation");
     CHECK(before.estimate && after.estimate && before.estimate->hostAnchorNs == after.estimate->hostAnchorNs &&
               before.estimate->masterAnchorNs == after.estimate->masterAnchorNs,
           "and the same time");
@@ -2898,6 +3068,12 @@ int main(int argc, char** argv) {
         {"forgedReselect", testForgedAnnounceCannotReselectTheMaster},
         {"announceFlood", testAnnounceFloodKeepsMasterAddressesBounded},
         {"grandmasterChange", testGrandmasterChangeBehindTheSameSender},
+        {"timeConfirmed", testTheStatusSaysWhetherTheTimeIsConfirmed},
+        {"timeOtherSender", testAnotherSenderIsConfirmedAgain},
+        {"timeSlowMaster", testASlowMasterIsJudgedOverMoreTime},
+        {"timeNewSockets", testNewSocketsEndTheConfirmation},
+        {"timeSleep", testSleepEndsTheConfirmation},
+        {"timeServo", testTheServoGetsTheSameWithTheCheck},
         {"sameGrandmaster", testSameGrandmasterByAnotherSender},
         {"repeatedSyncsPathCheck", testRepeatedSyncsCountOnceInThePathCheck},
         {"keptPathDelay", testKeptPathDelay},
@@ -2947,6 +3123,7 @@ int main(int argc, char** argv) {
         {"expectedHybrid", testExpectedGrandmastersInHybridMode},
         {"expectedWhileGrandmaster", testExpectedGrandmastersWhileGrandmaster},
         {"peerDelaySimulated", testPeerDelayBehindTransparentClocks},
+        {"peerUnanswered", testPeerDelayWithoutAnAnswer},
         {"peerDelayWire", testPeerDelayOnTheWire},
         {"peerDelayAnswers", testAnswersPeerDelayRequests},
         {"peerDelayToOurAddress", testPeerDelayAnswersToOurAddress},

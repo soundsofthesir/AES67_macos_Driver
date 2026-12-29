@@ -180,6 +180,7 @@ run TestPtpOtherDomains Tests/TestPtpOtherDomains.cpp NetworkEngine/PTP/PtpMessa
 run TestPtpOwnSends     Tests/TestPtpOwnSends.cpp
 run TestPtpTimeToKeep   Tests/TestPtpTimeToKeep.cpp NetworkEngine/PTP/PtpOwnTimeFile.cpp NetworkEngine/PTP/PtpServo.cpp
 run TestPtpServo        Tests/TestPtpServo.cpp NetworkEngine/PTP/PtpServo.cpp
+run TestPtpTimeCheck    Tests/TestPtpTimeCheck.cpp NetworkEngine/PTP/PtpServo.cpp
 run TestPtpServoEarlySyncs Tests/TestPtpServoEarlySyncs.cpp NetworkEngine/PTP/PtpServo.cpp
 run TestPtpServoHeldSyncs Tests/TestPtpServoHeldSyncs.cpp NetworkEngine/PTP/PtpServo.cpp
 # TestPtpServoScenarios has its own CI job (ci.yml, servo-scenarios)

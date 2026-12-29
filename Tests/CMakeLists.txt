@@ -1046,6 +1046,18 @@ target_include_directories(TestPtpServo PRIVATE
 
 target_compile_features(TestPtpServo PRIVATE cxx_std_17)
 
+# Test: whether the last packets confirm the servo's time
+add_executable(TestPtpTimeCheck
+    TestPtpTimeCheck.cpp
+    ../NetworkEngine/PTP/PtpServo.cpp
+)
+
+target_include_directories(TestPtpTimeCheck PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestPtpTimeCheck PRIVATE cxx_std_17)
+
 add_executable(TestPtpServoGaps
     TestPtpServoGaps.cpp
     ../NetworkEngine/PTP/PtpServo.cpp
@@ -1096,7 +1108,7 @@ target_compile_features(TestPtpServoScenarios PRIVATE cxx_std_17)
 # its value; TestPtpClockControl, TestPtpTimeReceiver and TestPtpClockSource
 # still run PtpServo.cpp at -O0. The other build types keep their own level.
 if(AES67_SANITIZE OR AES67_SANITIZE_THREAD)
-    foreach(test TestPtpServo TestPtpServoGaps TestPtpServoEarlySyncs TestPtpServoHeldSyncs TestPtpServoScenarios)
+    foreach(test TestPtpServo TestPtpTimeCheck TestPtpServoGaps TestPtpServoEarlySyncs TestPtpServoHeldSyncs TestPtpServoScenarios)
         target_compile_options(${test} PRIVATE -O1)
     endforeach()
 endif()
@@ -1242,6 +1254,7 @@ add_test(NAME PtpSilence COMMAND TestPtpSilence)
 add_test(NAME PtpOtherDomains COMMAND TestPtpOtherDomains)
 add_test(NAME PtpOwnSends COMMAND TestPtpOwnSends)
 add_test(NAME PtpTimeToKeep COMMAND TestPtpTimeToKeep)
+add_test(NAME PtpTimeCheck COMMAND TestPtpTimeCheck)
 add_test(NAME PtpServo COMMAND TestPtpServo)
 add_test(NAME PtpServoGaps COMMAND TestPtpServoGaps)
 add_test(NAME PtpServoEarlySyncs COMMAND TestPtpServoEarlySyncs)
