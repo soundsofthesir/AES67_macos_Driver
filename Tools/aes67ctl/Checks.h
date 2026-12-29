@@ -193,7 +193,7 @@ std::string ptpFileProblem(const PtpFile& file, const ResolveInterface& resolve)
 /// What status says of the PTP lock. A lock in the log counts more than
 /// `clockSource`: the driver hasn't read a file changed since it started.
 /// `fileProblem` (from ptpFileProblem()) follows what the log says of no lock,
-/// and the driver's own word that it isn't locked.
+/// and the driver's own word that it is unlocked.
 std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource, const std::string& fileProblem = "");
 
 /// Whether PtpLog::lock says that this Mac is the grandmaster.

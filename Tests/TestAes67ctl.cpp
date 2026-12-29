@@ -1262,8 +1262,25 @@ void testNoLockAdvice() {
           "but the master on another domain is still named (#602): " << advice(other + ours));
     settings.grandmaster = false;
     CHECK(advice(prefix + "locked to grandmaster G via M, path delay 62.0 us\n").empty(), "nor once locked");
-    CHECK(advice(prefix + "unlocked (time not confirmed), following grandmaster G via M, path delay 62.0 us\n").empty(),
-          "nor while the time isn't confirmed: there is a master, and status names it");
+    CHECK(advice(prefix + "unlocked (no Sync now), following grandmaster G\n").empty(), "nor when its Syncs stop then");
+
+    // Setup waited the whole time then, and the lock row alone doesn't say why
+    const auto unconfirmed = [&](const std::string& pathDelay) {
+        return prefix + "unlocked (time not confirmed), following grandmaster G via M, path delay " + pathDelay + " us\n";
+    };
+    const std::string waited = "PTP's time wasn't confirmed within 30 seconds, most likely because ";
+    const std::string noAnswer = waited + "the driver gets no answer that it can use from the master to its Delay_Req";
+    const std::string tooSoon =
+        waited + "the packets haven't fitted it for long enough, so run aes67ctl status again in a minute";
+    CHECK(advice(delay + unconfirmed("0.0")) == noAnswer, "a master that never answers: " << advice(delay + unconfirmed("0.0")));
+    CHECK(advice(unconfirmed("0.0")) == noAnswer, "also without a line about the path delay");
+    const std::string measured = prefix + "path delay: being measured, M answers Delay_Req\n";
+    CHECK(advice(measured + unconfirmed("62.0")) == tooSoon, "one that does: " << advice(measured + unconfirmed("62.0")));
+    settings.peerDelay = true;
+    CHECK(advice(unconfirmed("0.0")) == waited + "the device at the other end of the cable doesn't answer the driver's Pdelay_Req",
+          "peerDelay, and nothing answers: " << advice(unconfirmed("0.0")));
+    CHECK(advice(unconfirmed("0.4")) == tooSoon, "peerDelay, and the link is measured: " << advice(unconfirmed("0.4")));
+    settings.peerDelay = false;
     CHECK(advice(prefix + "unlocked (interface not usable); PTP lets go of the clock\n").empty(),
           "nor without the interface, where no master can be heard");
     CHECK(noLockAdvice(ptpLogFrom(77, ""), settings, kFile, "").empty(), "nor if the log can't be read");

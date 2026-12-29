@@ -67,7 +67,6 @@ constexpr int kOk = 0;
 constexpr int kFailed = 1;
 constexpr int kUsage = 2;
 constexpr auto kDeviceTimeout = std::chrono::seconds(15);
-constexpr auto kLockTimeout = std::chrono::seconds(30);
 constexpr auto kFileLockWait = std::chrono::seconds(10);  // several commands may be waiting in line
 constexpr auto kProbeTime = std::chrono::milliseconds(2000);
 constexpr size_t kMaxErrorText = 256;  // of an error that quotes a file

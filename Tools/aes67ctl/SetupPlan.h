@@ -12,6 +12,7 @@
 #include "../../NetworkEngine/PTP/PtpLogLines.h"
 #include "../../NetworkEngine/StreamConfig.h"
 #include "../../NetworkEngine/StreamSetup.h"
+#include <chrono>
 #include <functional>
 #include <optional>
 #include <string>
@@ -249,6 +250,25 @@ inline std::string grandmasterText(const Ptp::Settings& written, const Args& arg
            written.networkInterface + " --no-ptp-grandmaster";
 }
 
+/// How long setup waits for PTP to be locked.
+inline constexpr std::chrono::seconds kLockTimeout{30};
+
+/// What setup says when its wait ended with LogLines::kUnconfirmed: that it
+/// waited, and the likely reason, by the lock and the path delay in `log`.
+inline std::string unconfirmedAdvice(const PtpLog& log, bool usesPeerDelay) {
+    const std::string unconfirmed =
+        "PTP's time wasn't confirmed within " + std::to_string(kLockTimeout.count()) + " seconds, most likely because ";
+    const bool isLinkMeasured = log.lock.find(", path delay ") != std::string::npos &&
+                                log.lock.find(", path delay 0.0 us") == std::string::npos;
+    if (usesPeerDelay && !isLinkMeasured) {
+        return unconfirmed + "the device at the other end of the cable doesn't answer the driver's Pdelay_Req";
+    }
+    if (!usesPeerDelay && log.pathDelay.rfind(Ptp::LogLines::kBeingMeasured, 0) != 0) {
+        return unconfirmed + "the driver gets no answer that it can use from the master to its Delay_Req";
+    }
+    return unconfirmed + "the packets haven't fitted it for long enough, so run aes67ctl status again in a minute";
+}
+
 /// What to do when setup's wait ended without a lock to another PTP master, a
 /// line each. None if the rows of status say all that is known. `settings` is
 /// what setup wrote to `ptpFile`, and `fileProblem` is from ptpFileProblem().
@@ -258,6 +278,9 @@ inline std::string grandmasterText(const Ptp::Settings& written, const Args& arg
 inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Settings& settings,
                                              const std::string& ptpFile, const std::string& fileProblem) {
     const auto startsWith = [&log](const char* words) { return Ptp::LogLines::startsWith(log.lock, words); };
+    if (log.readable && !log.isOff && startsWith(Ptp::LogLines::kUnconfirmed)) {
+        return {unconfirmedAdvice(log, settings.peerDelay)};
+    }
     const bool hasOtherDomain = isOwnGrandmaster(log.lock) && !log.otherDomain.empty();
     if (!log.readable || log.isOff || (Ptp::LogLines::saysFollowing(log.lock) && !hasOtherDomain) ||
         startsWith(Ptp::LogLines::kInterfaceNotUsable)) {
@@ -268,7 +291,7 @@ inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Setti
     if (!log.cannotStart.empty() || !fileProblem.empty()) return {};
     // The driver measures the path delay only to a master it hears
     if (!log.pathDelay.empty() || startsWith(Ptp::LogLines::kAcquiring)) {
-        return {"the driver has heard a PTP master but isn't locked to it. Run aes67ctl status again in a minute"};
+        return {"the driver has heard a PTP master, but PTP is still unlocked. Run aes67ctl status again in a minute"};
     }
     const std::string setup = "sudo aes67ctl setup --interface " + settings.networkInterface;
     std::vector<std::string> advice;

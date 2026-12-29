@@ -26,7 +26,7 @@ sudo aes67ctl setup --interface en0 --send 239.69.1.2
 2. Writes a 2-channel send stream carrying the Mac's stereo output, and turns PTP on for that interface.
 3. Restarts Core Audio once, or only [reloads the streams](#restarts-and-the-background-service) if PTP was already set like this.
 4. Makes "AES67 Device" the default output. It does this only with `--send`, because without a send stream the Mac's sound would go nowhere. `--no-default-output` leaves the output as it is.
-5. Waits up to 30 seconds for PTP to lock, then reports packets and level for each stream. Without a lock, it says what to do next, if the driver's log shows enough. The stream runs either way.
+5. Waits up to 30 seconds for PTP to be [`locked`](StreamConfig.md#locked-and-unlocked), then reports packets and level for each stream. With a master that doesn't answer the driver's Delay_Req, it always waits the full time. If PTP is still `unlocked`, it says what to do next or the likely reason, if the driver's log shows enough. The stream runs either way.
 
 Options:
 

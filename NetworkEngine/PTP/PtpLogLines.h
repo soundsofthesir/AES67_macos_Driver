@@ -34,6 +34,9 @@ inline constexpr const char* kFollowing = ", following grandmaster ";
 /// In a kLockedTo line, after the grandmaster, if that is this Mac
 inline constexpr const char* kViaThisMac = " via this Mac";
 
+/// How the report of a path delay starts while the answers count (PathDelayMonitor)
+inline constexpr const char* kBeingMeasured = "being measured";
+
 inline constexpr const char* kNoMaster = "PTP: unlocked (no master)";
 inline constexpr const char* kAcquiring = "PTP: unlocked (acquiring)";
 inline constexpr const char* kInterfaceNotUsable = "PTP: unlocked (interface not usable)";

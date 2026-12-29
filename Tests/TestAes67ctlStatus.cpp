@@ -467,6 +467,16 @@ void testAdviceAfterSetup() {
     settings.peerDelay = true;
     const auto advice = [&] { return noLockAdvice(ptpFromDriver(driver.read().live->status, {}), settings, "ptp.json", ""); };
     CHECK(advice().size() == 1 && has(advice()[0], "has heard a PTP master"), "the driver hears one");
+
+    const std::string unconfirmed = with(sample("aess"), "\"timeConfirmed\": true", "\"timeConfirmed\": false");
+    settings.peerDelay = false;
+    driver.status = unconfirmed;
+    CHECK(advice().size() == 1 && has(advice()[0], "wasn't confirmed within 30 seconds") &&
+              has(advice()[0], "haven't fitted it for long enough"),
+          "it follows one that answers, and the time isn't confirmed");
+    driver.status = with(unconfirmed, "being measured, ", "waiting for ");
+    CHECK(advice().size() == 1 && has(advice()[0], "no answer that it can use"), "it follows one that doesn't answer");
+    settings.peerDelay = true;
     driver.status = "{\"madeAtMs\": " + std::to_string(kMadeAt) +
                     ", \"clock\": {\"source\": \"internal\", \"stable\": false, \"domain\": 0}, \"ptp\": {\"state\": "
                     "\"acquiring\", \"domain\": 0, \"receiving\": true, \"isGrandmaster\": false}, \"streams\": []}";
