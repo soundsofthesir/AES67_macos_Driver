@@ -11,10 +11,10 @@
 
 // ClockText.swift
 "Locked" = "Locked";
-"Locking" = "Locking";
-"None" = "None";
+"Unlocked" = "Unlocked";
 "This Mac" = "This Mac";
 "From a stream" = "From a stream";
+"Locking" = "Locking";
 "Off" = "Off";
 "No clock on domain %@." = "No clock on domain %@.";
 "Domain %@ has one." = "Domain %@ has one.";
@@ -97,6 +97,7 @@
 "Clock ID" = "Clock ID";
 "PTP domain" = "PTP domain";
 "Path delay" = "Path delay";
+"Largest possible error" = "Largest possible error";
 "%@ µs" = "%@ µs";
 "Receive" = "Receive";
 "Packets/s" = "Packets/s";

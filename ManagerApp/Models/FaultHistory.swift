@@ -27,7 +27,7 @@ struct FaultRecord: Identifiable, Equatable {
         case (.noClock, let seconds?): return localized("Lost for %@", durationText(seconds))
         case (.noNetwork, let seconds?): return localized("No network for %@", durationText(seconds))
         case (.noNetwork, nil): return localized("No network")
-        case (.noClock, nil): return start == nil ? localized("None") : localized("Lost")
+        case (.noClock, nil): return start == nil ? localized("Unlocked") : localized("Lost")
         case (.noPackets, let seconds): return StreamFault.noPackets(seconds: seconds).text
         case (.wrongFormat, _): return StreamFault.wrongFormat.text
         case (.couldNotStart, _): return StreamFault.couldNotStart(reason: nil).text

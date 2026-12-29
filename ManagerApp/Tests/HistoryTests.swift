@@ -34,6 +34,9 @@ private func testFaultTimes() {
                 "0 A No packets for 8 s over", "a fault that is over")
     expectEqual(records([(0, playing, locked), (1, playing, noClock), (4, playing, noClock), (5, playing, locked)]),
                 "1 Clock Lost for 3 s over", "the clock was lost")
+    expectEqual(records([(0, playing, locked), (1, playing, ptp(.holdover)), (4, playing, ptp(.holdover)),
+                         (5, playing, unconfirmedClock), (6, playing, locked)]),
+                "1 Clock Lost for 3 s over", "the clock went, and a time that isn't confirmed yet is no fault")
     let failed = reading("A", first: 1, count: 1, .failedToStart(reason: "x"))
     expectEqual(records([(0, playing, locked), (1, failed, locked), (2, playing, locked)]), "1 A Could not start over",
                 "failed start")
@@ -61,7 +64,7 @@ private func testFaultTimes() {
 private func testFaultsUnseen() {
     let locked = ptp()
     expectEqual(records([(0, silence(600), locked)]), "? A No packets for 10 min now", "there before the app looked")
-    expectEqual(records([(0, playing, noClock), (5, playing, locked)]), "? Clock None over",
+    expectEqual(records([(0, playing, noClock), (5, playing, locked)]), "? Clock Unlocked over",
         "clock missing from the start")
     // Read every 30 s
     expectEqual(records([(0, playing, locked), (30, silence(12), locked), (60, playing, locked)]),
@@ -75,7 +78,7 @@ private func testFaultsUnseen() {
     expectEqual(records([(0, playing, locked), (3600, silence(20), locked)]), "? A No packets for 20 s now",
                 "the start isn't known after a pause")
     expectEqual(records([(0, playing, locked), (1, playing, noClock), (3600, playing, noClock)]),
-                "? Clock None now; 1 Clock Lost over", "it may be another fault after a pause")
+                "? Clock Unlocked now; 1 Clock Lost over", "it may be another fault after a pause")
     expectEqual(records([(0, playing, locked), (1, silence(1), locked), (3600, silence(3600), locked)]),
                 "0 A No packets for 1 h now", "unless the driver says that it lasted")
     expectEqual(records([(0, playing, locked), (1, silence(1), locked), (-3600, playing, locked)]),

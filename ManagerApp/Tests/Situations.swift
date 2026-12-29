@@ -58,6 +58,13 @@ let noClock: DriverMessage.Ptp = {
     return clock
 }()
 
+/// It follows a clock, but the last packets don't confirm its time
+let unconfirmedClock: DriverMessage.Ptp = {
+    var clock = ptp()
+    clock.timeConfirmed = false
+    return clock
+}()
+
 /// Its interface is down, as the driver then says it
 let noNetwork = ptp(.acquiring, isReceiving: false, grandmaster: nil, offset: nil)
 

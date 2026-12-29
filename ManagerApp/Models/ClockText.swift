@@ -3,7 +3,8 @@ import Foundation
 /// The clock as the toolbar names it
 enum ClockState: Equatable {
     case locked
-    case locking
+    /// PTP hears a clock, but isn't locked to it yet or its time isn't confirmed
+    case unlocked
     /// PTP is on, and no clock is there or it has gone
     case none
     /// PTP is on, but can't listen: its interface is down or its sockets are closed
@@ -12,6 +13,8 @@ enum ClockState: Equatable {
     case thisMac
     /// The device follows a receive stream
     case fromStream
+    /// It is about to follow a receive stream
+    case locking
     /// PTP is off, and no stream sets the rate
     case off
 
@@ -35,8 +38,8 @@ enum ClockState: Equatable {
             return
         }
         switch ptp.state {
-        case .locked: self = .locked
-        case .acquiring: self = ptp.grandmaster == nil ? .none : .locking
+        case .locked: self = ptp.timeConfirmed == false ? .unlocked : .locked
+        case .acquiring: self = ptp.grandmaster == nil ? .none : .unlocked
         case .holdover: self = .none
         case .other: return nil
         }
@@ -45,10 +48,10 @@ enum ClockState: Equatable {
     var text: String {
         switch self {
         case .locked: return localized("Locked")
-        case .locking: return localized("Locking")
-        case .none, .noNetwork: return localized("None")
+        case .unlocked, .none, .noNetwork: return localized("Unlocked")
         case .thisMac: return localized("This Mac")
         case .fromStream: return localized("From a stream")
+        case .locking: return localized("Locking")
         case .off: return localized("Off")
         }
     }

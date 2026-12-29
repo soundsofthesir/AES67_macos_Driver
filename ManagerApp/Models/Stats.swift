@@ -136,6 +136,10 @@ func clockFacts(_ data: DriverData) -> [Fact] {
     if let delay = ptp.pathDelayNs {
         facts.append(Fact(label: localized("Path delay"), value: localized("%@ µs", decimalText(delay / 1000))))
     }
+    if let error = ptp.largestPossibleErrorNs {
+        facts.append(Fact(label: localized("Largest possible error"),
+                          value: localized("%@ µs", decimalText(error / 1000))))
+    }
     return facts
 }
 
