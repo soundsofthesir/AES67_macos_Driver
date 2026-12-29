@@ -111,8 +111,9 @@ private func testFaultChanges() {
 }
 
 private func testClockHistory() {
-    func status(_ seconds: Double, _ offset: Double?) -> DriverMessage.Status {
-        let ptp = offset == nil ? noClock : ptp(offset: offset)
+    func status(_ seconds: Double, _ offset: Double?, isConfirmed: Bool? = nil) -> DriverMessage.Status {
+        var ptp = offset == nil ? noClock : ptp(offset: offset)
+        ptp.timeConfirmed = isConfirmed
         guard let status = driverData([], ptp: ptp, at: situationTime.addingTimeInterval(seconds)).status else {
             fatalError("situations have a status")
         }
@@ -140,4 +141,11 @@ private func testClockHistory() {
     expectTrue(history.points.count == 2, "ten minutes")
     history.add(status(100, 0.01))
     expectTrue(history.points.count == 1, "the Mac's clock is set back")
+
+    var checked = ClockHistory()
+    checked.add(status(0, 0.01, isConfirmed: true))
+    checked.add(status(1, 0.01, isConfirmed: false))
+    checked.add(status(2, 0.01, isConfirmed: true))
+    expectTrue(checked.points.count == 2 && checked.points[0].line < checked.points[1].line,
+               "no point and no line while the time isn't confirmed")
 }

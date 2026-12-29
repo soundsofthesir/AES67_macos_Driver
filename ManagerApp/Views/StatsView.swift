@@ -49,7 +49,7 @@ private struct ClockStats: View {
             }
             HStack(alignment: .top, spacing: 32) {
                 FactList(facts: clockFacts(data))
-                if data.clockState?.isBad == false && history.points.count > 1 {
+                if data.clockState?.showsOffset == true && history.points.count > 1 {
                     ClockGraph(history: history, now: Date(timeIntervalSince1970: Double(status.madeAtMs) / 1000))
                 }
             }

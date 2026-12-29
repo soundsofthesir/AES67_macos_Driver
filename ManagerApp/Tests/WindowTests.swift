@@ -206,8 +206,14 @@ private func testClockTexts() {
     expectEqual(clock(ptp(.other)), "nil", "state of a newer driver")
     expectEqual(clock(nil, .internal), "Off", "PTP is off")
     expectEqual(clock(nil, .stream), "From a stream", "a stream sets the rate")
-    expectEqual(clock(nil, .stream, isStable: false), "Locking", "not yet")
+    expectEqual(clock(nil, .stream, isStable: false), "Unlocked", "not yet")
     expectTrue(NetworkFault(nil) == nil, "no status")
+
+    func showsOffset(_ ptp: DriverMessage.Ptp) -> Bool? { driverData([], ptp: ptp).clockState?.showsOffset }
+    expectTrue(showsOffset(confirmed) == true && showsOffset(thisMac) == true, "a graph of the offset while locked")
+    expectTrue(showsOffset(ptp()) == true, "also from a driver that doesn't check the time")
+    expectTrue(showsOffset(unconfirmedClock) == false && showsOffset(ptp(.acquiring)) == false, "none while unlocked")
+    expectTrue(showsOffset(noClock) == false && showsOffset(noNetwork) == false, "nor without a clock")
 
     expectEqual(clock(noNetwork), "Unlocked | PTP can't use the network.", "PTP can't listen")
     expectEqual(ClockState.noNetwork.menuText, "No network", "the same in the menu")
