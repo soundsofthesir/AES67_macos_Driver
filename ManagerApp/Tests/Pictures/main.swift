@@ -507,6 +507,7 @@ if #available(macOS 14, *) {
     drawWindow("18-wrong-format", model(.connected(faulty), selected: "Comms Program"))
     drawWindow("19-older-driver", model(.connected(driverData(Situation.faulty)), selected: "Comms Program",
                                         isAdvanced: true))
+    drawWindow("29-unlocked", model(.connected(now(Situation.runningNow, ptp: unconfirmedClock)), tab: .stats))
     drawWindow("26-send-no-network", model(.connected(now(Situation.sendingNowhere)), selected: "Playback", isAdvanced: true))
     let twoNetworks = [Situation.faultyNow[0], Situation.faultyNow[1].with(interface: "en7", runningFor: 200_000)]
     drawWindow("27-smallest-two-networks", model(.connected(now(twoNetworks, ptp: noClock)), isAdvanced: true),

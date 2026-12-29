@@ -29,9 +29,9 @@ struct ClockHistory: Equatable {
         lastReading = status.madeAtMs
         points.removeAll { time.timeIntervalSince($0.time) > Self.length }
 
-        guard let samples = status.ptp?.offsetSamples, let rate = status.clock.sampleRate, rate > 0,
-              (samples / rate).isFinite else {
-            line += 1  // no line across a time without a clock
+        guard let ptp = status.ptp, ptp.timeConfirmed != false, let samples = ptp.offsetSamples,
+              let rate = status.clock.sampleRate, rate > 0, (samples / rate).isFinite else {
+            line += 1  // no line across a time without a clock, or without a confirmed one
             return
         }
         points.append(Point(time: time, microseconds: samples / rate * 1_000_000, line: line))

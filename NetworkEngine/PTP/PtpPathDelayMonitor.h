@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include "PtpLogLines.h"
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -238,7 +239,7 @@ inline std::string describe(const PathDelayMonitor::Report& report, const std::s
     std::string text;
     switch (report.state) {
         case State::Waiting: return "waiting for " + master + " to answer Delay_Req";
-        case State::Measured: text = "being measured, " + master + " answers Delay_Req"; break;
+        case State::Measured: text = LogLines::kBeingMeasured + (", " + master) + " answers Delay_Req"; break;
         case State::NeverAnswered:
             text = master + " has not answered any of " + std::to_string(report.requests) + " Delay_Req";
             break;

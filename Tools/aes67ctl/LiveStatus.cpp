@@ -107,6 +107,8 @@ bool readPtp(const JsonValue* json, Control::PtpStatus& ptp) {
     fields.optionalText("ignoredGrandmaster", ptp.ignoredGrandmaster);
     fields.optionalText("otherDomain", ptp.otherDomain);
     fields.optionalText("pathDelayReport", ptp.pathDelayReport);
+    if (fields.find("timeConfirmed")) fields.flag("timeConfirmed", ptp.timeConfirmed.emplace());
+    fields.optionalNumber("largestPossibleErrorNs", ptp.largestPossibleErrorNs);
     return fields.ok();
 }
 

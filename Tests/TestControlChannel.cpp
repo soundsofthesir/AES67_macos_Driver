@@ -915,6 +915,20 @@ void testPtp() {
     CHECK(!ptp.ignoredGrandmaster && !ptp.otherDomain && !ptp.domainWithClock, "an ignored grandmaster doesn't matter while locked");
     CHECK(!Control::ptpStatusFrom(status, 3, true, true, false, 0).pathDelayReport, "nothing measures it to the master with peerDelay");
 
+    status.receiver.largestErrorNs = 16000.0;
+    ptp = Control::ptpStatusFrom(status, 3, true, false, false, 0);
+    CHECK(ptp.state == Control::PtpState::Locked && ptp.timeConfirmed == false && !ptp.largestPossibleErrorNs,
+          "locked as before, but a time that isn't confirmed has no largest possible error");
+    status.receiver.isTimeConfirmed = true;
+    ptp = Control::ptpStatusFrom(status, 3, true, false, false, 0);
+    CHECK(ptp.timeConfirmed == true && ptp.largestPossibleErrorNs == 16000.0, "a confirmed time, with it");
+    CHECK(Control::ptpStatusFrom(status, 3, false, false, false, 0).timeConfirmed == false, "but not without the interface");
+    status.receiver.state = Ptp::Servo::State::Holdover;
+    ptp = Control::ptpStatusFrom(status, 3, true, false, false, 0);
+    CHECK(ptp.state == Control::PtpState::Holdover && ptp.timeConfirmed == false && !ptp.largestPossibleErrorNs,
+          "nor in Holdover");
+    status.receiver.state = Ptp::Servo::State::Locked;
+
     ptp = Control::ptpStatusFrom(status, 3, false, false, false, 0);
     CHECK(ptp.state == Control::PtpState::Acquiring && !ptp.receiving && !ptp.grandmaster && !ptp.offsetSamples &&
               !ptp.networkInterface,

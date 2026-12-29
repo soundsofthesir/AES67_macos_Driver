@@ -254,12 +254,12 @@ Releases after 0.1.0-alpha.6 have the Manager app in the Applications folder. Ch
 /usr/bin/log stream --info --predicate 'subsystem == "com.aes67driver" AND composedMessage BEGINSWITH "PTP: "'
 ```
 
-`aes67ctl status` shows the last state. The driver doesn't log its offset from the grandmaster, so report how often it locks and loses lock, and the path delay on each `locked` line.
+`aes67ctl status` shows the last state. The driver doesn't log its offset from the grandmaster, so report how often it changes between `locked` and `unlocked`, with the reasons, and the path delay on each `locked` line.
 
-1. **Time to lock.** Run `sudo aes67ctl restart`. The time from `PTP: servo window` to `PTP: locked to grandmaster` is the time to lock. Up to a minute is normal. If it doesn't lock, see [the PTP messages](StreamConfig.md#path-delay-messages). Some grandmasters need `--ptp-hybrid`: run the same `setup` command again with it added. If you added the stream with `add receive`, run `sudo aes67ctl setup --interface en7 --ptp-hybrid` instead, because `setup` with `--receive` refuses to replace such a stream. Add `--ptp-domain` again if you used it.
-2. **Long run.** Leave it locked for an hour or more. Give the report script the length of the test, such as `--minutes 300`. Note every `PTP: not locked` line.
-3. **Grandmaster away for 30 seconds.** Do this with only one possible grandmaster on the network. Unplug the grandmaster's network cable, then plug it in again. Leave its power on, because starting up can take longer than the 60 seconds the Mac holds the time. Don't unplug the Mac. The Mac should keep its lock, with no `not locked` line. A `no PTP multicast from the network` line is normal here.
-4. **Grandmaster away for 3 minutes.** Unplug the same cable. The Mac should let go after about a minute, with a `not locked` line, and lock again after the grandmaster returns. Note both times.
+1. **Time to lock.** Run `sudo aes67ctl restart`. The time from `PTP: servo window` to `PTP: locked to grandmaster` is the time to lock. Up to a minute is normal. A release after 0.1.0-alpha.7 needs about 8 seconds of it to confirm the time, and [says `unlocked` until then](StreamConfig.md#locked-and-unlocked). If it doesn't lock, see [the PTP messages](StreamConfig.md#path-delay-messages). Some grandmasters need `--ptp-hybrid`: run the same `setup` command again with it added. If you added the stream with `add receive`, run `sudo aes67ctl setup --interface en7 --ptp-hybrid` instead, because `setup` with `--receive` refuses to replace such a stream. Add `--ptp-domain` again if you used it.
+2. **Long run.** Leave it locked for an hour or more. Give the report script the length of the test, such as `--minutes 300`. Note every `PTP: unlocked` line. Releases up to 0.1.0-alpha.7 write `PTP: not locked` instead, here and in the tests below.
+3. **Grandmaster away for 30 seconds.** Do this with only one possible grandmaster on the network. Unplug the grandmaster's network cable, then plug it in again. Leave its power on, because starting up can take longer than the 60 seconds the Mac holds the time. Don't unplug the Mac. The Mac should hold the time: no line should end in `PTP lets go of the clock`. In a release after 0.1.0-alpha.7 there should be a `PTP: unlocked (no Sync now)` line, and `PTP: locked` again within about a minute after the grandmaster is back. A `no PTP multicast from the network` line is normal here.
+4. **Grandmaster away for 3 minutes.** Unplug the same cable. The Mac should let go after about a minute, with a line that ends in `PTP lets go of the clock`, and lock again after the grandmaster returns. Note both times.
 5. **Another grandmaster takes over.** With two devices that can be the grandmaster, unplug the network cable of the active one. The Mac should lock to the other, and the `locked` line names it. Then plug the first one in again. Note how long each change took and what you heard.
 6. **A jump in the grandmaster's time.** Only if your grandmaster lets you set its time or offset. Move it by a known amount. Report the amount, how long the Mac took to lock again and what you heard.
 
@@ -353,7 +353,7 @@ These steps change `ptp.json`, so run `setup` first, as in the [receive](#receiv
 5. Wait until `aes67ctl status` says `locked`, and write down the path delay on that line.
 6. Do steps 3 to 5 again with `true` in place of `false`.
 7. Repeat until you have three numbers for each, taking turns between off and on. That is six restarts.
-8. With the setting on, leave it for 10 minutes. Note any `not locked` line, and any `PTP: path delay: answers refused` line that says `the delay is zero or less`.
+8. With the setting on, leave it for 10 minutes. Note any `PTP: unlocked` line, and any `PTP: path delay: answers refused` line that says `the delay is zero or less`.
 
 The path delay differs from one lock to the next anyway, so also do the next part. If the switch or another PTP device shows its own path delay to the same grandmaster, report that too.
 

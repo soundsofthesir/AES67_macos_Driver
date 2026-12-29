@@ -16,6 +16,7 @@ namespace AES67::Control {
 inline PtpStatus ptpStatusFrom(const PtpClockSource::Status& status, uint8_t domain, bool receiving, bool peerDelay,
                                bool fixedInterface, uint64_t nowNs) {
     PtpStatus result;
+    result.timeConfirmed = false;
     result.domain = domain;
     result.receiving = receiving;
     result.fixedInterface = fixedInterface;
@@ -28,6 +29,8 @@ inline PtpStatus ptpStatusFrom(const PtpClockSource::Status& status, uint8_t dom
         case Ptp::Servo::State::Locked: result.state = PtpState::Locked; break;
         case Ptp::Servo::State::Holdover: result.state = PtpState::Holdover; break;
     }
+    result.timeConfirmed = result.state == PtpState::Locked && received.isTimeConfirmed;
+    if (*result.timeConfirmed) result.largestPossibleErrorNs = received.largestErrorNs;
     result.isGrandmaster = received.isGrandmaster;
     if (received.grandmaster) {
         result.grandmaster = received.grandmaster->toString();

@@ -36,18 +36,28 @@ std::string lockFromDriver(const Control::PtpStatus& ptp) {
     if (ptp.state == Control::PtpState::Acquiring) {
         return withoutPrefix(ptp.grandmaster ? LogLines::kAcquiring : LogLines::kNoMaster);
     }
-    std::string text = withoutPrefix(LogLines::kLocked);
+    // A driver that doesn't say whether its time is confirmed is from before it checked
+    const bool isConfirmed = ptp.state == Control::PtpState::Locked && ptp.timeConfirmed.value_or(true);
+    const bool isHeldOver = ptp.state == Control::PtpState::Holdover;
+    std::string text = withoutPrefix(isConfirmed  ? LogLines::kLocked
+                                     : isHeldOver ? LogLines::kNoSync
+                                                  : LogLines::kUnconfirmed);
     if (ptp.grandmaster) {
-        text = withoutPrefix(LogLines::kLockedTo) + " " + forLog(*ptp.grandmaster, Control::kMaxTextBytes);
+        const std::string grandmaster = forLog(*ptp.grandmaster, Control::kMaxTextBytes);
+        text = isConfirmed ? withoutPrefix(LogLines::kLockedTo) + " " + grandmaster
+                           : text + LogLines::kFollowing + grandmaster;
     }
     if (ptp.isGrandmaster) {
         return text + LogLines::kViaThisMac + ", which is the grandmaster: domain " + std::to_string(ptp.domain) +
                " had none";
     }
-    if (ptp.state == Control::PtpState::Holdover) {
-        return text + ", but it gives no usable time now: the clock goes on at its last rate";
-    }
+    if (isHeldOver) return text;
     if (ptp.pathDelayNs) text += numberText(", path delay %.1f us", *ptp.pathDelayNs / 1000.0);
+    // The offset is from the driver's own idea of the time, so without a confirmed one it proves nothing
+    if (!isConfirmed) return text;
+    if (ptp.largestPossibleErrorNs) {
+        text += numberText(", largest possible error %.1f us", *ptp.largestPossibleErrorNs / 1000.0);
+    }
     if (ptp.offsetSamples) text += numberText(", offset %+.2f samples", *ptp.offsetSamples);
     return text;
 }

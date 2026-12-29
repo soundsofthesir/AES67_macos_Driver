@@ -3,7 +3,9 @@ import Foundation
 /// The clock as the toolbar names it
 enum ClockState: Equatable {
     case locked
-    case locking
+    /// PTP hears a clock, but isn't locked to it yet or its time isn't
+    /// confirmed. Or the device is about to follow a receive stream
+    case unlocked
     /// PTP is on, and no clock is there or it has gone
     case none
     /// PTP is on, but can't listen: its interface is down or its sockets are closed
@@ -22,7 +24,7 @@ enum ClockState: Equatable {
                 self = .off
                 return
             }
-            self = status.clock.stable ? .fromStream : .locking
+            self = status.clock.stable ? .fromStream : .unlocked
             return
         }
         // The rest of the message says nothing then
@@ -35,8 +37,8 @@ enum ClockState: Equatable {
             return
         }
         switch ptp.state {
-        case .locked: self = .locked
-        case .acquiring: self = ptp.grandmaster == nil ? .none : .locking
+        case .locked: self = ptp.timeConfirmed == false ? .unlocked : .locked
+        case .acquiring: self = ptp.grandmaster == nil ? .none : .unlocked
         case .holdover: self = .none
         case .other: return nil
         }
@@ -45,8 +47,7 @@ enum ClockState: Equatable {
     var text: String {
         switch self {
         case .locked: return localized("Locked")
-        case .locking: return localized("Locking")
-        case .none, .noNetwork: return localized("None")
+        case .unlocked, .none, .noNetwork: return localized("Unlocked")
         case .thisMac: return localized("This Mac")
         case .fromStream: return localized("From a stream")
         case .off: return localized("Off")
@@ -54,6 +55,9 @@ enum ClockState: Equatable {
     }
 
     var isBad: Bool { self == .none || self == .noNetwork }
+
+    /// The offset is from the driver's own idea of the time, so while that isn't confirmed it says nothing
+    var showsOffset: Bool { !isBad && self != .unlocked }
 
     /// In the menu, which has no bar to say why there is no clock
     var menuText: String { self == .noNetwork ? localized("No network") : text }

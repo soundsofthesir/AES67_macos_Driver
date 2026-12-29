@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <optional>
 #include <random>
@@ -158,6 +159,9 @@ public:
     Forgery forgery;
     NoisyDelayResps noisyDelayResps;
     std::optional<int8_t> logSyncInterval;  // what the Syncs say their interval is, if anything
+    // Told of each packet that the servo gets, as (t2, t1) and (t3, t4)
+    std::function<void(uint64_t, uint64_t)> onSync;
+    std::function<void(uint64_t, uint64_t)> onDelay;
 
     // Advance to `seconds`, exchanging Syncs at syncHz and Delay_Reqs at delayReqHz
     void runUntil(double seconds) {
@@ -205,6 +209,7 @@ public:
                              static_cast<uint64_t>(std::llround(off(noisyRng_)));
                     }
                     servo.onDelay(t3, t4, 0.0);
+                    if (onDelay) onDelay(t3, t4);
                 }
                 nextDelayNs_ += static_cast<uint64_t>(1e9 / delayReqHz);
             }
@@ -246,6 +251,7 @@ private:
     void deliverSync(uint64_t t2, uint64_t t1) {
         if (logSyncInterval) servo.setSyncInterval(*logSyncInterval);  // as the receiver does for each Sync
         servo.onSync(t2, t1, 0.0);
+        if (onSync) onSync(t2, t1);
     }
 
     bool inBurstSpell(uint64_t atNs) const {

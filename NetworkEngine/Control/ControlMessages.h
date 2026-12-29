@@ -42,8 +42,9 @@ inline constexpr int kProtocolMajor = 1;
 /// PtpStatus::networkInterface, fixedInterface and domainWithClock, StreamStatus's
 /// networkInterface, runningForMs and nextTryInMs, and
 /// ReceiveCounters::wrongFormat, the commands "add" and "remove", and
-/// DriverStatus::outputLatencySamples.
-inline constexpr int kProtocolMinor = 2;
+/// DriverStatus::outputLatencySamples. 3 added PtpStatus::timeConfirmed and
+/// largestPossibleErrorNs.
+inline constexpr int kProtocolMinor = 3;
 
 /// The AES67 device's custom Core Audio properties that hold the messages, each a CFString.
 inline constexpr uint32_t kInfoPropertySelector = 0x61657369;     ///< 'aesi'
@@ -85,7 +86,7 @@ struct ClockStatus {
 enum class PtpState { Acquiring, Locked, Holdover };
 
 struct PtpStatus {
-    PtpState state{PtpState::Acquiring};
+    PtpState state{PtpState::Acquiring};     ///< the servo's, which decides whether the clock follows PTP
     uint8_t domain{0};
     bool receiving{false};                   ///< its interface is up and its sockets are open
     std::optional<std::string> grandmaster;  ///< "00-1D-C1-FF-FE-D1-7B-F3"
@@ -105,6 +106,13 @@ struct PtpStatus {
     /// ptp.json names the interface. Without it PTP can move to another one, so
     /// the last networkInterface isn't surely the one that failed.
     bool fixedInterface{false};
+    /// The last packets confirm the servo's time (Ptp::TimeCheck). Only with
+    /// Locked; the Mac's own time as the grandmaster always is. Without it, apps
+    /// say "unlocked" and not "locked". None from a driver before 1.3.
+    std::optional<bool> timeConfirmed;
+    /// How far off the time can be, while timeConfirmed: Ptp::TimeCheck::largestErrorNs().
+    /// None with peer delay, and while this Mac is the grandmaster.
+    std::optional<double> largestPossibleErrorNs;
 };
 
 /// A packet that isn't in the stream's format. A packet doesn't say how many

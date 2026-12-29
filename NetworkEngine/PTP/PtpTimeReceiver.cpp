@@ -175,6 +175,7 @@ bool TimeReceiver::start() {
     ignoredDelayResps_ = 0;
     ignoredDelayRespLogNs_ = 0;
     ownMaster_.end();
+    timeCheck_.forget();
     counters_ = Status{};
     publish();
     return startThread();
@@ -210,6 +211,7 @@ bool TimeReceiver::reopen() {
     addresses_.forgetAddresses();
     route_.reset();
     servo_->holdover(nowNanos());
+    timeCheck_.forget();
     scheduleDelayRequest(nowNanos());
     publish();
     if (!startThread()) {
@@ -278,6 +280,8 @@ void TimeReceiver::publish() {
         s.generation = generationBase_ + servo_->generation();
         s.estimate = followedTime();
         s.pathDelayNs = servo_->pathDelayNs();
+        s.isTimeConfirmed = timeCheck_.isConfirmed();
+        s.largestErrorNs = timeCheck_.largestErrorNs();
     }
     if (config_.peerDelay && !ownMaster_.active()) {
         s.pathDelayNs = peerDelay_.delayNs().value_or(0.0);
@@ -295,6 +299,7 @@ void TimeReceiver::publish() {
     s.isGrandmaster = ownMaster_.active();
     if (s.isGrandmaster) {
         s.state = Servo::State::Locked;
+        s.isTimeConfirmed = true;
         s.estimate = ownMaster_.clock();
         s.master = ownMaster_.candidate(self_);
         s.grandmaster = self_.clock;
@@ -327,7 +332,9 @@ void TimeReceiver::run() {
             }
             servo_->tick(now);
             decideGrandmaster(now);
-            keepTime(now, hostTimeAsleepNanos());
+            const uint64_t asleep = hostTimeAsleepNanos();
+            keepTime(now, asleep);
+            checkTime(now, asleep);
             sendAsGrandmaster(now);
             sendDelayRequestIfDue(now);
             sendPeerDelayRequestIfDue(now);
@@ -638,6 +645,7 @@ void TimeReceiver::useSync(const SyncSample& sample) {
         return;
     }
     servo_->onSync(sample.hostReceiveNs, sample.preciseOriginNs, sample.correctionNs);
+    timeCheck_.onSync(sample.hostReceiveNs, sample.preciseOriginNs, sample.correctionNs);
     servoMaster_ = master_;
     servoGrandmaster_ = grandmaster_;
 }
@@ -824,12 +832,15 @@ void TimeReceiver::onDelayResp(const Message& message, uint32_t sourceAddress) {
     route_.answered();
     if (delayTimes_.fromKernel()) ++counters_.kernelSendTimes;
     const uint64_t now = nowNanos();
+    const uint64_t t3 = *delayTimes_.t3();
+    const uint64_t t4 = message.timestamp.totalNanoseconds();
+    const double correctionNs = message.header.correctionNanoseconds();
+    timeCheck_.onDelay(t3, t4, correctionNs);
     if (pathCheck_) {
         // Only judges whether the line can be kept: not a measurement yet
-        checkPathDelay(*delayTimes_.t3(), message.timestamp.totalNanoseconds(), message.header.correctionNanoseconds());
+        checkPathDelay(t3, t4, correctionNs);
         pathDelayMonitor_.restartRun();
-    } else if (!servo_->onDelay(*delayTimes_.t3(), message.timestamp.totalNanoseconds(),
-                                message.header.correctionNanoseconds())) {
+    } else if (!servo_->onDelay(t3, t4, correctionNs)) {
         ignoreDelayResp("implausible path delay");
         if (pathDelayMonitor_.implausible(now)) logPathDelay(now);
     } else if (!servo_->estimate() || servo_->pathDelayNs() <= 0.0) {
@@ -1047,6 +1058,25 @@ void TimeReceiver::keepTime(uint64_t nowNs, uint64_t asleepNs) {
         timeToKeep_.asReceiver(servo_->state(), generationBase_ + servo_->generation(), followedTime(), nowNs,
                                asleepNs);
     }
+}
+
+void TimeReceiver::checkTime(uint64_t nowNs, uint64_t asleepNs) {
+    // Host time stands still in sleep and the master's goes on: the packets from before it no longer fit
+    const bool hasSlept = asleepNs >= checkedAsleepNs_ + OwnMaster::kShortestSleepNs;
+    if (hasSlept) checkedAsleepNs_ = asleepNs;
+    // The servo has the time of master_. While pathCheck_ is set it still has another sender's
+    const bool isFollowing = master_ && servoMaster_ == master_;
+    if (hasSlept || !isFollowing) timeCheck_.forget();
+    if (!isFollowing) return;
+    TimeCheck::Following following;
+    following.state = servo_->state();
+    following.generation = servo_->generation();
+    following.time = servo_->estimate();
+    following.pathDelayNs = servo_->pathDelayNs();
+    following.usesPeerDelay = config_.peerDelay;
+    following.isLinkMeasured = peerDelay_.state() == PeerDelay::State::Measured && peerDelay_.delayNs();
+    following.logDelayReqInterval = logDelayInterval_;
+    timeCheck_.update(nowNs, following);
 }
 
 void TimeReceiver::followSleep(uint64_t asleepNs) {

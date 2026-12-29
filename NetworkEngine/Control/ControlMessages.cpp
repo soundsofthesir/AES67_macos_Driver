@@ -179,6 +179,8 @@ JsonValue toJSON(const PtpStatus& ptp) {
     addSentence("pathDelayReport", ptp.pathDelayReport);
     if (ptp.networkInterface) json.add("networkInterface", textValue(*ptp.networkInterface));
     json.add("fixedInterface", JsonValue::boolean(ptp.fixedInterface));
+    if (ptp.timeConfirmed) json.add("timeConfirmed", JsonValue::boolean(*ptp.timeConfirmed));
+    addIfFinite(json, "largestPossibleErrorNs", ptp.largestPossibleErrorNs);
     return json;
 }
 

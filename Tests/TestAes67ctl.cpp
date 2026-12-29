@@ -378,6 +378,16 @@ void testHealthyMac() {
     const auto findings = diagnose(healthy());
     CHECK(!hasFailure(findings), "no failure");
     CHECK(mentions(findings, Finding::Level::Ok, "en9 192.0.2.10"), "the address is shown");
+    for (const auto& finding : findings) CHECK(finding.text.rfind("PTP", 0) != 0, "nothing about PTP without a status");
+
+    Facts ptp = healthy();
+    ptp.ptpLock = "locked to grandmaster G, path delay 62.0 us";
+    CHECK(mentions(diagnose(ptp), Finding::Level::Ok, "PTP: " + ptp.ptpLock), "a lock is fine");
+    for (const char* lock : {"unlocked (time not confirmed), following grandmaster G", "unlocked (no master)"}) {
+        ptp.ptpLock = lock;
+        CHECK(!hasFailure(diagnose(ptp)) && mentions(diagnose(ptp), Finding::Level::Warn, std::string("PTP: ") + lock),
+              "a warning, as status exits with 0 too: " << lock);
+    }
 }
 
 void testProblems() {
@@ -810,8 +820,8 @@ void testPtpLog() {
     const std::string waiting = "2026-12-15 10:00:05.123" + prefix + "path delay: being measured, M answers Delay_Req\n";
     const std::string locked = "2026-12-15 10:00:10.123" + prefix + "locked to grandmaster G via M, path delay 62.0 us\n";
     const std::string stopped = "2026-12-15 11:00:00.123" + prefix + "path delay: not measured: M stopped\n";
-    const std::string lost = "2026-12-15 12:00:00.123" + prefix + "not locked (no master); PTP lets go of the clock\n";
-    const std::string acquiring = "2026-12-15 12:00:00.123" + prefix + "not locked (acquiring); PTP lets go of the clock\n";
+    const std::string lost = "2026-12-15 12:00:00.123" + prefix + "unlocked (no master); PTP lets go of the clock\n";
+    const std::string acquiring = "2026-12-15 12:00:00.123" + prefix + "unlocked (acquiring); PTP lets go of the clock\n";
 
     PtpLog log = parsePtpLog("Timestamp Ty Process[PID:TID]\n" + waiting + locked);
     CHECK(log.lock == "locked to grandmaster G via M, path delay 62.0 us", "the lock line (" << log.lock << ")");
@@ -822,16 +832,16 @@ void testPtpLog() {
           "the last path delay line wins (" << log.pathDelay << ")");
     CHECK(parsePtpLog(stopped + acquiring).pathDelay.rfind("not measured", 0) == 0, "kept while acquiring");
     log = parsePtpLog(waiting + locked + lost);
-    CHECK(log.lock.rfind("not locked (no master)", 0) == 0 && log.pathDelay.empty(), "gone with the master");
+    CHECK(log.lock.rfind("unlocked (no master)", 0) == 0 && log.pathDelay.empty(), "gone with the master");
     // #563: the interface went, with the lock and the master on it
-    const std::string gone = "2026-12-15 12:00:00.123" + prefix + "not locked (interface not usable); PTP lets go of the clock\n";
+    const std::string gone = "2026-12-15 12:00:00.123" + prefix + "unlocked (interface not usable); PTP lets go of the clock\n";
     log = parsePtpLog(waiting + locked + gone);
-    CHECK(log.lock == "not locked (interface not usable); PTP lets go of the clock" && log.pathDelay.empty(),
+    CHECK(log.lock == "unlocked (interface not usable); PTP lets go of the clock" && log.pathDelay.empty(),
           "gone with the interface (" << log.lock << ", " << log.pathDelay << ")");
     CHECK(parsePtpLog(gone + locked).lock.rfind("locked", 0) == 0, "until it locks again");
     // The interface is back, and no master is heard on it
-    const std::string back = "2026-12-15 12:05:00.123" + prefix + "not locked since interface 'en7' came back\n";
-    CHECK(parsePtpLog(locked + gone + back).lock == "not locked since interface 'en7' came back",
+    const std::string back = "2026-12-15 12:05:00.123" + prefix + "unlocked since interface 'en7' came back\n";
+    CHECK(parsePtpLog(locked + gone + back).lock == "unlocked since interface 'en7' came back",
           "or the interface is back (" << parsePtpLog(locked + gone + back).lock << ")");
     const std::string lockedToOther = "2026-12-15 13:00:00.123" + prefix + "locked to grandmaster G via N, path delay 9.0 us\n";
     CHECK(parsePtpLog(waiting + lockedToOther).pathDelay.empty(), "gone once locked to another master");
@@ -844,6 +854,24 @@ void testPtpLog() {
     const std::string other = "2026-12-15 13:00:00.123" + prefix + "path delay: being measured, N answers\n";
     CHECK(parsePtpLog(waiting + locked + other).pathDelay.rfind("being measured, N", 0) == 0,
           "a newer line about another master than the lock's is kept");
+
+    // The time from the master isn't confirmed: it is still the one that the driver follows
+    const std::string checking = "2026-12-15 13:30:00.123" + prefix +
+                                 "unlocked (time not confirmed), following grandmaster G via M, path delay 62.0 us\n";
+    log = parsePtpLog(waiting + locked + checking);
+    CHECK(log.lock == "unlocked (time not confirmed), following grandmaster G via M, path delay 62.0 us" &&
+              log.pathDelay.rfind("being measured, M", 0) == 0,
+          "unlocked, with the path delay line of its master (" << log.lock << ", " << log.pathDelay << ")");
+    CHECK(parsePtpLog(waiting + "2026-12-15 13:30:00.123" + prefix +
+                      "unlocked (time not confirmed), following grandmaster G via N, path delay 9.0 us\n").pathDelay.empty(),
+          "gone once it follows another master");
+    CHECK(parsePtpLog(checking + locked).lock.rfind("locked", 0) == 0, "until the time is confirmed again");
+
+    // Drivers before that check wrote "not locked"
+    const std::string older = "2026-12-15 12:00:00.123" + prefix + "not locked (no master); PTP lets go of the clock\n";
+    log = parsePtpLog(waiting + locked + older);
+    CHECK(log.lock == "unlocked (no master); PTP lets go of the clock" && log.pathDelay.empty(),
+          "an older driver's line reads the same (" << log.lock << ", " << log.pathDelay << ")");
 
     // #321: another domain has a master and ours has none
     const std::string hint = "2026-12-15 14:00:00.123" + prefix + "no master on domain 0; Announces on domain 1 from grandmaster G\n";
@@ -892,6 +920,7 @@ void testPtpLog() {
           "the ignored grandmaster and the time (" << log.ignored << ")");
     CHECK(parsePtpLog(ignoring + locked).ignored.empty() && parsePtpLog(locked + ignoring).ignored.empty(),
           "left out while locked");
+    CHECK(parsePtpLog(ignoring + checking).ignored.empty(), "and while the time is checked, as there is a master");
     CHECK(!parsePtpLog(ignoring + locked + lost).ignored.empty(), "back when the lock is lost, as it is logged only once");
     CHECK(parsePtpLog("").lock.empty() && parsePtpLog("").pathDelay.empty(), "nothing logged: nothing");
 }
@@ -911,10 +940,13 @@ void testPtpLogPredicate() {
     using Change = Ptp::SendFailures::Change;
     const std::vector<std::string> messages{
         Ptp::LogLines::kLockedTo,
+        Ptp::LogLines::kUnconfirmed,
+        Ptp::LogLines::kNoSync,
         Ptp::LogLines::kNoMaster,
         Ptp::LogLines::kAcquiring,
         Ptp::LogLines::kInterfaceNotUsable,
-        Ptp::LogLines::kNotLockedSince,
+        Ptp::LogLines::kUnlockedSince,
+        Ptp::LogLines::kNotLocked,
         Ptp::LogLines::kOff,
         Ptp::LogLines::kServoWindow,
         Ptp::LogLines::kCannotStart,
@@ -944,10 +976,24 @@ void testDriverLogLines() {
         readClockLog(log, driver);
         return driver.isLocked;
     };
-    CHECK(lockedGrandmaster(parsePtpLog(locked).lock) == "G" && isLocked(locked) == true, "a lock");
+    CHECK(followedGrandmaster(parsePtpLog(locked).lock) == "G" && isLocked(locked) == true, "a lock");
+    const std::string checked = prefix + LogLines::kUnconfirmed + LogLines::kFollowing + "G via M, path delay 62.0 us\n";
+    const std::string held = prefix + LogLines::kNoSync + LogLines::kFollowing + "G\n";
+    for (const std::string& line : {checked, held}) {
+        DriverNow driver;
+        readClockLog(locked + line, driver);
+        CHECK(followedGrandmaster(parsePtpLog(locked + line).lock) == "G" && driver.isLocked == false && driver.isFollowing,
+              "follows it, but isn't locked: " << line);
+        readClockLog(locked, driver);
+        CHECK(driver.isLocked == true && driver.isFollowing, "locked again");
+        for (const char* words : {LogLines::kNoMaster, LogLines::kNotLocked, LogLines::kServoWindow}) {
+            readClockLog(line + prefix + words + "\n", driver);
+            CHECK(driver.isLocked == false && !driver.isFollowing, "and follows none after: " << words);
+        }
+    }
     CHECK(!isOwnGrandmaster(parsePtpLog(locked).lock) && isOwnGrandmaster(parsePtpLog(ours).lock), "this Mac's own");
     for (const char* words : {LogLines::kNoMaster, LogLines::kAcquiring, LogLines::kInterfaceNotUsable,
-                              LogLines::kNotLockedSince}) {
+                              LogLines::kUnlockedSince}) {
         const std::string lost = locked + prefix + words + "\n";
         CHECK(LogLines::kPrefix + parsePtpLog(lost).lock == words && isLocked(lost) == false, "no lock: " << words);
     }
@@ -1014,9 +1060,9 @@ void testLockText() {
           "until a later line shows that it started");
     // The driver logs this when a start works after one that failed
     const std::string delay = "2026-12-15 11:00:00.123 Df x PTP: path delay: being measured, M answers Delay_Req\n";
-    log = parsePtpLog(delay + failed + "2026-12-15 12:01:00.123 Df x PTP: not locked since PTP started on 'en9'\n");
+    log = parsePtpLog(delay + failed + "2026-12-15 12:01:00.123 Df x PTP: unlocked since PTP started on 'en9'\n");
     CHECK(log.cannotStart.empty() && log.pathDelay.empty() &&
-              lockText(log, {}) == "not locked since PTP started on 'en9'",
+              lockText(log, {}) == "unlocked since PTP started on 'en9'",
           "or that it started without a master: " << lockText(log, {}) << ", " << log.cannotStart << log.pathDelay);
 }
 
@@ -1029,7 +1075,7 @@ void testLostLockLine() {
     const std::string started = prefix + "servo window 64 s, lock threshold 100000 ns, holdover limit 60 s\n";
     const std::string delay = prefix + "path delay: being measured, M answers Delay_Req\n";
     const std::string locked = prefix + "locked to grandmaster G via M, path delay 62.0 us\n";
-    const std::string lost = prefix + "not locked (no master); PTP lets go of the clock\n";
+    const std::string lost = prefix + "unlocked (no master); PTP lets go of the clock\n";
     const std::string none = "no lock since coreaudiod started";
     const std::string unknown = "lock unknown: the log no longer has the driver's start or a lock";
     const auto textFor = [](const std::string& lines, seconds sinceStart, const std::string& fileProblem = "") {
@@ -1043,7 +1089,7 @@ void testLostLockLine() {
           "the log goes back to the start: there was no lock");
     CHECK(textFor(prefix + "off (no ptp.json)\n", hours(500)) == none, "PTP was off from the start");
     CHECK(textFor("", hours(500), "no ptp.json now") == none + "; no ptp.json now", "nor can there be one now");
-    CHECK(textFor(locked, hours(500)).rfind("locked to", 0) == 0 && textFor(lost, hours(500)).rfind("not locked", 0) == 0,
+    CHECK(textFor(locked, hours(500)).rfind("locked to", 0) == 0 && textFor(lost, hours(500)).rfind("unlocked", 0) == 0,
           "a line about the lock counts");
     CHECK(lockText(ptpLogFrom(0, "", hours(500)), {ClockSourceSetting::Kind::Mac, {}}).rfind("off: ", 0) == 0,
           "as does clockSource");
@@ -1103,8 +1149,8 @@ void testFailedSends() {
     CHECK(!parsePtpLog(fails + ours).sendFailure.empty(), "in either order");
     CHECK(parsePtpLog(ours + fails + works).sendFailure.empty(), "gone when it is over");
     CHECK(!parsePtpLog(ours + fails + works + fails).sendFailure.empty(), "and back with the next failure");
-    for (const std::string other : {"locked to grandmaster H via M, path delay 62.0 us", "not locked (acquiring)",
-                                    "not locked (interface not usable); PTP lets go of the clock"}) {
+    for (const std::string other : {"locked to grandmaster H via M, path delay 62.0 us", "unlocked (acquiring)",
+                                    "unlocked (interface not usable); PTP lets go of the clock"}) {
         CHECK(parsePtpLog(ours + fails + prefix + other + "\n").sendFailure.empty(), "gone with the role: " << other);
     }
     // An older driver never logged the end, so its line says nothing about now
@@ -1163,12 +1209,12 @@ void testNoLockAdvice() {
           "no master, or one whose Syncs don't arrive, as that leaves no line either: " << text);
     CHECK(has(text, "try this Mac: " + takeOver + "\n"), "the command comes right after it and ends its line: " << text);
     CHECK(text.find("in one of your devices") < text.find("try this Mac"), "a device comes first, this Mac last: " << text);
-    CHECK(advice(prefix + "not locked (no master); PTP lets go of the clock\n") == text, "the same for one that went");
+    CHECK(advice(prefix + "unlocked (no master); PTP lets go of the clock\n") == text, "the same for one that went");
 
     const std::string delay = prefix + "path delay: M has not answered any of 4 Delay_Req\n";
     text = advice(delay);
     CHECK(has(text, "has heard a PTP master") && !has(text, noMaster) && !has(text, takeOver), "not locked yet: " << text);
-    CHECK(advice(prefix + "not locked (acquiring); PTP lets go of the clock\n") == text, "also after a lost lock");
+    CHECK(advice(prefix + "unlocked (acquiring); PTP lets go of the clock\n") == text, "also after a lost lock");
 
     const std::string other = prefix + "no master on domain 0; Announces on domain 12 from grandmaster G, and on 2 more domains\n";
     text = advice(other);
@@ -1216,7 +1262,26 @@ void testNoLockAdvice() {
           "but the master on another domain is still named (#602): " << advice(other + ours));
     settings.grandmaster = false;
     CHECK(advice(prefix + "locked to grandmaster G via M, path delay 62.0 us\n").empty(), "nor once locked");
-    CHECK(advice(prefix + "not locked (interface not usable); PTP lets go of the clock\n").empty(),
+    CHECK(advice(prefix + "unlocked (no Sync now), following grandmaster G\n").empty(), "nor when its Syncs stop then");
+
+    // Setup waited the whole time then, and the lock row alone doesn't say why
+    const auto unconfirmed = [&](const std::string& pathDelay) {
+        return prefix + "unlocked (time not confirmed), following grandmaster G via M, path delay " + pathDelay + " us\n";
+    };
+    const std::string waited = "PTP's time wasn't confirmed within 30 seconds, most likely because ";
+    const std::string noAnswer = waited + "the driver gets no answer that it can use from the master to its Delay_Req";
+    const std::string tooSoon =
+        waited + "the packets haven't fitted it for long enough, so run aes67ctl status again in a minute";
+    CHECK(advice(delay + unconfirmed("0.0")) == noAnswer, "a master that never answers: " << advice(delay + unconfirmed("0.0")));
+    CHECK(advice(unconfirmed("0.0")) == noAnswer, "also without a line about the path delay");
+    const std::string measured = prefix + "path delay: being measured, M answers Delay_Req\n";
+    CHECK(advice(measured + unconfirmed("62.0")) == tooSoon, "one that does: " << advice(measured + unconfirmed("62.0")));
+    settings.peerDelay = true;
+    CHECK(advice(unconfirmed("0.0")) == waited + "the device at the other end of the cable doesn't answer the driver's Pdelay_Req",
+          "peerDelay, and nothing answers: " << advice(unconfirmed("0.0")));
+    CHECK(advice(unconfirmed("0.4")) == tooSoon, "peerDelay, and the link is measured: " << advice(unconfirmed("0.4")));
+    settings.peerDelay = false;
+    CHECK(advice(prefix + "unlocked (interface not usable); PTP lets go of the clock\n").empty(),
           "nor without the interface, where no master can be heard");
     CHECK(noLockAdvice(ptpLogFrom(77, ""), settings, kFile, "").empty(), "nor if the log can't be read");
 }
@@ -1387,9 +1452,9 @@ void testPlayCheckPtp() {
     own.otherRefClocks = {"ntp=192.0.2.1"};
     check(own, mac, "PTP: its clock (ntp=192.0.2.1) can't be checked");
 
-    CHECK(lockedGrandmaster(std::string("locked to grandmaster ") + kOurMaster + " via M, path delay 62.0 us") == kOurMaster,
+    CHECK(followedGrandmaster(std::string("locked to grandmaster ") + kOurMaster + " via M, path delay 62.0 us") == kOurMaster,
           "the grandmaster is read from the lock line");
-    CHECK(lockedGrandmaster("not locked (no master); PTP lets go of the clock").empty() && lockedGrandmaster("").empty(),
+    CHECK(followedGrandmaster("unlocked (no master); PTP lets go of the clock").empty() && followedGrandmaster("").empty(),
           "and is empty without a lock");
 }
 
@@ -2900,7 +2965,7 @@ void testClockLog() {
     const std::string prefix = "2026-12-23 15:08:16.123 Df coreaudiod[1:2] [com.aes67driver:general] ";
     const std::string follows = prefix + grandmasterLogLine(SdpPtpClock{"IEEE1588-2008", kGrandmaster, 3}) + "\n";
     const std::string locked = prefix + "PTP: locked to grandmaster AC-DE-48-FF-FE-00-11-22 via X, path delay 1.0 us\n";
-    const std::string notLocked = prefix + "PTP: not locked (no master); PTP lets go of the clock\n";
+    const std::string notLocked = prefix + "PTP: unlocked (no master); PTP lets go of the clock\n";
     const auto read = [](const std::string& log) {
         DriverNow driver;
         readClockLog(log, driver);
@@ -2923,6 +2988,12 @@ void testClockLog() {
           "the announced one counts, not the one in the lock line");
     driver = read(locked + follows + notLocked);
     CHECK(driver.isLocked == false && driver.grandmaster, "a short loss of lock keeps it");
+    const std::string checking = prefix + "PTP: unlocked (time not confirmed), following grandmaster "
+                                          "AC-DE-48-FF-FE-00-11-22 via X, path delay 1.0 us\n";
+    driver = read(locked + follows + checking);
+    CHECK(driver.isClockKnown && driver.isLocked == false && driver.isFollowing && driver.grandmaster,
+          "a time that isn't confirmed keeps it too");
+    CHECK(!read(checking).isClockKnown, "but doesn't name the announced one");
     // #613: both lines again a day later, and only those are still in the log
     const std::string repeated =
         prefix + grandmasterLogLine(SdpPtpClock{"IEEE1588-2008", kGrandmaster, 3}, true) + "\n";
@@ -2964,6 +3035,7 @@ DriverNow lockedDriver() {
     driver.isLogReadable = true;
     driver.isClockKnown = true;
     driver.isLocked = true;
+    driver.isFollowing = true;
     driver.grandmaster = SdpPtpClock{"IEEE1588-2008", kGrandmaster, 0};
     return driver;
 }
@@ -2992,12 +3064,19 @@ void testPrintSdp() {
           "a unicast stream too, got: " << unicast.out << unicast.err);
 
     DriverNow driver = lockedDriver();
-    driver.isLocked = false;
+    driver.isLocked = driver.isFollowing = false;
     SdpRun run = runSdp("Desk", streams, driver);
-    CHECK(run.status == 0 && has(run.out, kGrandmaster) && has(run.err, "PTP isn't locked now"), "got: " << run.err);
+    CHECK(run.status == 0 && has(run.out, kGrandmaster) && has(run.err, "PTP is unlocked now. The description names the last grandmaster"),
+          "got: " << run.err);
+    driver.isFollowing = true;
+    run = runSdp("Desk", streams, driver);
+    CHECK(run.status == 0 && has(run.out, kGrandmaster) && has(run.err, "PTP is unlocked now. The driver follows the") &&
+              !has(run.err, "the last grandmaster"),
+          "got: " << run.err);
+    driver.isFollowing = false;
     driver.isLocked.reset();
     run = runSdp("Desk", streams, driver);
-    CHECK(run.status == 0 && has(run.out, kGrandmaster) && !has(run.err, "PTP isn't locked") &&
+    CHECK(run.status == 0 && has(run.out, kGrandmaster) && !has(run.err, "PTP is unlocked") &&
               has(run.err, "the log doesn't say whether PTP is locked now"),
           "got: " << run.err);
     driver.grandmaster.reset();
@@ -3026,7 +3105,7 @@ void testSdpFollowsTheChosenAddress() {
     const auto runWith = [](const std::string& setting) {
         DriverNow driver = lockedDriver();
         driver.grandmaster.reset();  // so that the description has the MAC address
-        driver.isLocked = false;
+        driver.isLocked = driver.isFollowing = false;
         const SdpSources sources{[driver] { return driver; }, NetworkInterfaceDetection::resolveIPv4Address,
                                  NetworkInterfaceDetection::getMACAddressForIPAddress};
         Args args;
@@ -3118,10 +3197,12 @@ void testSdpRefusals() {
     CHECK(!has(noStart.err, "sudo"), "sudo doesn't help there, got: " << noStart.err);
     driver = lockedDriver();
     driver.grandmaster.reset();
-    driver.isLocked = driver.isClockKnown = false;
+    driver.isLocked = driver.isFollowing = driver.isClockKnown = false;
     refused(runSdp("Desk", streams, driver), "the log has no PTP line since Core Audio started");
     driver = lockedDriver();
     driver.grandmaster.reset();
+    refused(runSdp("Desk", streams, driver), "doesn't say which grandmaster");
+    driver.isLocked = false;
     refused(runSdp("Desk", streams, driver), "doesn't say which grandmaster");
 }
 

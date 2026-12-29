@@ -105,6 +105,7 @@ public:
     }
     const PortIdentity& identity() const { return identity_; }
     void setAnswering(bool answering) { answering_ = answering; }  // false: counts Delay_Req, answers none
+    void setAnswerError(int64_t ns) { answerErrorNs_ = ns; }  // how much too late it says that a Delay_Req came
     void stopSyncs() { sendingSyncs_ = false; }  // keeps announcing and answering Delay_Req
     uint64_t multicastDelayRequests() const { return multicastRequests_.load(); }
     uint64_t unicastDelayRequests() const { return unicastRequests_.load(); }
@@ -273,7 +274,7 @@ private:
             (unicast ? unicastRequests_ : multicastRequests_).fetch_add(1);
             if (!answering_ || (!unicast && !s_.answerMulticast)) continue;
             if (unicast && !s_.answerUnicast) continue;  // as if the answer went to another process
-            const uint64_t t4 = clockAt(HostTimebase::current().ticksToNanos(ticks));
+            const uint64_t t4 = clockAt(HostTimebase::current().ticksToNanos(ticks)) + static_cast<uint64_t>(answerErrorNs_);
             // The correction field carries part of t4: t4 = receive - correction
             const int64_t c = s_.delayRespCorrectionNs;
             const auto resp = buildDelayResp(identity_, s_.domain, m->header.sequenceId, s_.logDelayReqInterval,
@@ -336,6 +337,7 @@ private:
     std::atomic<bool> running_{true};
     std::atomic<bool> sendingSyncs_{true};
     std::atomic<bool> answering_{true};
+    std::atomic<int64_t> answerErrorNs_{0};
     std::thread thread_;
 };
 

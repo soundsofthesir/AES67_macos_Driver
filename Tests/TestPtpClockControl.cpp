@@ -10,6 +10,7 @@
 
 #include "../NetworkEngine/Clock/AnnouncedGrandmaster.h"
 #include "../NetworkEngine/Clock/LockLineRepeat.h"
+#include "../NetworkEngine/Clock/LockWordLog.h"
 #include "../NetworkEngine/Clock/PtpClockControl.h"
 #include "../NetworkEngine/Clock/TimelineRestart.h"
 #include "../NetworkEngine/PTP/PtpOwnMaster.h"
@@ -562,6 +563,49 @@ void testLockLinesAreDueOnceADay() {
     CHECK(line.isDue(true, start + hours(49)), "and ends a day later");
 }
 
+void testTheLogFollowsTheLockWord() {
+    std::cout << "Changes between \"locked\" and \"unlocked\" are logged, but not without limit" << std::endl;
+    using std::chrono::seconds;
+    const LockWordLog::Time start{std::chrono::hours(1000)};
+    LockWordLog log;
+    const auto say = [&](LockWord word, int at, uint32_t generation = 1) {
+        const bool isDue = log.isDue(word, generation, start + seconds(at));
+        if (isDue) log.logged(word, generation, start + seconds(at));
+        return isDue;
+    };
+    CHECK(say(LockWord::Unconfirmed, 0) && !say(LockWord::Unconfirmed, 1), "the first word, once");
+    CHECK(say(LockWord::Locked, 8) && !say(LockWord::Locked, 9), "locked, once");
+    CHECK(say(LockWord::Unconfirmed, 10), "a doubt at once");
+    CHECK(!say(LockWord::Locked, 20) && !say(LockWord::Locked, 67), "locked again not within a minute of the last time");
+    CHECK(say(LockWord::Locked, 68), "but then");
+    CHECK(say(LockWord::Unconfirmed, 70) && say(LockWord::Locked, 80, 2), "and at once on a new timeline");
+
+    CHECK(say(LockWord::NoSync, 200, 2), "no Sync after locked, at once");
+    CHECK(!say(LockWord::Unconfirmed, 210, 2), "another reason not within a minute of the last line");
+    CHECK(say(LockWord::Locked, 218, 2), "which locked doesn't wait for");
+    CHECK(say(LockWord::Unconfirmed, 300, 2) && !say(LockWord::NoSync, 359, 2) && say(LockWord::NoSync, 360, 2),
+          "but a reason that lasts is logged after a minute");
+    CHECK(!say(LockWord::Locked, 419, 2) && say(LockWord::Locked, 420, 2), "and then locked waits a minute too");
+
+    int lines = 0;
+    for (int at = 500; at < 4100; ++at) lines += say(at % 2 == 0 ? LockWord::Locked : LockWord::Unconfirmed, at, 2);
+    CHECK(lines > 2 && lines <= 122, "a word that changes every second for an hour: " << lines << " lines");
+    lines = 0;
+    for (int at = 4200; at < 7800; ++at) {
+        for (const LockWord word : {LockWord::NoSync, LockWord::Unconfirmed, LockWord::Locked, LockWord::Unconfirmed}) {
+            lines += say(word, at, 2);
+        }
+    }
+    CHECK(lines > 2 && lines <= 122, "nor more when the reason changes as often: " << lines << " lines");
+    lines = 0;
+    for (int at = 7900; at < 11500; ++at) {
+        const LockWord reason = at / 60 % 2 == 0 ? LockWord::NoSync : LockWord::Unconfirmed;
+        lines += say(reason, at, 2);
+        lines += say(LockWord::Locked, at, 2);
+    }
+    CHECK(lines > 2 && lines <= 122, "nor when it changes each minute: " << lines << " lines");
+}
+
 } // namespace
 
 int main() {
@@ -588,6 +632,7 @@ int main() {
     testTheOwnTimeAfterSleep();
     testOneNewOffsetAfterSleepAsGrandmaster();
     testLockLinesAreDueOnceADay();
+    testTheLogFollowsTheLockWord();
 
     std::cout << "\nPTP clock control: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;
     return checksFailed == 0 ? 0 : 1;

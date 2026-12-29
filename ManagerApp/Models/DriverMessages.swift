@@ -74,6 +74,11 @@ enum DriverMessage {
         /// Whether the settings name the interface. If not, PTP can move to
         /// another one. Nil from a driver before protocol 1.2.
         var fixedInterface: Bool?
+        /// Whether the last packets confirm the time. Nil from a driver before
+        /// protocol 1.3, which doesn't check it.
+        var timeConfirmed: Bool?
+        /// Nil while the time isn't confirmed, and if the driver can't tell
+        var largestPossibleErrorNs: Double?
     }
 
     struct StreamStatus: Decodable, Equatable {

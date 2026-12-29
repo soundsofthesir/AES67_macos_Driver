@@ -67,7 +67,6 @@ constexpr int kOk = 0;
 constexpr int kFailed = 1;
 constexpr int kUsage = 2;
 constexpr auto kDeviceTimeout = std::chrono::seconds(15);
-constexpr auto kLockTimeout = std::chrono::seconds(30);
 constexpr auto kFileLockWait = std::chrono::seconds(10);  // several commands may be waiting in line
 constexpr auto kProbeTime = std::chrono::milliseconds(2000);
 constexpr size_t kMaxErrorText = 256;  // of an error that quotes a file
@@ -595,6 +594,9 @@ int doctor(const Args& args) {
     facts.autoRoutes = autoRoutes(entries, interfaceFor);
     facts.hasEnabledSend = Setup::hasEnabledSend(entries);
     if (facts.hasEnabledSend) facts.keepAlive = keepAliveState();
+    // Only by the driver's own status: a line in the log can be hours old
+    const LiveAnswer answer = liveStatus();
+    if (answer.live && answer.live->status.ptp) facts.ptpLock = ptpFromDriver(answer.live->status, {}).lock;
     auto findings = diagnose(facts);
     addFileFindings(findings, ptpPath(), Ptp::Settings::kMaxFileBytes, "status", ptpProblem.str());
     addFileFindings(findings, streamsPath(), StreamConfigManager::kMaxFileBytes, "keepalive", streamsProblem.str());

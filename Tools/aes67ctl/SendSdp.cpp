@@ -113,9 +113,9 @@ std::string unknownClockReason(const DriverNow& driver) {
         return "can't read the driver's log, which says what clock it follows. Try with sudo";
     }
     // Also with a driver from before it logged the grandmaster it announces
-    if (driver.isLocked.value_or(false) && !driver.grandmaster) {
-        return "PTP is locked, but the log doesn't say which grandmaster the driver announces. Try again in a few "
-               "seconds, and if it stays so, restart Core Audio with sudo aes67ctl restart";
+    if (driver.isFollowing && !driver.grandmaster) {
+        return "PTP follows a grandmaster, but the log doesn't say which grandmaster the driver announces. Try again "
+               "in a few seconds, and if it stays so, restart Core Audio with sudo aes67ctl restart";
     }
     if (!driver.isClockKnown) {
         return "the log has no PTP line since Core Audio started that says whether the driver follows a grandmaster. "
@@ -152,14 +152,17 @@ void readClockLog(const std::string& logShowOutput, DriverNow& driver) {
             // The driver starts without PTP, or with PTP and no grandmaster yet
             driver.grandmaster.reset();
             driver.isLocked = false;
+            driver.isFollowing = false;
             driver.isClockKnown = true;
-        } else if (has(Ptp::LogLines::kLocked)) {
-            driver.isLocked = true;
+        } else if (has(Ptp::LogLines::kLocked) || has(Ptp::LogLines::kUnconfirmed) || has(Ptp::LogLines::kNoSync)) {
+            driver.isLocked = has(Ptp::LogLines::kLocked);
+            driver.isFollowing = true;
             // The line that names the announced grandmaster comes after this one
             if (!driver.grandmaster) driver.isClockKnown = false;
-        } else if (has(Ptp::LogLines::kNotLocked)) {
+        } else if (has(Ptp::LogLines::kUnlocked) || has(Ptp::LogLines::kNotLocked)) {
             // The driver may go on announcing a grandmaster, so this doesn't say that there is none
             driver.isLocked = false;
+            driver.isFollowing = false;
         }
     }
 }
@@ -238,8 +241,11 @@ int printSdp(const Args& args, const std::vector<SavedStreamEntry>& streams, con
     } else if (!driver.isLocked) {
         err << "warning: the log doesn't say whether PTP is locked now. The description names the grandmaster that "
                "the driver announces" << std::endl;
+    } else if (!*driver.isLocked && driver.isFollowing) {
+        err << "warning: PTP is unlocked now. The driver follows the grandmaster in the description, but its time isn't "
+               "confirmed" << std::endl;
     } else if (!*driver.isLocked) {
-        err << "warning: PTP isn't locked now. The description names the last grandmaster, as the driver's own "
+        err << "warning: PTP is unlocked now. The description names the last grandmaster, as the driver's own "
                "announcement still does" << std::endl;
     }
     if (text != description) {

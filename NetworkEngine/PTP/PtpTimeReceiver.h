@@ -17,6 +17,7 @@
 #include "PtpSilence.h"
 #include "PtpSocket.h"
 #include "PtpSyncPairer.h"
+#include "PtpTimeCheck.h"
 #include "PtpTimeToKeep.h"
 #include <atomic>
 #include <cstddef>
@@ -221,6 +222,11 @@ struct PathCheck {
 /// of the same grandmaster: without a Delay_Req nothing shows how far its time
 /// can be above the line.
 ///
+/// Beside the servo's state the status says whether the last packets confirm its
+/// time (TimeCheck). That gets the same packets as the servo and changes nothing
+/// in it. While another sender's time is still being measured, after the Mac has
+/// slept, and after the sockets were opened again, the time isn't confirmed.
+///
 /// One thread does all the work; status() may be called from any thread.
 class TimeReceiver {
 public:
@@ -250,6 +256,7 @@ public:
         uint8_t dscp{kDscpPtp};            // on both sockets' packets
         std::optional<ClockIdentity> identity;  // default: from the interface's MAC address
         Servo::Config servo;
+        TimeCheck::Config timeCheck;
         BestMaster::Config bestMaster;     // domain and self are set from the fields above
     };
 
@@ -263,6 +270,8 @@ public:
         std::optional<ClockIdentity> grandmaster;
         bool isGrandmaster{false};  // this Mac is the grandmaster: master, grandmaster and estimate are its own
         double pathDelayNs{0.0};  // with peerDelay, that of the link to the neighbour
+        bool isTimeConfirmed{false};  // TimeCheck::isConfirmed(), only while Locked. This Mac's own time always is
+        std::optional<double> largestErrorNs;  // TimeCheck::largestErrorNs()
         uint64_t syncs{0};
         uint64_t followUps{0};
         uint64_t delayRequests{0};
@@ -395,6 +404,7 @@ private:
     void decideGrandmaster(uint64_t nowNs);
     void followSleep(uint64_t asleepNs);
     void keepTime(uint64_t nowNs, uint64_t asleepNs);
+    void checkTime(uint64_t nowNs, uint64_t asleepNs);
     std::optional<Servo::Estimate> followedTime() const;
     void sendAsGrandmaster(uint64_t nowNs);
     bool sendToGroup(Socket& socket, uint16_t port, const std::vector<uint8_t>& bytes,
@@ -488,6 +498,8 @@ private:
     OtherDomains otherDomains_{nanos(config_.otherDomainAfterSeconds)};
     OwnMaster ownMaster_{config_.logAnnounceInterval};
     TimeToKeep timeToKeep_{nanos(config_.servo.windowSeconds)};
+    TimeCheck timeCheck_{config_.timeCheck};
+    uint64_t checkedAsleepNs_{0};  // the Mac's sleep that timeCheck_ knows of
     uint64_t lastAnnounceNs_{0};  // the last one on our domain, or when the sockets were opened
     uint16_t announceSequence_{0};
     uint16_t syncSequence_{0};

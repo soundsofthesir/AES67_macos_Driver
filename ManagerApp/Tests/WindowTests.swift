@@ -184,38 +184,54 @@ private func testClockTexts() {
         let fault = NetworkFault(data)
         return [data.clockState?.text ?? "nil", fault?.text, fault?.detail].compactMap { $0 }.joined(separator: " | ")
     }
-    expectEqual(clock(ptp()), "Locked", "locked")
-    expectEqual(clock(ptp(.acquiring)), "Locking", "a clock is there")
-    expectEqual(clock(noClock), "None | No clock on domain 0. | Domain 3 has one.", "clock on another domain")
-    expectEqual(clock(ptp(.acquiring, domain: 7, grandmaster: nil)), "None | No clock on domain 7.", "no clock at all")
-    expectEqual(clock(ptp(.holdover)), "None | No clock on domain 0.", "the clock has gone")
+    expectEqual(clock(ptp()), "Locked", "locked, from a driver that doesn't check the time")
+    var confirmed = ptp()
+    confirmed.timeConfirmed = true
+    expectEqual(clock(confirmed), "Locked", "locked, and the time is confirmed")
+    expectEqual(clock(unconfirmedClock), "Unlocked", "the time isn't confirmed, which is no fault")
+    var thisMac = ptp(isGrandmaster: true)
+    thisMac.timeConfirmed = true
+    expectEqual(clock(thisMac), "This Mac", "this Mac is the clock and says so")
+    expectEqual(clock(ptp(.acquiring)), "Unlocked", "a clock is there")
+    expectEqual(clock(noClock), "Unlocked | No clock on domain 0. | Domain 3 has one.", "clock on another domain")
+    expectEqual(clock(ptp(.acquiring, domain: 7, grandmaster: nil)), "Unlocked | No clock on domain 7.", "no clock at all")
+    var gone = ptp(.holdover)
+    expectEqual(clock(gone), "Unlocked | No clock on domain 0.", "the clock has gone, from an older driver")
+    gone.timeConfirmed = false
+    expectEqual(clock(gone), "Unlocked | No clock on domain 0.", "the clock has gone")
     expectEqual(clock(ptp(.acquiring, grandmaster: nil,
         otherDomain: "no master on domain 0; no more Announces on other domains")),
-                "None | No clock on domain 0.", "the other domain has gone too")
+                "Unlocked | No clock on domain 0.", "the other domain has gone too")
     expectEqual(clock(ptp(isGrandmaster: true)), "This Mac", "this Mac is the clock")
     expectEqual(clock(ptp(.other)), "nil", "state of a newer driver")
     expectEqual(clock(nil, .internal), "Off", "PTP is off")
     expectEqual(clock(nil, .stream), "From a stream", "a stream sets the rate")
-    expectEqual(clock(nil, .stream, isStable: false), "Locking", "not yet")
+    expectEqual(clock(nil, .stream, isStable: false), "Unlocked", "not yet")
     expectTrue(NetworkFault(nil) == nil, "no status")
 
-    expectEqual(clock(noNetwork), "None | PTP can't use the network.", "PTP can't listen")
+    func showsOffset(_ ptp: DriverMessage.Ptp) -> Bool? { driverData([], ptp: ptp).clockState?.showsOffset }
+    expectTrue(showsOffset(confirmed) == true && showsOffset(thisMac) == true, "a graph of the offset while locked")
+    expectTrue(showsOffset(ptp()) == true, "also from a driver that doesn't check the time")
+    expectTrue(showsOffset(unconfirmedClock) == false && showsOffset(ptp(.acquiring)) == false, "none while unlocked")
+    expectTrue(showsOffset(noClock) == false && showsOffset(noNetwork) == false, "nor without a clock")
+
+    expectEqual(clock(noNetwork), "Unlocked | PTP can't use the network.", "PTP can't listen")
     expectEqual(ClockState.noNetwork.menuText, "No network", "the same in the menu")
 
     // Just after the driver started
     for ptp in [noClock, noNetwork] {
         expectEqual(clock(ptp, loadSeenAt: situationTime.addingTimeInterval(-7)), "nil", "not known yet")
-        expectTrue(clock(ptp, loadSeenAt: situationTime.addingTimeInterval(-9)).hasPrefix("None | "), "known by now")
-        expectTrue(clock(ptp, loadSeenAt: situationTime.addingTimeInterval(3600)).hasPrefix("None | "), "clock set back")
+        expectTrue(clock(ptp, loadSeenAt: situationTime.addingTimeInterval(-9)).hasPrefix("Unlocked | "), "known by now")
+        expectTrue(clock(ptp, loadSeenAt: situationTime.addingTimeInterval(3600)).hasPrefix("Unlocked | "), "clock set back")
     }
     expectEqual(clock(ptp(), loadSeenAt: situationTime), "Locked", "a lock counts at once")
     var onlyText = noClock
     onlyText.domainWithClock = nil
-    expectEqual(clock(onlyText), "None | No clock on domain 0.", "the number isn't taken from the sentence")
+    expectEqual(clock(onlyText), "Unlocked | No clock on domain 0.", "the number isn't taken from the sentence")
 
-    let gone = driverData([], ptp: noNetwork, protocolMinor: 2, ptpInterface: "en0")
+    let unplugged = driverData([], ptp: noNetwork, protocolMinor: 2, ptpInterface: "en0")
     func fault(_ names: [String: String], _ isAdvanced: Bool = false) -> String {
-        NetworkFault(gone, names: names, isAdvanced: isAdvanced)?.text ?? "nil"
+        NetworkFault(unplugged, names: names, isAdvanced: isAdvanced)?.text ?? "nil"
     }
     expectEqual(fault(["en0": "Ethernet"]), "PTP can't use Ethernet.", "the interface that PTP used")
     expectEqual(fault(["en0": "Ethernet"], true), "PTP can't use Ethernet (en0).", "the same, advanced")
@@ -284,6 +300,15 @@ private func testStats() {
 
     expectEqual(text(clockFacts(driverData([]))),
                 "State: Locked; Clock ID: 00-1D-C1-FF-FE-D1-7B-F3; PTP domain: 0; Path delay: 84.2 \u{b5}s", "clock facts")
+    var confirmed = ptp()
+    confirmed.timeConfirmed = true
+    confirmed.largestPossibleErrorNs = 101_300
+    expectEqual(text(clockFacts(driverData([], ptp: confirmed))),
+                "State: Locked; Clock ID: 00-1D-C1-FF-FE-D1-7B-F3; PTP domain: 0; Path delay: 84.2 \u{b5}s; "
+                    + "Largest possible error: 101.3 \u{b5}s", "clock facts with the largest possible error")
+    expectEqual(text(clockFacts(driverData([], ptp: unconfirmedClock))),
+                "State: Unlocked; Clock ID: 00-1D-C1-FF-FE-D1-7B-F3; PTP domain: 0; Path delay: 84.2 \u{b5}s",
+                "clock facts while the time isn't confirmed")
 
     var history = FaultHistory()
     history.add(driverData(faulty), at: situationTime)

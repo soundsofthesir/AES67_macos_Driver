@@ -593,7 +593,7 @@ static DriverNow driverNow() {
     driver.isFileNewer = stat(streamsPath().c_str(), &file) == 0 && localTimeText(file.st_mtime) >= start;
     std::string predicate = "subsystem == \"com.aes67driver\" AND (composedMessage BEGINSWITH \"StreamManager: PTP \"";
     for (const char* words : {Ptp::LogLines::kOff, Ptp::LogLines::kServoWindow, Ptp::LogLines::kLocked,
-                              Ptp::LogLines::kNotLocked}) {
+                              Ptp::LogLines::kUnlocked, Ptp::LogLines::kNotLocked}) {
         predicate += std::string(" OR composedMessage BEGINSWITH \"") + words + "\"";
     }
     predicate += ")";

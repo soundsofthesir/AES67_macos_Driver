@@ -103,6 +103,7 @@ struct Facts {
     std::string toolVersion;  ///< aes67ctl's own, for toolProblem(); left empty by gatherFacts()
     bool hasEnabledSend{false};  ///< as Setup::hasEnabledSend(); left empty by gatherFacts(), as keepAlive
     KeepAliveState keepAlive;
+    std::string ptpLock;  ///< PtpLog::lock from the driver's own status; "" without one, or with PTP off
 };
 
 std::vector<Finding> diagnose(const Facts& facts);
@@ -142,10 +143,10 @@ struct PtpLog {
     bool readable{true};    ///< false: `log show` failed, so nothing below is known
     bool hasStart{false};   ///< the log has a line the driver writes once, when it starts
     bool isCutOff{false};   ///< from ptpLogFrom(): the log has no word of the lock, and has lost the driver's start
-    std::string lock;       ///< the last lock change ("locked to grandmaster ...")
+    std::string lock;       ///< the last lock change ("locked to grandmaster ...", "unlocked (...")
     std::string pathDelay;  ///< the last "path delay: " message and when it was logged
     std::string otherDomain;  ///< the last "no master on domain" message and when it was logged
-    std::string ignored;  ///< while not locked: the last "ignoring grandmaster" message, without "ignoring ", and when
+    std::string ignored;  ///< while unlocked: the last "ignoring grandmaster" message, without "ignoring ", and when
     std::string cannotStart;  ///< the last failed start and when, if no other message came after it
     std::string sendFailure;  ///< while this Mac is the grandmaster and can't send: that message, without "sending ", and when
 };
@@ -192,14 +193,15 @@ std::string ptpFileProblem(const PtpFile& file, const ResolveInterface& resolve)
 /// What status says of the PTP lock. A lock in the log counts more than
 /// `clockSource`: the driver hasn't read a file changed since it started.
 /// `fileProblem` (from ptpFileProblem()) follows what the log says of no lock,
-/// and the driver's own word that it isn't locked.
+/// and the driver's own word that it is unlocked.
 std::string lockText(const PtpLog& log, const ClockSourceSetting& clockSource, const std::string& fileProblem = "");
 
 /// Whether PtpLog::lock says that this Mac is the grandmaster.
 bool isOwnGrandmaster(const std::string& lock);
 
-/// The grandmaster in PtpLog::lock, or "" if it doesn't say "locked to grandmaster".
-std::string lockedGrandmaster(const std::string& lock);
+/// The grandmaster in PtpLog::lock that the driver follows, also while it is
+/// unlocked, or "" if it follows none.
+std::string followedGrandmaster(const std::string& lock);
 
 /// The bridge `interfaceName` is a member of, from `ifconfig -a` output, or ""
 /// if there is none. A bridge that has members is returned as its own.

@@ -164,7 +164,7 @@ Two Macs that send to each other without PTP each follow the other's stream. The
 When the chosen source goes away, nothing else takes over. The device clock runs on at the rate it had, without a jump, until the source is back:
 
 - A chosen stream counts as gone after 5 seconds without a packet the clock can follow. The log says `Clock source: nothing to follow from stream ...` once, and `Clock source: following stream ... again` when it is back.
-- PTP first holds over, up to its [holdover limit](#servo-settings). The log says `PTP: not locked` once.
+- PTP first holds over, up to its [holdover limit](#servo-settings). The log says `PTP: unlocked (no Sync now)`, and once the limit has passed a line that ends in `PTP lets go of the clock`.
 - Each start of audio on the device begins at the Mac's own rate, so that is the rate if the source is still away then. It is also the rate if the chosen stream isn't in the file or doesn't load, or if `ptp.json` leaves PTP off. The log says so when the driver loads.
 
 A receive stream that isn't on the clock the device follows drifts against it. When the drift has used up the latency, the driver places that stream again, which can be heard.
@@ -333,7 +333,7 @@ To follow only the grandmasters you know, list the clock identity of each, also 
 }
 ```
 
-`aes67ctl status` shows the identity of the one the driver is locked to. While there is no lock, its `ignored` row shows the last grandmaster the driver ignored because it isn't in the list, and when that was logged. The list is for grandmasters, so a boundary clock in between needs no entry. An empty list, or an entry that isn't a clock identity, leaves PTP off.
+`aes67ctl status` shows the identity of the one the driver follows. While it follows none, its `ignored` row shows the last grandmaster the driver ignored because it isn't in the list, and when that was logged. The list is for grandmasters, so a boundary clock in between needs no entry. An empty list, or an entry that isn't a clock identity, leaves PTP off.
 
 - Among the grandmasters in the list, the best one wins and failover works as without the list. A replacement that isn't in the list is ignored until you add it and restart Core Audio.
 - If a boundary clock the driver follows starts to forward another grandmaster, the driver stops following it at once. It then holds its time, as when a master goes away.
@@ -373,7 +373,7 @@ This has been tested in simulation and on the Mac's loopback interface only, not
 - The first port to answer is the neighbour. Answers from another port or address are ignored until the neighbour has left at least four in a row unanswered.
 - A delay over 0.5 ms is too long for one link and isn't used. The log then has a line `PTP: ignored N Pdelay_Resp`, at most every 10 seconds.
 - The path delay on the `PTP: locked` line is that of the link to the neighbour.
-- A step down in the master's time of up to 10 ms isn't recognised as a step. End to end, the Delay_Req answers tell such a step from Syncs that are held up on the way, and here there are none. The driver keeps the old time at first, and may report lock on it until enough Syncs have come. After a step of more than 0.2 ms it then loses lock, and it comes back only as the Syncs from before the step leave the window, `windowSeconds` long. After a smaller one it can stay locked while its time is wrong by up to that much. It does recognise a step of more than 10 ms down, from the Syncs alone, once they have been late for 4 seconds, and a step up is followed as it is end to end.
+- A step down in the master's time of up to 10 ms isn't recognised as a step. End to end, the Delay_Req answers tell such a step from Syncs that are held up on the way, and here there are none. The driver keeps the old time at first, and may report lock on it until enough Syncs have come. After a step of more than 0.2 ms it then loses lock, and it comes back only as the Syncs from before the step leave the window, `windowSeconds` long. After a smaller one it can stay locked while its time is wrong by up to that much, for up to 32 seconds before it says [`unlocked`](#locked-and-unlocked). After a step of less than about 75 µs it never says so. It does recognise a step of more than 10 ms down, from the Syncs alone, once they have been late for 4 seconds, and a step up is followed as it is end to end.
 - When the same grandmaster starts arriving through another device, the driver always starts a new timeline, which can interrupt streams.
 
 The driver logs these lines instead of the [path delay messages](#path-delay-messages). `aes67ctl status` doesn't show them.
@@ -413,7 +413,53 @@ When PTP is on, the driver logs the four values it uses, on the line that starts
 sudo log show --last 10m --predicate 'subsystem == "com.aes67driver" AND composedMessage BEGINSWITH "PTP: "'
 ```
 
-While PTP stays locked, the driver logs its `PTP: locked` line again once a day, and after it the `StreamManager: PTP grandmaster` line, which names the grandmaster in the descriptions of the send streams. macOS drops old lines, and `aes67ctl` reads both from the log. So a `PTP: locked` line isn't always a new lock. `aes67ctl status` says `lock unknown` when the log has neither a lock line nor the lines from the driver's start.
+While PTP follows a master, the driver logs its `PTP: locked` line again once a day, or `PTP: unlocked (time not confirmed)` if that is so then, and after it the `StreamManager: PTP grandmaster` line, which names the grandmaster in the descriptions of the send streams. macOS drops old lines, and `aes67ctl` reads both from the log. So a `PTP: locked` line isn't always a new lock. `aes67ctl status` says `lock unknown` when the log has neither a lock line nor the lines from the driver's start.
+
+### Locked and unlocked
+
+The Manager app, `aes67ctl status`, `doctor` and `sdp`, and the log have two words for PTP. `locked` means that the driver follows a grandmaster and that the master's last answers to its Delay_Req confirm the time it has from the Syncs. `unlocked` is everything else. After it, `aes67ctl` and the log give a reason:
+
+| Reason | What it means |
+|---|---|
+| `(no master)` | The driver hears no master on its domain. |
+| `(acquiring)` | It hears one and doesn't have its time yet. |
+| `(interface not usable)` | The network interface is gone, or its sockets can't be opened. |
+| `(time not confirmed), following grandmaster G` | It follows G, and the answers don't confirm the time. That is so for about 8 seconds after a start, a new master, a changed network interface or the Mac's sleep. It stays so while the master doesn't answer, and comes back when the answers don't fit. |
+| `(no Sync now), following grandmaster G` | The Syncs have stopped. The clock goes on at its last rate, up to the [holdover limit](#servo-settings). |
+
+With the last two, only the word changes. The device's clock follows PTP as before, streams go on, send streams name the same grandmaster, and Core Audio still hears that the clock is stable. When the driver stops following, the log line ends in `PTP lets go of the clock`.
+
+How the time is confirmed:
+
+- Of the Delay_Reqs of the last 32 seconds, the one held up least must give the path delay in use to within 75 µs. If the master asks for less than one every 2 seconds, it is the last 16 instead, but at most 128 seconds. One that asks for one every 16 seconds gives so few that a right time often counts as not confirmed.
+- One look at which they don't fit is enough for `unlocked`. For `locked` they must have fitted for 8 seconds, and at least 3 new ones must have come. So the word doesn't change back and forth with each packet.
+- One answer with a wrong time can make it `unlocked` for about 40 seconds. That answer counts for 32 seconds, and then the others must have fitted for 8. With a master that asks for one Delay_Req every 8 seconds it can take about 150 seconds.
+- With [`peerDelay`](#peer-to-peer-delay) there are no Delay_Reqs. Then the neighbour's link must be measured, and the Sync held up least must lie within 75 µs of the driver's time. That is weaker, because the time comes from the same Syncs.
+- While the Mac is the grandmaster, the time is its own, and it is always `locked`. The Manager app says "This Mac" then.
+
+While it is locked, `aes67ctl status` and Stats in the Manager app also show the largest possible error. By the packets of the last 16 seconds, the time can't be further off than that, whatever the delay is in each direction. It is the path delay or a little more, so it is a limit and not a measurement. It takes the packets' times to be right to within 15 µs. There is none with `peerDelay`, or while the Mac is the grandmaster. With a master that asks for one Delay_Req every 16 seconds or less often, it comes and goes, because the last 16 seconds don't always have a Delay_Req.
+
+The check doesn't make the time more accurate, and it can't see everything:
+
+- **A path that is slower in one direction.** The time is then off by half the difference for as long as that lasts, and the driver says `locked`. The largest possible error covers it.
+- **A small step up in the master's time.** For most of the time that the driver needs to follow one, the packets still seem to fit.
+- **A master whose time drifts away smoothly, or answers that are all wrong by the same amount.** Nothing in the packets shows either.
+- **The first seconds after any change,** until packets have come that show it.
+
+In simulation, `unlocked` covered these parts of the seconds in which the servo was locked and the time over 0.1 ms off. Nothing here was measured on a real network. Each row is from 200 runs or more, of 5 minutes each:
+
+| What happened | At 8 Syncs a second | At 1 a second |
+|---|---|---|
+| The master's time went up by 0.2 to 0.45 ms | 27% | 42% |
+| It went down by as much | 74% | 91% |
+| Gaps in the Syncs | 100% | 99% |
+| 1 Sync in 40 with a time that is too early | 44% | 85% |
+| A few answers with a time that is 0.4 ms too early | 100% | 100% |
+| From a moment on only forged answers, all with the same delay that is too short | 10% | 10% |
+
+After a step, the driver said `locked` with a wrong time for 28 seconds at most. With the forged answers it went on until the run ended. A right time was called `unlocked` for 0.0% and 0.1% of the time on a network without faults, and 0.7% and 6.4% on a rough one with many delayed or lost packets.
+
+The log has a line for each change of the word, and for `(time not confirmed)` changing to `(no Sync now)` or back. To keep the lines to two a minute, `PTP: locked` on the same timeline and a changed reason can come up to a minute later than in `aes67ctl status`. `unlocked` after `locked` comes at once. Releases up to 0.1.0-alpha.7 don't confirm the time, and write `PTP: not locked`. `aes67ctl` shows that as `unlocked` too.
 
 ### Path delay messages
 
@@ -430,7 +476,7 @@ The driver measures the network delay to the master by sending Delay_Req and tim
 | `answers refused` ... `the delay is zero or less, or far below the others` | The times in the answers can't be right against the Syncs. | A master whose Sync and Delay_Resp times disagree, a step in its time, or forged answers. |
 | `could not send the last N Delay_Req` | macOS refused to send them. The brackets give the last error. | The Mac's own network: the interface, its address and its route. With `hybrid`, the route to the master's address. The driver then changes to multicast, as it does for unanswered ones, so this stays only if those can't be sent either, or while the master answers only some of them. |
 
-Every line but the first also says what the driver does meanwhile. `carrying on with the last path delay` gives the delay it keeps using. `carrying on without a path delay` means it has none, so its time is behind the master's by the real network delay. PTP can lock without a path delay, so the driver can be locked in any of these states. One refused answer far below the others can still lower the delay in use, to at most 50 µs below the least delayed of the rest. `refused so far` counts the refused answers that came while a Delay_Req was waiting for its answer, since the driver started on this master and grandmaster. It counts them while the delay is being measured normally too.
+Every line but the first also says what the driver does meanwhile. `carrying on with the last path delay` gives the delay it keeps using. `carrying on without a path delay` means it has none, so its time is behind the master's by the real network delay. The driver can follow the master without a path delay, so its clock goes on in any of these states. It says [`unlocked`](#locked-and-unlocked) if no answer has fitted its time for 32 seconds, or if none has come yet. One refused answer far below the others can still lower the delay in use, to at most 50 µs below the least delayed of the rest. `refused so far` counts the refused answers that came while a Delay_Req was waiting for its answer, since the driver started on this master and grandmaster. It counts them while the delay is being measured normally too.
 
 While no line has been logged for a master, the first answer the driver uses gives `being measured`. Every other change needs at least four Delay_Req in a row over at least 4 seconds, either all with a used answer or all without one. That takes about 4 to 6 seconds at one a second, and several minutes at the slowest rate a master can ask for, one every 64 s. To go from one problem to another, all of them must have the new one, so a mix of problems keeps the old line. Lines are always at least 4 seconds apart, also when the master changes, so a first answer that comes sooner after a line is reported with a later answer, if no problem is logged first.
 
@@ -451,7 +497,7 @@ PTP: no master on domain 0; Announces on domain 1 from grandmaster 00-1D-C1-FF-F
 
 While this Mac is [the grandmaster](#when-there-is-no-grandmaster) of its domain, the line starts `PTP: no master on domain 0 but this Mac`.
 
-`aes67ctl status` shows the line on its `domain` row with the time it was logged. What it says, also how many more domains there are, is from that time. When no other domain has a master any more, the driver logs `PTP: no master on domain 0; no more Announces on other domains`, and the row goes. When its own domain gets a master, the driver logs nothing more about other domains, except with [`peerDelay`](#peer-to-peer-delay): then it logs `PTP: domain 0 has a master`, and the row goes. With or without `peerDelay`, these later PTP lines end the row too: `PTP: locked` to another device than this Mac, `PTP: not locked (acquiring)`, `PTP: not locked (interface not usable)`, `PTP: not locked since` and `PTP: path delay:`, which only comes without `peerDelay`. When a master returns while the driver is still holding its lock, no new `locked` line comes at once, only the daily one, so without `peerDelay` it is normally the path delay line that ends the row.
+`aes67ctl status` shows the line on its `domain` row with the time it was logged. What it says, also how many more domains there are, is from that time. When no other domain has a master any more, the driver logs `PTP: no master on domain 0; no more Announces on other domains`, and the row goes. When its own domain gets a master, the driver logs nothing more about other domains, except with [`peerDelay`](#peer-to-peer-delay): then it logs `PTP: domain 0 has a master`, and the row goes. With or without `peerDelay`, these later PTP lines end the row too: `PTP: locked` to another device than this Mac, `PTP: unlocked (acquiring)`, `PTP: unlocked (interface not usable)`, `PTP: unlocked since` and `PTP: path delay:`, which only comes without `peerDelay`. When a master returns while the driver still holds its time, the `locked` line comes only once the time is confirmed, so without `peerDelay` it is normally the path delay line that ends the row.
 
 Check which domain the grandmaster is meant to use, then set `domain` in `ptp.json` to it and restart Core Audio. The driver can't use a domain over 127, although it names one if it hears it: a larger value in `ptp.json` turns PTP off. In that case change the grandmaster's domain. The driver never changes domain itself. Announces aren't authenticated, so any device on the network can cause this line.
 
