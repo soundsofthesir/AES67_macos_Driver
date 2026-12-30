@@ -431,10 +431,12 @@ With the last two, only the word changes. The device's clock follows PTP as befo
 
 How the time is confirmed:
 
-- Of the Delay_Reqs of the last 32 seconds, the one held up least must give the path delay in use to within 75 µs. If the master asks for less than one every 2 seconds, it is the last 16 instead, but at most 128 seconds. One that asks for one every 16 seconds gives so few that a right time often counts as not confirmed.
-- One look at which they don't fit is enough for `unlocked`. For `locked` they must have fitted for 8 seconds, and at least 3 new ones must have come. So the word doesn't change back and forth with each packet.
-- One answer with a wrong time can make it `unlocked` for about 40 seconds. That answer counts for 32 seconds, and then the others must have fitted for 8. With a master that asks for one Delay_Req every 8 seconds it can take about 150 seconds.
-- With [`peerDelay`](#peer-to-peer-delay) there are no Delay_Reqs. Then the neighbour's link must be measured, and the Sync held up least must lie within 75 µs of the driver's time. That is weaker, because the time comes from the same Syncs.
+- The driver takes the packet that was held up least in each direction, of the Delay_Reqs of the last 16 seconds and of the Syncs of the last 8. Together the two say how far the time is off and how well the path delay in use fits. The first plus a quarter of the second must be under 75 µs. If the packets of one direction fit and those of the other don't, that is so up to 120 µs.
+- When few packets come on time, it looks back for up to 32 seconds. If the master asks for less than one Delay_Req a second, it takes the last 16 instead, but none older than 128 seconds. A master that asks for one every 16 seconds gives so few that a right time often counts as not confirmed.
+- A Sync that is more than 50 µs too early has a wrong time and doesn't count. If there are more than two of them, and they are more than a tenth, they do count, because the master's time has then most likely gone up.
+- One look at which the packets don't fit is enough for `unlocked`. For `locked` they must have fitted for 8 seconds, and at least 3 new ones must have come. So the word doesn't change back and forth with each packet.
+- One answer with a wrong time can make it `unlocked` for about 24 seconds. That answer counts for 16 seconds, and then the others must have fitted for 8. With a master that asks for one Delay_Req every 8 seconds it can take about 150 seconds.
+- With [`peerDelay`](#peer-to-peer-delay) there are no Delay_Reqs. Then the neighbour's link must be measured, and the Sync held up least in the last 32 seconds must lie within 75 µs of the driver's time. That is weaker, because the time comes from the same Syncs.
 - While the Mac is the grandmaster, the time is its own, and it is always `locked`. The Manager app says "This Mac" then.
 
 While it is locked, `aes67ctl status` and Stats in the Manager app also show the largest possible error. By the packets of the last 16 seconds, the time can't be further off than that, whatever the delay is in each direction. It is the path delay or a little more, so it is a limit and not a measurement. It takes the packets' times to be right to within 15 µs. There is none with `peerDelay`, or while the Mac is the grandmaster. With a master that asks for one Delay_Req every 16 seconds or less often, it comes and goes, because the last 16 seconds don't always have a Delay_Req.
@@ -446,18 +448,21 @@ The check doesn't make the time more accurate, and it can't see everything:
 - **A master whose time drifts away smoothly, or answers that are all wrong by the same amount.** Nothing in the packets shows either.
 - **The first seconds after any change,** until packets have come that show it.
 
-In simulation, `unlocked` covered these parts of the seconds in which the servo was locked and the time over 0.1 ms off. Nothing here was measured on a real network. Each row is from 200 runs or more, of 5 minutes each:
+In simulation, `unlocked` covered these parts of the seconds in which the servo was locked and the time over 0.1 ms off. The second number is how many such seconds a run had. Nothing here was measured on a real network. Each row is from 200 runs or more, of 5 minutes each:
 
 | What happened | At 8 Syncs a second | At 1 a second |
 |---|---|---|
-| The master's time went up by 0.2 to 0.45 ms | 27% | 42% |
-| It went down by as much | 74% | 91% |
-| Gaps in the Syncs | 100% | 99% |
-| 1 Sync in 40 with a time that is too early | 44% | 85% |
-| A few answers with a time that is 0.4 ms too early | 100% | 100% |
-| From a moment on only forged answers, all with the same delay that is too short | 10% | 10% |
+| The master's time went up by 0.2, 0.3 or 0.45 ms | 5% of 0.8 s a run | 16% of 5.8 s |
+| It went down by as much | 56% of 4.0 s | 85% of 14 s |
+| The master ran 10 ppm slower from a moment on | 95% of 63 s | 89% of 57 s |
+| Gaps in the Syncs | hardly ever off | 76% of 0.7 s |
+| 1 Sync in 40 with a time that is 0.2 to 1 ms too early | 78% of 0.1 s | 85% of 0.5 s |
+| Every 80 seconds, 4 answers with a time that is 0.4 ms too early | 100% of 152 s | 100% of 153 s |
+| From a moment on only forged answers, all with the same delay that is too short | 7% of 223 s | 8% of 224 s |
 
-After a step, the driver said `locked` with a wrong time for 28 seconds at most. With the forged answers it went on until the run ended. A right time was called `unlocked` for 0.0% and 0.1% of the time on a network without faults, and 0.7% and 6.4% on a rough one with many delayed or lost packets.
+After a step, the driver said `locked` with a wrong time for 20 seconds at most. With the forged answers it went on until the run ended.
+
+A right time was called `unlocked` for 0.1% and 0.3% of the time on a simulated network without faults, and for 2.3% and 9.0% on a rough one with many delayed or lost packets. A Mac's own timestamps vary more than those of the simulation. With packets recorded on a virtual Mac, and noise added like its own, it was 1.8% without a fault, for 24 seconds at most. With 40% more noise it was 4.5%.
 
 The log has a line for each change of the word, and for `(time not confirmed)` changing to `(no Sync now)` or back. To keep the lines to two a minute, `PTP: locked` on the same timeline and a changed reason can come up to a minute later than in `aes67ctl status`. `unlocked` after `locked` comes at once. Releases up to 0.1.0-alpha.7 don't confirm the time, and write `PTP: not locked`. `aes67ctl` shows that as `unlocked` too.
 
