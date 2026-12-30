@@ -138,6 +138,26 @@ struct NoisyDelayResps {
     double maxNs{0.0};
 };
 
+// The packets above carry times that are right to within 5 us. A real Mac stamps
+// a packet later than it comes, by a time that varies. These are the numbers that
+// give the path delays recorded on a virtual Mac on 28 to 30 December 2026: late
+// by about 120 us, with 25 us of standard deviation, and now and then hardly at all
+struct RecordedStamps {
+    static constexpr double kPathNs = 230000.0;  // of the network there, each way
+    std::mt19937 rng;
+
+    double unit() { return static_cast<double>(rng()) / 4294967296.0; }
+    // How late a packet is stamped. Not from <random>, which draws other numbers on Linux
+    double lateNs() {
+        double sum = -6.0;
+        for (int i = 0; i < 12; ++i) sum += unit();
+        const double usualNs = std::max(20000.0, 120000.0 + 25000.0 * sum);
+        return unit() < 0.003 ? 20000.0 + unit() * (usualNs - 20000.0) : usualNs;
+    }
+    // Of a network where every other packet waits for up to busyNs
+    double queueingNs(double busyNs) { return unit() < 0.5 ? 0.0 : unit() * busyNs; }
+};
+
 struct Run {
     double rateErrorPpm{1e9};
     double phaseErrorNs{1e18};
