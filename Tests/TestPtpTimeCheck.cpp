@@ -49,6 +49,7 @@ struct ByHand {
     uint64_t hostNs{1000ULL * 1000000000ULL};
     double delayEverySeconds{kStepSeconds};
     double nextDelaySeconds{0.0};
+    double lineOffNs{0.0};
 
     explicit ByHand(TimeCheck::Config config = {}) : check(config) {
         now.state = State::Locked;
@@ -56,7 +57,9 @@ struct ByHand {
         now.time = Servo::Estimate{0, kTaiEpochNs, 1.0};
         now.pathDelayNs = kPathNs;
     }
-    uint64_t after(double us) const { return now.time->masterAt(hostNs) + static_cast<uint64_t>(std::llround(us * 1000.0)); }
+    uint64_t after(double us) const {
+        return now.time->masterAt(hostNs) + static_cast<uint64_t>(std::llround(us * 1000.0 - lineOffNs));
+    }
     void sync(double lateUs) { check.onSync(hostNs, after(-kPathNs / 1000.0 - lateUs), 0.0); }
     void delay(double lateUs) { check.onDelay(hostNs, after(kPathNs / 1000.0 + lateUs), 0.0); }
 
@@ -76,7 +79,18 @@ struct ByHand {
         }
         return confirmed;
     }
+    /// The master steps and the servo follows: the packets from now on fit the new line
     void moveLine(double us) { now.time->masterAnchorNs += static_cast<uint64_t>(std::llround(us * 1000.0)); }
+    /// Only the servo's line moves. The packets stay where they were
+    void moveOnlyTheLine(double us) {
+        moveLine(us);
+        lineOffNs += us * 1000.0;
+    }
+    /// The servo takes a path delay that is `us` off, and its time with it
+    void misjudgePath(double us) {
+        now.pathDelayNs += us * 1000.0;
+        moveOnlyTheLine(us);
+    }
 };
 
 void testAFreshLockHasToBeConfirmed() {
@@ -111,18 +125,20 @@ void testNoAnswerIsNoConfirmation() {
 
 void testADoubtCountsAtOnce() {
     std::cout << "Delay_Reqs that don't fit the servo's time end the confirmation" << std::endl;
-    const double limitUs = TimeCheck::Config{}.limitNs / 1000.0;
+    const TimeCheck::Config config;
+    // Half of what one direction is off counts, and disagreementShare of the other half
+    const double aloneUs = config.limitNs / 1000.0 / (0.5 + 0.5 * config.disagreementShare);
     ByHand ahead;
     ahead.run(60.0);
-    ahead.run(kStepSeconds, -limitUs - 5.0);
+    ahead.run(kStepSeconds, -aloneUs - 5.0);
     CHECK(!ahead.check.isConfirmed(), "one that arrived too early for the servo's time is enough");
     ByHand behind;
     behind.run(60.0);
-    const double lasted = behind.run(60.0, limitUs + 5.0);
-    CHECK(!behind.check.isConfirmed() && lasted <= TimeCheck::Config{}.windowSeconds + 1.0,
+    const double lasted = behind.run(60.0, aloneUs + 5.0);
+    CHECK(!behind.check.isConfirmed() && lasted <= config.delayReqSeconds + 1.0,
           "all of them too late: they may have waited, until none of the window is on time (" << lasted << " s)");
 
-    for (const double us : {-limitUs + 5.0, limitUs - 5.0}) {
+    for (const double us : {-aloneUs + 5.0, aloneUs - 5.0}) {
         ByHand near;
         near.run(60.0);
         CHECK(near.run(120.0, us) == 120.0, "but not within the limit: " << us << " us");
@@ -131,11 +147,85 @@ void testADoubtCountsAtOnce() {
     ByHand queued;
     queued.run(60.0);
     queued.delay(0.0);
-    CHECK(queued.run(30.0, 2000.0) == 30.0, "nor while a few seconds hold every one up");
+    CHECK(queued.run(15.0, 2000.0) == 15.0, "nor while a few seconds hold every one up");
     for (int i = 0; i < 100; ++i) queued.delay(500.0);
     queued.delay(0.0);
     for (int i = 0; i < 100; ++i) queued.delay(500.0);
-    CHECK(queued.run(30.0, 2000.0) == 30.0, "and one on time among many at the same moment still counts");
+    CHECK(queued.run(15.0, 2000.0) == 15.0, "and one on time among many at the same moment still counts");
+}
+
+void testAnErrorCountsOnce() {
+    std::cout << "The limit is for the time, whether its line or its path delay is off" << std::endl;
+    const double limitUs = TimeCheck::Config{}.limitNs / 1000.0;
+    for (const double sign : {-1.0, 1.0}) {
+        ByHand line;
+        line.run(60.0);
+        line.moveOnlyTheLine(sign * (limitUs - 5.0));
+        CHECK(line.run(120.0) == 120.0, "a line that is " << sign * (limitUs - 5.0) << " us off is no doubt");
+        line.moveOnlyTheLine(sign * 10.0);
+        line.run(20.0);
+        CHECK(!line.check.isConfirmed(), "10 us more is one");
+
+        // A Delay_Req shows an error of the path delay twice over
+        ByHand path;
+        path.run(60.0);
+        path.misjudgePath(sign * 50.0);
+        CHECK(path.run(120.0) == 120.0, "nor is a path delay that is " << sign * 50.0 << " us off");
+        path.misjudgePath(sign * 20.0);
+        path.run(20.0);
+        CHECK(!path.check.isConfirmed(), "but 70 us is: then the two directions disagree too much");
+    }
+}
+
+void testOneWayDoesNotHideTheOther() {
+    std::cout << "A line and a path delay that are wrong against each other are a doubt" << std::endl;
+    ByHand mac;
+    mac.run(60.0);
+    mac.moveOnlyTheLine(320.0);
+    mac.misjudgePath(-320.0);
+    mac.run(20.0);
+    CHECK(!mac.check.isConfirmed(), "though the time is right by chance: it won't stay so");
+}
+
+void testFewPacketsOnTime() {
+    std::cout << "Where few packets are on time, the check looks further back" << std::endl;
+    ByHand mac;
+    mac.run(60.0);
+    double confirmed = 0.0;
+    // One Delay_Req in 28 s is on time, and the others wait for different times
+    for (int i = 0; i < 28 * 10; ++i) {
+        mac.nextDelaySeconds = 0.0;
+        confirmed += mac.run(kStepSeconds, i % 28 == 0 ? 0.0 : 200.0 + 100.0 * (i % 28));
+        mac.nextDelaySeconds = 1.0;
+        confirmed += mac.run(1.0 - kStepSeconds);
+    }
+    CHECK(confirmed == 280.0, "one Delay_Req in 28 s is enough (" << confirmed << " s of 280)");
+
+    ByHand slow;  // 1 Sync a second, and every tenth on time
+    slow.run(60.0);
+    confirmed = 0.0;
+    for (int i = 0; i < 200 * 8; ++i) {
+        slow.hostNs += TimeCheck::kSlotNs;
+        if (i % 8 == 0) slow.sync(i % 80 == 0 ? 0.0 : 200.0 + 100.0 * (i / 8 % 10));
+        if (i % 8 == 4) slow.delay(0.0);
+        slow.check.update(slow.hostNs, slow.now);
+        confirmed += slow.check.isConfirmed() ? kStepSeconds : 0.0;
+    }
+    CHECK(confirmed == 200.0, "and one Sync in 10 s (" << confirmed << " s of 200)");
+}
+
+void testEarlySyncs() {
+    std::cout << "A few Syncs with a time that is too early are no doubt" << std::endl;
+    ByHand mac;
+    mac.run(60.0);
+    double confirmed = 0.0;
+    for (int i = 0; i < 30; ++i) {
+        mac.sync(-400.0);
+        confirmed += mac.run(4.0);
+    }
+    CHECK(confirmed == 120.0, "one every 4 s (" << confirmed << " s of 120)");
+    mac.run(4.0, 0.0, -400.0);
+    CHECK(!mac.check.isConfirmed(), "but half of them are: the master's time went up");
 }
 
 // The network can send any timestamp. The sanitizer builds stop on an overflow
@@ -181,8 +271,8 @@ void testTheWordDoesNotFlicker() {
     }
     CHECK(changes == 1 && !wasConfirmed, "one doubt for all of them, not one each (" << changes << " changes)");
     const double doubted = 120.0 - mac.run(120.0);
-    CHECK(mac.check.isConfirmed() && doubted > config.windowSeconds - 10.0 + config.returnSeconds - 1.0 &&
-              doubted < config.windowSeconds + config.returnSeconds + 1.0,
+    CHECK(mac.check.isConfirmed() && doubted > config.delayReqSeconds - 10.0 + config.returnSeconds - 1.0 &&
+              doubted < config.delayReqSeconds + config.returnSeconds + 1.0,
           "it is back returnSeconds after the last one left the window (" << doubted << " s)");
 }
 
@@ -224,6 +314,13 @@ void testPacketsFromBeforeSayNothing() {
     ByHand asleep = confirmed();
     asleep.check.forget();
     CHECK(!asleep.check.isConfirmed() && asleep.run(15.0, 0.0, 0.0, false) == 0.0, "when the receiver says so");
+
+    // The servo has drawn its line better, and the packets fit the new one too
+    ByHand better = confirmed();
+    better.moveOnlyTheLine(-50.0);
+    better.run(30.0);
+    better.moveOnlyTheLine(100.0);
+    CHECK(better.run(30.0) == 30.0, "but a line that jumps from one side of them to the other is no reason to forget them");
 
     // The servo follows a step: what came before it no longer fits, and is no sign of a fault
     for (const double us : {-300.0, 300.0}) {
@@ -282,8 +379,8 @@ void testTheLargestPossibleError() {
     CHECK(std::fabs(usOf() - (60.0 + slackUs)) < 0.01, "the path delay, if nothing waits (" << usOf() << " us)");
     mac.run(60.0, 30.0, 10.0);
     CHECK(std::fabs(usOf() - (90.0 + slackUs)) < 0.01, "more if every Delay_Req waits (" << usOf() << " us)");
-    mac.run(60.0, 0.0, 250.0);
-    CHECK(std::fabs(usOf() - (310.0 + slackUs)) < 0.01, "or every Sync (" << usOf() << " us)");
+    mac.run(60.0, 0.0, 110.0);
+    CHECK(std::fabs(usOf() - (170.0 + slackUs)) < 0.01, "or every Sync (" << usOf() << " us)");
     mac.run(60.0, -200.0);
     CHECK(!mac.check.isConfirmed() && !mac.check.largestErrorNs(), "none while the time isn't confirmed");
 }
@@ -390,6 +487,58 @@ void testAHealthyNetworkIsConfirmed() {
     }
 }
 
+void testARealMacsTimestampsAreConfirmed() {
+    std::cout << "Timestamps as rough as a Mac's: a right time is hardly doubted, and never for long" << std::endl;
+    double right = 0.0;
+    double doubted = 0.0;
+    double longest = 0.0;
+    double wrong = 0.0;
+    constexpr uint32_t kMacs = 40;
+    for (uint32_t i = 0; i < kMacs; ++i) {
+        RecordedStamps stamps{std::mt19937(kSeed + i)};
+        const Master master;
+        Servo servo;
+        TimeCheck check;
+        const int syncsPerSecond = i % 2 == 0 ? 8 : 1;
+        const double busyNs = i % 4 < 2 ? 0.0 : 300000.0;
+        double doubtedSince = 0.0;
+        for (int slot = 1; slot <= 300 * 8; ++slot) {
+            const uint64_t nowNs = 1000000000ULL + static_cast<uint64_t>(slot) * TimeCheck::kSlotNs;
+            const double seconds = slot * kStepSeconds;
+            if (slot % (8 / syncsPerSecond) == 0) {
+                const double waitsNs = stamps.queueingNs(busyNs);
+                const uint64_t t2 = nowNs + static_cast<uint64_t>(RecordedStamps::kPathNs + waitsNs + stamps.lateNs());
+                servo.onSync(t2, master.at(nowNs), 0.0);
+                check.onSync(t2, master.at(nowNs), 0.0);
+            }
+            if (slot % 8 == 5) {
+                const uint64_t t4 = master.at(nowNs + static_cast<uint64_t>(RecordedStamps::kPathNs + stamps.queueingNs(busyNs)));
+                const uint64_t t3 = nowNs - static_cast<uint64_t>(stamps.lateNs());
+                servo.onDelay(t3, t4, 0.0);
+                check.onDelay(t3, t4, 0.0);
+            }
+            const uint64_t readNs = nowNs + 1000000;
+            servo.tick(readNs);
+            check.update(readNs, followingOf(servo));
+            if (seconds <= 60.0 || servo.state() != State::Locked) continue;
+            const double offNs = static_cast<double>(static_cast<int64_t>(servo.estimate()->masterAt(readNs) - master.at(readNs)));
+            if (std::fabs(offNs) > 100000.0) {
+                wrong += kStepSeconds;
+                continue;
+            }
+            right += kStepSeconds;
+            doubtedSince = check.isConfirmed() ? 0.0 : doubtedSince + kStepSeconds;
+            doubted += check.isConfirmed() ? 0.0 : kStepSeconds;
+            longest = std::max(longest, doubtedSince);
+        }
+    }
+    std::cout << "  " << right << " s right, " << doubted << " of them doubted, " << longest << " s at most; " << wrong
+              << " s wrong" << std::endl;
+    CHECK(right > 230.0 * kMacs, "the servo is Locked and right");
+    CHECK(doubted < 0.02 * right, "at most 2 % of it is doubted (" << 100.0 * doubted / right << " %)");
+    CHECK(longest < 40.0, "and no doubt lasts 40 s (" << longest << " s)");
+}
+
 void testWrongTimesAreDoubted() {
     std::cout << "A wrong time that the servo calls Locked is mostly doubted" << std::endl;
     Situation down{"300 us down (#367)", 1.0};
@@ -459,6 +608,10 @@ int main() {
     testAFreshLockHasToBeConfirmed();
     testNoAnswerIsNoConfirmation();
     testADoubtCountsAtOnce();
+    testAnErrorCountsOnce();
+    testOneWayDoesNotHideTheOther();
+    testFewPacketsOnTime();
+    testEarlySyncs();
     testATimestampThatIsFarOff();
     testTheWordDoesNotFlicker();
     testOnlyWhileTheServoIsLocked();
@@ -467,6 +620,7 @@ int main() {
     testPeerDelay();
     testTheLargestPossibleError();
     testAHealthyNetworkIsConfirmed();
+    testARealMacsTimestampsAreConfirmed();
     testWrongTimesAreDoubted();
     testAMasterThatNeverAnswers();
     testAPathThatIsSlowerOneWayIsNotSeen();
