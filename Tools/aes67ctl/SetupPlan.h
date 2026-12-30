@@ -266,7 +266,14 @@ inline std::string unconfirmedAdvice(const PtpLog& log, bool usesPeerDelay) {
     if (!usesPeerDelay && log.pathDelay.rfind(Ptp::LogLines::kBeingMeasured, 0) != 0) {
         return unconfirmed + "the driver gets no answer that it can use from the master to its Delay_Req";
     }
-    return unconfirmed + "the packets haven't fitted it for long enough, so run aes67ctl status again in a minute";
+    const std::string tooSoon = unconfirmed + "the packets haven't fitted it for long enough";
+    // The driver keeps the last delay of a link that isn't answered any more, and
+    // neither its status nor the lines in `log` say that
+    if (usesPeerDelay) {
+        return tooSoon + ", or the device at the other end of the cable no longer answers the driver's Pdelay_Req. Run "
+                         "aes67ctl status again in a minute";
+    }
+    return tooSoon + ", so run aes67ctl status again in a minute";
 }
 
 /// What to do when setup's wait ended without a lock to another PTP master, a
@@ -274,9 +281,12 @@ inline std::string unconfirmedAdvice(const PtpLog& log, bool usesPeerDelay) {
 /// what setup wrote to `ptpFile`, and `fileProblem` is from ptpFileProblem().
 /// It doesn't repeat those rows, and says only what `log` shows. This Mac as
 /// the grandmaster is a lock too, but a master on another domain is still named
-/// then (#602).
+/// then (#602). With `hasLocked` the wait did end with a lock. If PTP is unlocked
+/// again by now, setup didn't wait for nothing, and the ptp row says why it is.
 inline std::vector<std::string> noLockAdvice(const PtpLog& log, const Ptp::Settings& settings,
-                                             const std::string& ptpFile, const std::string& fileProblem) {
+                                             const std::string& ptpFile, const std::string& fileProblem,
+                                             bool hasLocked = false) {
+    if (hasLocked && !isOwnGrandmaster(log.lock)) return {};
     const auto startsWith = [&log](const char* words) { return Ptp::LogLines::startsWith(log.lock, words); };
     if (log.readable && !log.isOff && startsWith(Ptp::LogLines::kUnconfirmed)) {
         return {unconfirmedAdvice(log, settings.peerDelay)};

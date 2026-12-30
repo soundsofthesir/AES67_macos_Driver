@@ -1279,11 +1279,21 @@ void testNoLockAdvice() {
     settings.peerDelay = true;
     CHECK(advice(unconfirmed("0.0")) == waited + "the device at the other end of the cable doesn't answer the driver's Pdelay_Req",
           "peerDelay, and nothing answers: " << advice(unconfirmed("0.0")));
-    CHECK(advice(unconfirmed("0.4")) == tooSoon, "peerDelay, and the link is measured: " << advice(unconfirmed("0.4")));
+    // The driver goes on with the last delay when the link isn't answered any more
+    CHECK(advice(unconfirmed("0.4")) ==
+              waited + "the packets haven't fitted it for long enough, or the device at the other end of the cable no "
+                       "longer answers the driver's Pdelay_Req. Run aes67ctl status again in a minute",
+          "peerDelay, and the link was measured, maybe a while ago: " << advice(unconfirmed("0.4")));
     settings.peerDelay = false;
     CHECK(advice(prefix + "unlocked (interface not usable); PTP lets go of the clock\n").empty(),
           "nor without the interface, where no master can be heard");
     CHECK(noLockAdvice(ptpLogFrom(77, ""), settings, kFile, "").empty(), "nor if the log can't be read");
+    for (const std::string& now : {unconfirmed("62.0"), prefix + "unlocked (no master)\n", std::string()}) {
+        CHECK(noLockAdvice(parsePtpLog(now), settings, kFile, "", true).empty(),
+              "nor if it was locked before the wait was over and isn't now: " << now);
+    }
+    CHECK(!noLockAdvice(parsePtpLog(other + ours), settings, kFile, "", true).empty(),
+          "but while this Mac is the grandmaster, the master on another domain is still named (#602)");
 }
 
 DiscoveredSession discovered(const std::string& name, const std::string& group, uint32_t rate, double ptime) {

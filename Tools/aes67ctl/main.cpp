@@ -474,13 +474,15 @@ std::vector<ProbedStream> probeStreams(const std::vector<SavedStreamEntry>& entr
     return streams;
 }
 
-int status() {
+/// `shownPtp` is given what the rows say of PTP.
+int status(PtpLog* shownPtp = nullptr) {
     ClockSourceSetting clockSource;
     const auto entries = loadStreams(std::cerr, &clockSource);
     const DriverState driver = driverState();
     const LiveAnswer answer = liveStatus();
-    printDriverRows(std::cout, driver, answer, ptpNow(answer.live), clockSource,
-                    ptpFileProblem(readPtpFile(), interfaceFor));
+    const PtpLog ptp = ptpNow(answer.live);
+    if (shownPtp) *shownPtp = ptp;
+    printDriverRows(std::cout, driver, answer, ptp, clockSource, ptpFileProblem(readPtpFile(), interfaceFor));
     if (!entries) return kFailed;
 
     const std::vector<ProbedStream> streams = probeStreams(*entries);
@@ -505,20 +507,25 @@ int status() {
 /// After a restart: wait for PTP to lock, then report. `ptp` is the ptp.json
 /// setup wrote, or empty if the driver doesn't run PTP with it.
 int statusAfterRestart(const std::optional<Ptp::Settings>& ptp) {
+    bool hasLocked = false;
     if (ptp) {
         std::cout << "waiting for PTP lock" << std::endl;
         const auto deadline = std::chrono::steady_clock::now() + kLockTimeout;
         while (std::chrono::steady_clock::now() < deadline) {
-            if (Ptp::LogLines::startsWith(ptpNow(liveStatus().live).lock, Ptp::LogLines::kLocked)) break;
+            hasLocked = Ptp::LogLines::startsWith(ptpNow(liveStatus().live).lock, Ptp::LogLines::kLocked);
+            if (hasLocked) break;
             std::this_thread::sleep_for(std::chrono::seconds(2));
         }
     }
-    const int code = status();
+    // The advice goes by the same words as the rows. Listening to the streams takes
+    // seconds, and PTP can change meanwhile
+    PtpLog shown;
+    const int code = status(&shown);
     if (ptp) {
         // Without coreaudiod there is nothing to judge by
         if (coreAudioStartTime().empty()) return code;
         const std::string fileProblem = ptpFileProblem(readPtpFile(), interfaceFor);
-        for (const auto& line : noLockAdvice(ptpNow(liveStatus().live), *ptp, ptpPath(), fileProblem)) {
+        for (const auto& line : noLockAdvice(shown, *ptp, ptpPath(), fileProblem, hasLocked)) {
             std::cout << "next     " << line << std::endl;
         }
     }
