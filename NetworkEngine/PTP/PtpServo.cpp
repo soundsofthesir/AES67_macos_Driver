@@ -398,7 +398,11 @@ void Servo::addSample(const Sample& sample) {
     std::optional<uint64_t> remeasureFromNs = trackGap();
     if (const auto fromNs = dropOldSyncs()) remeasureFromNs = fromNs;
     const std::optional<KeptRate> kept = keptRate_;
+    const LineSnapshot before{h0_, p0_, slope_, intercept_};
     refit();
+    // After a gap, and while a rate is kept, the lines below say when they are measured again
+    const bool afterGap = gap_ || remeasureFromNs || kept;
+    if (lockedOnce_ && !afterGap) raiseDelaysAsLineFell(before, sample);
     if (remeasureFromNs) raiseDelays(*remeasureFromNs);
     // Released: against a rate that was too high, the Delay_Reqs read low
     if (kept && !keptRate_) raiseDelays(kept->sinceNs);
@@ -509,12 +513,28 @@ void Servo::lowerDelaysAfterGap(uint64_t sinceHostNs) {
 void Servo::raiseDelays(uint64_t sinceHostNs) {
     for (DelayPair& d : delays_) {
         if (!d.twiceDelay || nanosBetween(d.hostSend, sinceHostNs) < 0) continue;
-        const double again = nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend);
-        if (again <= *d.twiceDelay) continue;
-        if (delayFarBelow(*d.twiceDelay, again)) delayRemeasuredHigher_ = true;
-        d.twiceDelay = again;
+        raiseDelay(d, nanosBetween(d.masterReceive, p0_) - envelopeOffsetAt(d.hostSend));
     }
     dropBrokenConfirmations();
+}
+
+void Servo::raiseDelaysAsLineFell(const LineSnapshot& before, const Sample& newest) {
+    const LineSnapshot now{h0_, p0_, slope_, intercept_};
+    const double fellNs = syncResidual(now, newest) - syncResidual(before, newest);
+    if (fellNs <= config_.hullLiftNs) return;
+    // Not measured against the new line: it may still run from the Syncs before
+    // a step to those after it, right at its newest end and too high before that
+    for (DelayPair& d : delays_) {
+        if (!d.twiceDelay || nanosBetween(d.hostSend, samples_.front().host) < 0) continue;
+        raiseDelay(d, delayResidual(before, d) + fellNs);
+    }
+    dropBrokenConfirmations();
+}
+
+void Servo::raiseDelay(DelayPair& delay, double twiceDelay) {
+    if (twiceDelay <= *delay.twiceDelay) return;
+    if (delayFarBelow(*delay.twiceDelay, twiceDelay)) delayRemeasuredHigher_ = true;
+    delay.twiceDelay = twiceDelay;
 }
 
 void Servo::keepRateAfterGap() {

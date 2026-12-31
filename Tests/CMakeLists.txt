@@ -1091,6 +1091,17 @@ target_include_directories(TestPtpServoHeldSyncs PRIVATE
 
 target_compile_features(TestPtpServoHeldSyncs PRIVATE cxx_std_17)
 
+add_executable(TestPtpServoPathDelay
+    TestPtpServoPathDelay.cpp
+    ../NetworkEngine/PTP/PtpServo.cpp
+)
+
+target_include_directories(TestPtpServoPathDelay PRIVATE
+    ${CMAKE_SOURCE_DIR}
+)
+
+target_compile_features(TestPtpServoPathDelay PRIVATE cxx_std_17)
+
 add_executable(TestPtpServoScenarios
     TestPtpServoScenarios.cpp
     ../NetworkEngine/PTP/PtpServo.cpp
@@ -1108,7 +1119,7 @@ target_compile_features(TestPtpServoScenarios PRIVATE cxx_std_17)
 # its value; TestPtpClockControl, TestPtpTimeReceiver and TestPtpClockSource
 # still run PtpServo.cpp at -O0. The other build types keep their own level.
 if(AES67_SANITIZE OR AES67_SANITIZE_THREAD)
-    foreach(test TestPtpServo TestPtpTimeCheck TestPtpServoGaps TestPtpServoEarlySyncs TestPtpServoHeldSyncs TestPtpServoScenarios)
+    foreach(test TestPtpServo TestPtpTimeCheck TestPtpServoGaps TestPtpServoEarlySyncs TestPtpServoHeldSyncs TestPtpServoPathDelay TestPtpServoScenarios)
         target_compile_options(${test} PRIVATE -O1)
     endforeach()
 endif()
@@ -1259,6 +1270,7 @@ add_test(NAME PtpServo COMMAND TestPtpServo)
 add_test(NAME PtpServoGaps COMMAND TestPtpServoGaps)
 add_test(NAME PtpServoEarlySyncs COMMAND TestPtpServoEarlySyncs)
 add_test(NAME PtpServoHeldSyncs COMMAND TestPtpServoHeldSyncs)
+add_test(NAME PtpServoPathDelay COMMAND TestPtpServoPathDelay)
 add_test(NAME PtpServoScenarios COMMAND TestPtpServoScenarios)
 add_test(NAME PtpTimeReceiver COMMAND TestPtpTimeReceiver)
 add_test(NAME PtpClockControl COMMAND TestPtpClockControl)

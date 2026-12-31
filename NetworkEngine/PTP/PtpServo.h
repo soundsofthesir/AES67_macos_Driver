@@ -43,7 +43,12 @@ namespace Ptp {
 /// forgery still walks it down at the capped rate (#312).
 /// Until the first lock each is measured against the newest line; from then
 /// on, against the line when it arrived, so a later change of slope cannot
-/// rewrite it.
+/// rewrite it. Only where the line proves to have been too high does it
+/// change. When Syncs leave the hull, a step is followed or a gap is over, the
+/// exchanges since then are measured again. When, with no gap, the line comes
+/// down by more than hullLiftNs with one Sync, those in the window are raised
+/// by as much: a step it missed has then left the middle of the window
+/// (#339, #367).
 ///
 /// Lock is judged independently of the estimate: by how well it predicts
 /// each new Sync before that Sync is used, and by how few Syncs had to be
@@ -187,12 +192,14 @@ public:
         // the reply is compared with the lowest exchange that is not alone, not
         // only with the path delay (#362). What is left are exchanges never
         // measured again: those from before the Sync that showed the line
-        // wrong, and all of them after a missed step, until its older Syncs
-        // have left the window (#339, #356). In simulation, with one low reply
-        // around a step of 0.15 to 0.45 ms up and 1 Sync in 40 early, the
+        // wrong, and all of them after a missed step, until the line comes down
+        // to the Syncs from after it (#339, #356). In simulation, with one low
+        // reply around a step of 0.15 to 0.45 ms up and 1 Sync in 40 early, the
         // reply moved the path delay by more than 55 us while Locked in 16 of
         // 30,720 runs at 8 Sync/s and 292 of 30,720 at 1 Sync/s, by up to
-        // 294 us. Without early Syncs it is rare: 10 of 61,440 runs at
+        // 294 us. That was before a line that comes down raised the exchanges:
+        // it took a like case from 2 to 0 and from 27 to 11 of 2,400 runs.
+        // Without early Syncs it is rare: 10 of 61,440 runs at
         // 1 Sync/s, counting new seeds and those the rule was chosen on. With
         // a rate change after a gap instead it was 75 of 17,280 at 1 Sync/s
         // and 1,529 of 17,280 at 0.5 Sync/s, also while Locked. No bound is
@@ -848,6 +855,10 @@ private:
     // The second also once a kept rate is released. Call updatePathDelay after it
     void lowerDelaysAfterGap(uint64_t sinceHostNs);
     void raiseDelays(uint64_t sinceHostNs);
+    // The refit for this Sync put the line lower there, by more than hullLiftNs:
+    // the Delay_Reqs in the window read too low, by at least as much. Raises only
+    void raiseDelaysAsLineFell(const LineSnapshot& before, const Sample& newest);
+    void raiseDelay(DelayPair& delay, double twiceDelay);  // if that is higher
     void keepRateAfterGap();     // when the Syncs from before it go, if the new ones agree with the line
     void releaseRateAfterGap();  // once the new ones fill the window, or show the line wrong
     size_t maxSyncs() const;  // the most samples_ may hold
