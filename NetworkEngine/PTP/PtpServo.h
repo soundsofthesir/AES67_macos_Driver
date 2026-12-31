@@ -860,8 +860,10 @@ private:
     // those of the Delay_Reqs in the window that were measured while it was too high
     // read too low. A line can come down in pieces, so each is measured against the
     // line from before this one and that from before the first, fallingFrom_, both
-    // moved down to where the line is now. The highest counts. One from before the
-    // line was lifted can come out too high, by up to the fall
+    // moved down to where the line is now. The highest counts, but the second adds
+    // no more than kEarlierPiecesNs. The fall is over once the Sync of its last piece
+    // has left the window. One from before the line was lifted can come out too
+    // high, by up to the fall
     void raiseDelaysAsLineFell(const LineSnapshot& before, const Sample& newest);
     void raiseDelay(DelayPair& delay, double twiceDelay);  // if that is higher
     void keepRateAfterGap();     // when the Syncs from before it go, if the new ones agree with the line

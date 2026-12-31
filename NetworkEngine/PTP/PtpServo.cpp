@@ -33,8 +33,9 @@ double medianOf(const std::deque<double>& values) {
 constexpr double kTrustedSpanFraction = 0.5;
 // From this fraction of it on, the window counts as full (releaseSlope)
 constexpr double kFullWindowFraction = 0.9;
-// Pieces of one fall of the line come no further apart than this
-constexpr double kFallSeconds = 20.0;
+// The earlier pieces of a fall raise a Delay_Req by at most this much more. The
+// slopes of the lines differ too, and the older it is, the more that adds
+constexpr double kEarlierPiecesNs = 125000.0;
 
 // A gap (trackGap): longer than this many Sync intervals, and than this
 // fraction of the window
@@ -527,14 +528,16 @@ void Servo::raiseDelaysAsLineFell(const LineSnapshot& before, const Sample& newe
     if (fellNs <= config_.hullLiftNs) return;
     // Against the line between two pieces of a fall, an older Delay_Req still
     // reads as low as before the first: that line has only come down at its end
-    if (!fallingFrom_ || nanosBetween(newest.host, fellAtNs_) > kFallSeconds * 1e9) fallingFrom_ = before;
+    if (!fallingFrom_ || nanosBetween(fellAtNs_, samples_.front().host) < 0) fallingFrom_ = before;
     fellAtNs_ = newest.host;
     const double fellInAllNs = syncResidual(now, newest) - syncResidual(*fallingFrom_, newest);
     // Not measured against the new line: it may still run from the Syncs before
     // a step to those after it, right at its newest end and too high before that
     for (DelayPair& d : delays_) {
         if (!d.twiceDelay || nanosBetween(d.hostSend, samples_.front().host) < 0) continue;
-        raiseDelay(d, std::max(delayResidual(before, d) + fellNs, delayResidual(*fallingFrom_, d) + fellInAllNs));
+        const double byThisFall = delayResidual(before, d) + fellNs;
+        const double byAll = delayResidual(*fallingFrom_, d) + fellInAllNs;
+        raiseDelay(d, std::max(byThisFall, std::min(byAll, byThisFall + kEarlierPiecesNs)));
     }
     dropBrokenConfirmations();
 }
