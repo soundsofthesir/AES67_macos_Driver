@@ -33,6 +33,8 @@ double medianOf(const std::deque<double>& values) {
 constexpr double kTrustedSpanFraction = 0.5;
 // From this fraction of it on, the window counts as full (releaseSlope)
 constexpr double kFullWindowFraction = 0.9;
+// Pieces of one fall of the line come no further apart than this
+constexpr double kFallSeconds = 20.0;
 
 // A gap (trackGap): longer than this many Sync intervals, and than this
 // fraction of the window
@@ -72,6 +74,7 @@ void Servo::startTimeline() {
     loneAbove_.clear();
     heldSlope_.reset();
     keptRate_.reset();
+    fallingFrom_.reset();
     congestionRecoveryCooldown_ = 0;
     rejected_.clear();
     stepCandidates_.clear();
@@ -522,11 +525,16 @@ void Servo::raiseDelaysAsLineFell(const LineSnapshot& before, const Sample& newe
     const LineSnapshot now{h0_, p0_, slope_, intercept_};
     const double fellNs = syncResidual(now, newest) - syncResidual(before, newest);
     if (fellNs <= config_.hullLiftNs) return;
+    // Against the line between two pieces of a fall, an older Delay_Req still
+    // reads as low as before the first: that line has only come down at its end
+    if (!fallingFrom_ || nanosBetween(newest.host, fellAtNs_) > kFallSeconds * 1e9) fallingFrom_ = before;
+    fellAtNs_ = newest.host;
+    const double fellInAllNs = syncResidual(now, newest) - syncResidual(*fallingFrom_, newest);
     // Not measured against the new line: it may still run from the Syncs before
     // a step to those after it, right at its newest end and too high before that
     for (DelayPair& d : delays_) {
         if (!d.twiceDelay || nanosBetween(d.hostSend, samples_.front().host) < 0) continue;
-        raiseDelay(d, delayResidual(before, d) + fellNs);
+        raiseDelay(d, std::max(delayResidual(before, d) + fellNs, delayResidual(*fallingFrom_, d) + fellInAllNs));
     }
     dropBrokenConfirmations();
 }
@@ -1503,6 +1511,7 @@ void Servo::moveLine(double slope, const std::vector<Sample>& since, uint64_t re
     // The new Syncs are too few to give a rate. The old line gives it
     heldSlope_ = slope;
     keptRate_.reset();
+    fallingFrom_.reset();
     samples_.assign(since.begin(), since.end());
     burstStart_ = samples_.back();
     predictionErrors_.clear();

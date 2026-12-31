@@ -856,7 +856,9 @@ private:
     void lowerDelaysAfterGap(uint64_t sinceHostNs);
     void raiseDelays(uint64_t sinceHostNs);
     // The refit for this Sync put the line lower there, by more than hullLiftNs:
-    // the Delay_Reqs in the window read too low, by at least as much. Raises only
+    // the Delay_Reqs in the window read too low, by at least as much. A line can
+    // come down in pieces, so they are also raised by what it came down in all
+    // since the first of them, fallingFrom_. Raises only
     void raiseDelaysAsLineFell(const LineSnapshot& before, const Sample& newest);
     void raiseDelay(DelayPair& delay, double twiceDelay);  // if that is higher
     void keepRateAfterGap();     // when the Syncs from before it go, if the new ones agree with the line
@@ -1001,6 +1003,8 @@ private:
         uint64_t sinceNs;  // the first Sync after the gap
     };
     std::optional<KeptRate> keptRate_;
+    std::optional<LineSnapshot> fallingFrom_;  // the line before it began to come down, see raiseDelaysAsLineFell
+    uint64_t fellAtNs_{0};                     // the Sync with which it last did
     std::optional<double> heldSlope_;      // after a small step: the rate from before it
     size_t congestionRecoveryCooldown_{0};  // Syncs on the line still needed after queueing
     std::deque<bool> rejected_;            // per Sync received

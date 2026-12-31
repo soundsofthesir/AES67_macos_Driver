@@ -95,12 +95,14 @@ Sum macs(int64_t stepNs) {
 
 // A missed step down leaves the line too high until its Syncs have left half
 // the window. The exchanges measured until then read low, and used to keep the
-// servo Locked and wrong for 22 to 35 s a run after the line had come right
+// servo Locked and wrong for 22 to 35 s a run after the line had come right.
+// The line often comes down in two pieces. While only the larger one counted,
+// 0.3 s a run were left after a step of 300 us, and 1.1 s after one of 450
 void testAfterAStepDown() {
     for (const int64_t us : {200, 300, 450}) {
         std::cout << "Test: the master's time steps down by " << us << " us" << std::endl;
         const Sum sum = macs(-us * 1000);
-        CHECK(sum.wrongLateSeconds <= 3.0 * kMacs,
+        CHECK(sum.wrongLateSeconds <= 0.15 * kMacs,
               "not wrong again once the line is right (" << sum.wrongLateSeconds / kMacs << " s a run)");
         CHECK(sum.wrongSeconds <= 12.0 * kMacs, "wrong for no more than 12 s a run (" << sum.wrongSeconds / kMacs << " s)");
     }
