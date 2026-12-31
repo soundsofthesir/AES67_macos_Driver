@@ -156,9 +156,9 @@ void testADoubtCountsAtOnce() {
 
 void testAStepBackShowsWithTheFirstEarlyDelayReq() {
     std::cout << "Late Syncs and an early Delay_Req after the last Sync on the line are a step back" << std::endl;
-    const TimeCheck::Config config;
-    const double earlyUs = -config.earlyDelayReqNs / 1000.0;
-    const double lateUs = config.limitNs / 1000.0 + 5.0;
+    // In numbers and not from the Config, so that a changed value shows here
+    constexpr double kLateUs = 80.0;    // the limit is 75
+    constexpr double kEarlyUs = -55.0;  // and here 50
     // The last Sync on the line, then `syncs` late ones, and among them one Delay_Req
     const auto isConfirmedAfter = [&](size_t syncs, double syncUs, double delayUs) {
         ByHand mac;
@@ -169,14 +169,14 @@ void testAStepBackShowsWithTheFirstEarlyDelayReq() {
         mac.run(static_cast<double>(syncs - 1) * kStepSeconds, 0.0, syncUs);
         return mac.check.isConfirmed();
     };
-    CHECK(!isConfirmedAfter(config.fewestLateSyncs, lateUs, earlyUs - 5.0), "with the third late Sync the time is in doubt");
-    CHECK(isConfirmedAfter(config.fewestLateSyncs - 1, lateUs, earlyUs - 5.0), "not with the second");
-    CHECK(isConfirmedAfter(8, lateUs, earlyUs + 5.0), "nor if the Delay_Req is hardly early");
-    CHECK(isConfirmedAfter(8, lateUs - 10.0, earlyUs - 5.0), "nor if the Syncs are hardly late");
+    CHECK(!isConfirmedAfter(3, kLateUs, kEarlyUs), "with the third late Sync the time is in doubt");
+    CHECK(isConfirmedAfter(2, kLateUs, kEarlyUs), "not with the second");
+    CHECK(isConfirmedAfter(8, kLateUs, -45.0), "nor if the Delay_Req is hardly early");
+    CHECK(isConfirmedAfter(8, 70.0, kEarlyUs), "nor if the Syncs are hardly late");
 
     ByHand before;
     before.run(60.0);
-    before.delay(earlyUs - 5.0);
+    before.delay(kEarlyUs);
     before.run(kStepSeconds);
     CHECK(before.run(5.0, 0.0, 300.0) == 5.0, "a Delay_Req from before the last Sync on the line says nothing about those since");
 }
