@@ -34,6 +34,13 @@ namespace Ptp {
 /// together make limitNs or more, or no Delay_Req was answered, the time isn't
 /// confirmed. One direction alone needs 1.6 times limitNs for that.
 ///
+/// After a step back, a Sync from before it keeps fitting the line for syncSeconds,
+/// so only the Delay_Reqs show the step at first, and one has to be 1.6 times
+/// limitNs early. So the check also asks what came since the last Sync within
+/// limitNs of the line: with fewestLateSyncs or more, all later than that, and a
+/// Delay_Req that is earlyDelayReqNs or more too early, the time isn't confirmed.
+/// Queueing makes many Syncs late, but it never makes a Delay_Req early.
+///
 /// The windows are short, because a line that turns leaves older packets off it.
 /// Where few packets are on time, a short one may hold none. So a window reaches
 /// further back, up to longestSeconds, until its three least queued packets lie
@@ -75,6 +82,8 @@ public:
         // there are more than two and more than this share of the window
         double earlyNs{50000.0};
         double earlyShare{0.1};
+        size_t fewestLateSyncs{3};
+        double earlyDelayReqNs{50000.0};
         double returnSeconds{8.0};
         double boundSeconds{16.0};  // for largestErrorNs()
     };
@@ -227,12 +236,12 @@ private:
             }
             return best;
         }
-
-    private:
+        const std::deque<Packet>& kept() const { return kept_; }
         static double offFrom(const Servo::Estimate& line, const Packet& packet) {
             return static_cast<double>(static_cast<int64_t>(packet.masterNs - line.masterAt(packet.hostNs)));
         }
 
+    private:
         // More than kLongestWindowSeconds holds. Only host times that jump could pass it
         static constexpr std::size_t kMost = 1100;
         std::deque<Packet> kept_;
@@ -262,13 +271,28 @@ private:
         return std::clamp(wanted, config_.delayReqSeconds, std::max(config_.delayReqSeconds, kLongestWindowSeconds));
     }
 
+    /// Since the last Sync on the line, only late ones came, and a Delay_Req that is too early
+    bool looksSteppedBack(const Following& now) const {
+        const auto& syncs = syncs_.kept();
+        const auto lastOnLine = std::find_if(syncs.rbegin(), syncs.rend(), [&](const Packet& sync) {
+            return syncs_.offFrom(*now.time, sync) + now.pathDelayNs > -config_.limitNs;
+        });
+        if (static_cast<size_t>(lastOnLine - syncs.rbegin()) < config_.fewestLateSyncs) return false;
+        const auto& delays = delays_.kept();
+        for (auto delay = delays.rbegin(); delay != delays.rend(); ++delay) {
+            if (lastOnLine != syncs.rend() && secondsBetween(lastOnLine->hostNs, delay->hostNs) <= 0.0) return false;
+            if (delays_.offFrom(*now.time, *delay) - now.pathDelayNs <= -config_.earlyDelayReqNs) return true;
+        }
+        return false;
+    }
+
     bool fits(uint64_t nowNs, const Following& now) const {
         if (!now.time) return false;
         if (now.usesPeerDelay) {
             const auto sync = syncs_.leastQueued(*now.time, config_.longestSeconds, nowNs);
             return now.isLinkMeasured && sync && std::fabs(*sync) < config_.limitNs;
         }
-        if (now.pathDelayNs <= 0.0) return false;
+        if (now.pathDelayNs <= 0.0 || looksSteppedBack(now)) return false;
         // The servo's time is its line plus the path delay, so a Sync on the line
         // is the path delay below the time. A Delay_Req on time is as far above it
         const double windowNow = delayReqSeconds(now);
