@@ -925,7 +925,7 @@ void testNewSocketsEndTheConfirmation() {
     std::cout << "Once the sockets are opened again the time has to be confirmed again" << std::endl;
     ScriptedMaster master(ScriptedMaster::Settings{});
     TimeReceiver::Config config = receiverConfig();
-    config.timeCheck = {30.0, 5e6, 0.5, 2.0};  // wide enough for a busy machine
+    config.timeCheck = wideTimeCheck(30.0, 0.5);
     TimeReceiver receiver(config);
     const auto isConfirmed = [&] { return receiver.status().isTimeConfirmed; };
     CHECK(receiver.start(), "the receiver should start");

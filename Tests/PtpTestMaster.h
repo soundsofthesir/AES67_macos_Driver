@@ -353,6 +353,16 @@ inline TimeReceiver::Config receiverConfig(bool unicast = false) {
     return c;
 }
 
+/// A check of the time that looks at so many seconds, with limits wide enough for a busy machine
+inline TimeCheck::Config wideTimeCheck(double seconds, double returnSeconds) {
+    TimeCheck::Config c;
+    c.limitNs = c.earlyNs = 5e6;
+    c.delayReqSeconds = c.syncSeconds = c.longestSeconds = seconds;
+    c.returnSeconds = returnSeconds;
+    c.boundSeconds = 2.0;
+    return c;
+}
+
 // For a failed test: what the receiver saw, against the master's true clock
 inline std::string describe(const TimeReceiver::Status& status, const ScriptedMaster& master) {
     static const char* const kStates[] = {"Acquiring", "Locked", "Holdover"};

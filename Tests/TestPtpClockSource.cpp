@@ -261,7 +261,7 @@ void testTheWordChangesAndTheLockDoesNot() {
     ScriptedMaster master(ScriptedMaster::Settings{});
     PtpClockSource::Config config;
     config.receiver = receiverConfig();
-    config.receiver.timeCheck = {2.0, 5e6, 1.0, 2.0};  // short, and wide enough for a busy machine
+    config.receiver.timeCheck = wideTimeCheck(2.0, 1.0);
     PtpClockSource source(config, device.clock, device.sampleRate, [](uint32_t, double) {}, [&] { ++device.changes; });
     const auto isConfirmed = [&] { return source.status().receiver.isTimeConfirmed; };
     const int atStart = TestSupport::noticesLogged;

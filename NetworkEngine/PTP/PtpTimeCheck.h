@@ -5,10 +5,12 @@
 
 #include "PtpServo.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <optional>
 
 namespace AES67 {
@@ -21,20 +23,38 @@ namespace Ptp {
 /// line through the same Syncs. One below the line looks like a Sync that had to
 /// wait, so the line can stay too high for a minute after the master's time went
 /// back or the path got longer. Delay_Reqs go the other way and aren't part of
-/// the servo's test. The least queued one of the last windowSeconds should give
-/// the servo's own path delay. If it is limitNs or more off, or there is none,
-/// the time isn't confirmed.
+/// the servo's test.
+///
+/// So the check takes the least queued packet of each direction, and how much
+/// earlier or later it is than the servo's time says. Half the sum of the two is
+/// how far that time is off: what a wrong path delay adds to one it takes from the
+/// other. Half their difference is the part of the path delay that doesn't fit. It
+/// counts for disagreementShare, because a servo whose line is wrong soon has a
+/// wrong path delay too, and the two can hide each other in the sum. If both
+/// together make limitNs or more, or no Delay_Req was answered, the time isn't
+/// confirmed. One direction alone needs 1.6 times limitNs for that.
+///
+/// The windows are short, because a line that turns leaves older packets off it.
+/// Where few packets are on time, a short one may hold none. So a window reaches
+/// further back, up to longestSeconds, until its three least queued packets lie
+/// within limitNs of each other.
+///
+/// Queueing never makes a packet early, so a few Syncs above the line are broken
+/// timestamps, and the check leaves them out as the servo does. Many of them are
+/// a step up.
 ///
 /// With peer delay no Delay_Req goes out. Then the link's delay must be measured,
-/// and the least queued Sync must lie within limitNs of the line. That is weaker,
-/// because the line comes from the Syncs too.
+/// and the least queued Sync of longestSeconds must lie within limitNs of the
+/// line. That is weaker, because the line comes from the Syncs too.
 ///
 /// The time is confirmed only while the servo is Locked. A doubt counts at once.
 /// It is over when the packets have fitted for returnSeconds, and at least
 /// kFewestToReturn of them, so what people read doesn't change back and forth.
 ///
-/// Packets from before a new timeline or a jump of the line say nothing about
-/// the time after it, so the check forgets them.
+/// Packets from before a new timeline say nothing about the time after it, so the
+/// check forgets them. It does so too when the line jumps and they don't fit it
+/// any more, as after a step. If they still fit, the servo has only drawn its
+/// line better, and that is no reason for a doubt.
 ///
 /// It can't see a path that is slower in one direction, a master whose own time
 /// drifts away smoothly, or answers that are all wrong by the same amount. Nor
@@ -45,8 +65,16 @@ namespace Ptp {
 class TimeCheck {
 public:
     struct Config {
-        double windowSeconds{32.0};
         double limitNs{75000.0};
+        double disagreementShare{0.25};
+        double delayReqSeconds{16.0};
+        double syncSeconds{8.0};
+        size_t fewestSyncs{14};  // a master that sends few gets a longer window than syncSeconds
+        double longestSeconds{32.0};
+        // Syncs further than this above the line are broken timestamps, unless
+        // there are more than two and more than this share of the window
+        double earlyNs{50000.0};
+        double earlyShare{0.1};
         double returnSeconds{8.0};
         double boundSeconds{16.0};  // for largestErrorNs()
     };
@@ -92,12 +120,12 @@ public:
 
     /// Call often, and after the packets that came: a doubt counts from this call on.
     void update(uint64_t nowNs, const Following& now) {
-        if (now.generation != generation_ || hasJumped(nowNs, now.time)) forget();
+        if (now.generation != generation_ || (hasJumped(nowNs, now.time) && !fits(nowNs, now))) forget();
         generation_ = now.generation;
         line_ = now.time;
         syncs_.dropOlderThan(kLongestWindowSeconds, nowNs);
         delays_.dropOlderThan(kLongestWindowSeconds, nowNs);
-        if (now.state != Servo::State::Locked || !now.time || !fits(nowNs, now)) {
+        if (now.state != Servo::State::Locked || !fits(nowNs, now)) {
             doubt();
             return;
         }
@@ -153,18 +181,58 @@ private:
         /// How many have come, including those not kept
         uint64_t added() const { return added_; }
 
+        /// Where to look for the least queued one, and which not to take
+        struct Search {
+            double seconds;
+            double longestSeconds;  // go on for this long until there are `fewest` and three lie within `nearNs`
+            size_t fewest;
+            double nearNs;
+            double earlyNs;     // one this much too early for the line isn't taken
+            double earlyShare;  // unless more than two, and more than this share, are
+        };
+        /// How far that one is from `line`
+        std::optional<double> leastQueued(const Servo::Estimate& line, const Search& search, uint64_t nowNs) const {
+            // Queueing puts a Sync below the line and a Delay_Req above it. Here it is always above
+            constexpr double kSign = kHighest ? -1.0 : 1.0;
+            constexpr double kNone = std::numeric_limits<double>::infinity();
+            std::array<double, 3> least{kNone, kNone, kNone};  // in order
+            double earliest = kNone;
+            size_t count = 0;
+            size_t early = 0;
+            for (auto packet = kept_.rbegin(); packet != kept_.rend(); ++packet) {
+                const double age = secondsBetween(packet->hostNs, nowNs);
+                const bool isEnough = count >= search.fewest && least[2] - least[0] <= search.nearNs;
+                if (age > search.longestSeconds || (age > search.seconds && isEnough)) break;
+                const double off = kSign * offFrom(line, *packet);
+                ++count;
+                earliest = std::min(earliest, off);
+                if (off < -search.earlyNs) {
+                    ++early;
+                } else if (off < least[2]) {
+                    least[2] = off;
+                    std::sort(least.begin(), least.end());
+                }
+            }
+            if (count == 0) return std::nullopt;
+            const bool areMany = early > 2 && static_cast<double>(early) > search.earlyShare * static_cast<double>(count);
+            return kSign * (areMany || least[0] == kNone ? earliest : least[0]);
+        }
         /// How far the least queued one of the last `seconds` is from `line`
         std::optional<double> leastQueued(const Servo::Estimate& line, double seconds, uint64_t nowNs) const {
             std::optional<double> best;
             for (auto packet = kept_.rbegin(); packet != kept_.rend(); ++packet) {
                 if (secondsBetween(packet->hostNs, nowNs) > seconds) break;
-                const auto off = static_cast<double>(static_cast<int64_t>(packet->masterNs - line.masterAt(packet->hostNs)));
+                const double off = offFrom(line, *packet);
                 if (!best || (kHighest ? off > *best : off < *best)) best = off;
             }
             return best;
         }
 
     private:
+        static double offFrom(const Servo::Estimate& line, const Packet& packet) {
+            return static_cast<double>(static_cast<int64_t>(packet.masterNs - line.masterAt(packet.hostNs)));
+        }
+
         // More than kLongestWindowSeconds holds. Only host times that jump could pass it
         static constexpr std::size_t kMost = 1100;
         std::deque<Packet> kept_;
@@ -189,19 +257,34 @@ private:
         return std::fabs(static_cast<double>(moved)) >= config_.limitNs;
     }
 
-    double windowSeconds(const Following& now) const {
-        if (now.usesPeerDelay) return config_.windowSeconds;
+    double delayReqSeconds(const Following& now) const {
         const double wanted = kDelayReqsInWindow * std::ldexp(1.0, now.logDelayReqInterval);
-        return std::clamp(wanted, config_.windowSeconds, std::max(config_.windowSeconds, kLongestWindowSeconds));
+        return std::clamp(wanted, config_.delayReqSeconds, std::max(config_.delayReqSeconds, kLongestWindowSeconds));
     }
 
     bool fits(uint64_t nowNs, const Following& now) const {
+        if (!now.time) return false;
         if (now.usesPeerDelay) {
-            const auto sync = syncs_.leastQueued(*now.time, windowSeconds(now), nowNs);
+            const auto sync = syncs_.leastQueued(*now.time, config_.longestSeconds, nowNs);
             return now.isLinkMeasured && sync && std::fabs(*sync) < config_.limitNs;
         }
-        const auto delay = delays_.leastQueued(*now.time, windowSeconds(now), nowNs);
-        return now.pathDelayNs > 0.0 && delay && std::fabs(*delay - now.pathDelayNs) < config_.limitNs;
+        if (now.pathDelayNs <= 0.0) return false;
+        // The servo's time is its line plus the path delay, so a Sync on the line
+        // is the path delay below the time. A Delay_Req on time is as far above it
+        const double windowNow = delayReqSeconds(now);
+        constexpr double kAny = std::numeric_limits<double>::infinity();
+        const auto delay = delays_.leastQueued(
+            *now.time, {windowNow, std::max(windowNow, config_.longestSeconds), 0, config_.limitNs, kAny, 1.0}, nowNs);
+        const auto sync = syncs_.leastQueued(*now.time,
+                                             {config_.syncSeconds, config_.longestSeconds, config_.fewestSyncs,
+                                              config_.limitNs, config_.earlyNs - now.pathDelayNs, config_.earlyShare},
+                                             nowNs);
+        if (!delay || !sync) return false;
+        const double delayOffNs = *delay - now.pathDelayNs;
+        const double syncOffNs = *sync + now.pathDelayNs;
+        const double timeOffNs = std::fabs(delayOffNs + syncOffNs) / 2.0;
+        const double disagreementNs = std::fabs(delayOffNs - syncOffNs) / 2.0;
+        return timeOffNs + config_.disagreementShare * disagreementNs < config_.limitNs;
     }
 
     std::optional<double> largestError(uint64_t nowNs, const Following& now) const {
