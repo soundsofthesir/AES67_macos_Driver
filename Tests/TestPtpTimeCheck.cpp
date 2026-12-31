@@ -241,6 +241,19 @@ void testFewPacketsOnTime() {
     CHECK(confirmed == 200.0, "and one Sync in 10 s (" << confirmed << " s of 200)");
 }
 
+// In seconds and not from Config, so that a change of the windows shows here
+void testTheWindowsAreShort() {
+    std::cout << "Packets that are all late by the same time are a doubt once the last on time is too old" << std::endl;
+    ByHand delays;
+    delays.run(60.0);
+    const double delaysLasted = delays.run(40.0, 200.0);
+    CHECK(delaysLasted > 15.0 && delaysLasted < 17.0, "16 s for Delay_Reqs (" << delaysLasted << " s)");
+    ByHand syncs;
+    syncs.run(60.0);
+    const double syncsLasted = syncs.run(40.0, 0.0, 200.0);
+    CHECK(syncsLasted > 7.0 && syncsLasted < 9.0, "8 s for Syncs (" << syncsLasted << " s)");
+}
+
 void testEarlySyncs() {
     std::cout << "A few Syncs with a time that is too early are no doubt" << std::endl;
     ByHand mac;
@@ -253,6 +266,18 @@ void testEarlySyncs() {
     CHECK(confirmed == 120.0, "one every 4 s (" << confirmed << " s of 120)");
     mac.run(4.0, 0.0, -400.0);
     CHECK(!mac.check.isConfirmed(), "but half of them are: the master's time went up");
+
+    // How early a Sync is counts from the line, which the path delay is below the time
+    ByHand farAway;
+    const double moreUs = 240.0;
+    farAway.now.pathDelayNs += moreUs * 1000.0;
+    farAway.run(60.0, moreUs, moreUs);
+    confirmed = 0.0;
+    for (int i = 0; i < 30; ++i) {
+        farAway.sync(moreUs - 200.0);
+        confirmed += farAway.run(4.0, moreUs, moreUs);
+    }
+    CHECK(confirmed == 120.0, "nor on a long path, where they are still behind the time (" << confirmed << " s of 120)");
 }
 
 // The network can send any timestamp. The sanitizer builds stop on an overflow
@@ -678,6 +703,7 @@ int main() {
     testAnErrorCountsOnce();
     testOneWayDoesNotHideTheOther();
     testFewPacketsOnTime();
+    testTheWindowsAreShort();
     testEarlySyncs();
     testATimestampThatIsFarOff();
     testTheWordDoesNotFlicker();

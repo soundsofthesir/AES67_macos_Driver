@@ -48,7 +48,8 @@ namespace Ptp {
 ///
 /// Queueing never makes a packet early, so a few Syncs above the line are broken
 /// timestamps, and the check leaves them out as the servo does. Many of them are
-/// a step up.
+/// a step up. They are counted by kSlotNs, of which each keeps its earliest Sync,
+/// so at more than 8 Syncs a second fewer broken ones are taken for a step.
 ///
 /// With peer delay no Delay_Req goes out. Then the link's delay must be measured,
 /// and the least queued Sync of longestSeconds must lie within limitNs of the
@@ -65,7 +66,8 @@ namespace Ptp {
 ///
 /// It can't see a path that is slower in one direction, a master whose own time
 /// drifts away smoothly, or answers that are all wrong by the same amount. Nor
-/// does it see a change before the first packets that show it.
+/// does it see a change before the first packets that show it. With few Delay_Reqs
+/// that takes longer, and after a step the old ones can fit a line that is turning.
 ///
 /// Memory is bounded: of the packets of each kSlotNs it keeps the least queued
 /// one. Not thread-safe: the TimeReceiver's thread owns it.
