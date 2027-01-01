@@ -432,10 +432,11 @@ With the last two, only the word changes. The device's clock follows PTP as befo
 How the time is confirmed:
 
 - The driver takes the packet that was held up least in each direction, of the Delay_Reqs of the last 16 seconds and of the Syncs of the last 8. Together the two say how far the time is off and how well the path delay in use fits. The first plus a quarter of the second must be under 75 µs. If the packets of one direction fit and those of the other don't, that is so up to 120 µs.
+- A step back of the master's time shows sooner. If the last 3 Syncs or more were all over 75 µs late, and since the last one before them a Delay_Req was 50 µs or more too early, the time isn't confirmed.
 - When few packets come on time, it looks back for up to 32 seconds. If the master asks for less than one Delay_Req a second, it takes the last 16 instead, but none older than 128 seconds. A master that asks for one every 16 seconds gives so few that a right time often counts as not confirmed.
-- A Sync that is more than 50 µs too early has a wrong time and doesn't count. If there are more than two of them, and they are more than a tenth, they do count, because the master's time has then most likely gone up.
+- A Sync that is more than 50 µs too early has a wrong time and doesn't count. If there are more than two of them, and they are more than a tenth, they do count, because the master's time has then most likely gone up. The driver looks at the earliest Sync of each eighth of a second only, so at more than 8 Syncs a second fewer wrong ones are enough for that. In simulation, 1 wrong Sync in 40 made a right time `unlocked` for 8% of the time at 16 a second, and for 63% at 32.
 - One look at which the packets don't fit is enough for `unlocked`. For `locked` they must have fitted for 8 seconds, and at least 3 new ones must have come. So the word doesn't change back and forth with each packet.
-- One answer with a wrong time can make it `unlocked` for about 24 seconds. That answer counts for 16 seconds, and then the others must have fitted for 8. With a master that asks for one Delay_Req every 8 seconds it can take about 150 seconds.
+- One answer with a wrong time can make it `unlocked` for about 24 seconds. That answer counts for 16 seconds, and then the others must have fitted for 8. It takes longer if no Sync has come within 75 µs of the driver's time since that answer. With a master that asks for one Delay_Req every 8 seconds it can take about 150 seconds.
 - With [`peerDelay`](#peer-to-peer-delay) there are no Delay_Reqs. Then the neighbour's link must be measured, and the Sync held up least in the last 32 seconds must lie within 75 µs of the driver's time. That is weaker, because the time comes from the same Syncs.
 - While the Mac is the grandmaster, the time is its own, and it is always `locked`. The Manager app says "This Mac" then.
 
@@ -448,21 +449,21 @@ The check doesn't make the time more accurate, and it can't see everything:
 - **A master whose time drifts away smoothly, or answers that are all wrong by the same amount.** Nothing in the packets shows either.
 - **The first seconds after any change,** until packets have come that show it.
 
-In simulation, `unlocked` covered these parts of the seconds in which the servo was locked and the time over 0.1 ms off. The second number is how many such seconds a run had. Nothing here was measured on a real network. Each row is from 200 runs or more, of 5 minutes each:
+In simulation, `unlocked` covered these parts of the seconds in which the servo was locked and the time over 0.1 ms off. The second number is how many such seconds a run had. Nothing here was measured on a real network. Each row is from 200 runs or more, of 5 minutes each, and the last from 100:
 
 | What happened | At 8 Syncs a second | At 1 a second |
 |---|---|---|
-| The master's time went up by 0.2, 0.3 or 0.45 ms | 5% of 0.8 s a run | 16% of 5.8 s |
-| It went down by as much | 56% of 4.0 s | 85% of 14 s |
-| The master ran 10 ppm slower from a moment on | 95% of 63 s | 89% of 57 s |
-| Gaps in the Syncs | hardly ever off | 76% of 0.7 s |
-| 1 Sync in 40 with a time that is 0.2 to 1 ms too early | 78% of 0.1 s | 85% of 0.5 s |
+| The master's time went up by 0.2, 0.3 or 0.45 ms | 6% of 0.7 s a run | 15% of 5.5 s |
+| It went down by as much | 62% of 3.1 s | 89% of 13 s |
+| The master ran 10 ppm slower from a moment on | 79% of 10 s | 73% of 14 s |
+| Gaps in the Syncs | hardly ever off | 11% of 0.3 s |
+| 1 Sync in 40 with a time that is 0.2 to 1 ms too early | 63% of 0.1 s | 90% of 0.6 s |
 | Every 80 seconds, 4 answers with a time that is 0.4 ms too early | 100% of 152 s | 100% of 153 s |
-| From a moment on only forged answers, all with the same delay that is too short | 7% of 223 s | 8% of 224 s |
+| From a moment on only forged answers, all with the same delay that is too short | 11% of 223 s | 11% of 223 s |
 
-After a step, the driver said `locked` with a wrong time for 20 seconds at most. With the forged answers it went on until the run ended.
+After a step, the driver said `locked` with a wrong time for 16 seconds at most with one Delay_Req a second. With one every 16 seconds it was up to 36 seconds after a step down. With the forged answers it went on until the run ended.
 
-A right time was called `unlocked` for 0.1% and 0.3% of the time on a simulated network without faults, and for 2.3% and 9.0% on a rough one with many delayed or lost packets. A Mac's own timestamps vary more than those of the simulation. With packets recorded on a virtual Mac, and noise added like its own, it was 1.8% without a fault, for 24 seconds at most. With 40% more noise it was 4.5%.
+A right time was called `unlocked` for less than 0.1% and for 0.3% of the time on a simulated network without faults, and for 2.3% and 9.0% on a rough one with many delayed or lost packets. A Mac's own timestamps vary more than those of the simulation. With packets recorded on a virtual Mac, and noise added like its own, it was 2.2% without a fault, for 28 seconds at most. With 40% more noise it was 3.7%.
 
 The log has a line for each change of the word, and for `(time not confirmed)` changing to `(no Sync now)` or back. To keep the lines to two a minute, `PTP: locked` on the same timeline and a changed reason can come up to a minute later than in `aes67ctl status`. `unlocked` after `locked` comes at once. Releases up to 0.1.0-alpha.7 don't confirm the time, and write `PTP: not locked`. `aes67ctl` shows that as `unlocked` too.
 
@@ -481,7 +482,7 @@ The driver measures the network delay to the master by sending Delay_Req and tim
 | `answers refused` ... `the delay is zero or less, or far below the others` | The times in the answers can't be right against the Syncs. | A master whose Sync and Delay_Resp times disagree, a step in its time, or forged answers. |
 | `could not send the last N Delay_Req` | macOS refused to send them. The brackets give the last error. | The Mac's own network: the interface, its address and its route. With `hybrid`, the route to the master's address. The driver then changes to multicast, as it does for unanswered ones, so this stays only if those can't be sent either, or while the master answers only some of them. |
 
-Every line but the first also says what the driver does meanwhile. `carrying on with the last path delay` gives the delay it keeps using. `carrying on without a path delay` means it has none, so its time is behind the master's by the real network delay. The driver can follow the master without a path delay, so its clock goes on in any of these states. It says [`unlocked`](#locked-and-unlocked) if no answer has fitted its time for 32 seconds, or if none has come yet. One refused answer far below the others can still lower the delay in use, to at most 50 µs below the least delayed of the rest. `refused so far` counts the refused answers that came while a Delay_Req was waiting for its answer, since the driver started on this master and grandmaster. It counts them while the delay is being measured normally too.
+Every line but the first also says what the driver does meanwhile. `carrying on with the last path delay` gives the delay it keeps using. `carrying on without a path delay` means it has none, so its time is behind the master's by the real network delay. The driver can follow the master without a path delay, so its clock goes on in any of these states. It says [`unlocked`](#locked-and-unlocked) if no answer has fitted its time for 16 seconds, if none has come for 32, or if none has come yet. One refused answer far below the others can still lower the delay in use, to at most 50 µs below the least delayed of the rest. `refused so far` counts the refused answers that came while a Delay_Req was waiting for its answer, since the driver started on this master and grandmaster. It counts them while the delay is being measured normally too.
 
 While no line has been logged for a master, the first answer the driver uses gives `being measured`. Every other change needs at least four Delay_Req in a row over at least 4 seconds, either all with a used answer or all without one. That takes about 4 to 6 seconds at one a second, and several minutes at the slowest rate a master can ask for, one every 64 s. To go from one problem to another, all of them must have the new one, so a mix of problems keeps the old line. Lines are always at least 4 seconds apart, also when the master changes, so a first answer that comes sooner after a line is reported with a later answer, if no problem is logged first.
 

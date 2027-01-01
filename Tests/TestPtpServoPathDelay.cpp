@@ -95,12 +95,14 @@ Sum macs(int64_t stepNs) {
 
 // A missed step down leaves the line too high until its Syncs have left half
 // the window. The exchanges measured until then read low, and used to keep the
-// servo Locked and wrong for 22 to 35 s a run after the line had come right
+// servo Locked and wrong for 22 to 35 s a run after the line had come right.
+// The line often comes down in two pieces. While only the larger one counted,
+// 0.3 s a run were left after a step of 300 us, and 1.1 s after one of 450
 void testAfterAStepDown() {
     for (const int64_t us : {200, 300, 450}) {
         std::cout << "Test: the master's time steps down by " << us << " us" << std::endl;
         const Sum sum = macs(-us * 1000);
-        CHECK(sum.wrongLateSeconds <= 3.0 * kMacs,
+        CHECK(sum.wrongLateSeconds <= 0.15 * kMacs,
               "not wrong again once the line is right (" << sum.wrongLateSeconds / kMacs << " s a run)");
         CHECK(sum.wrongSeconds <= 12.0 * kMacs, "wrong for no more than 12 s a run (" << sum.wrongSeconds / kMacs << " s)");
     }
@@ -121,6 +123,61 @@ void testNormalRunning() {
     const Sum sum = macs(0);
     CHECK(sum.jumps <= 4, "the time seldom jumps (" << sum.jumps << " times)");
     CHECK(sum.wrongSeconds <= 0.05 * kMacs, "and is right (" << sum.wrongSeconds / kMacs << " s wrong a run)");
+}
+
+// Each time the queue begins, the line comes down, and it rises again when the
+// queue goes. When those falls were added up without a limit, the path delay came
+// out up to 50 us too high and the servo was wrong for 19 s a run
+void testEveryPacketHeldForHalfOfEachMinute() {
+    std::cout << "Test: a queue holds every packet, both ways, for 30 of every 60 s" << std::endl;
+    constexpr uint32_t kRuns = 60;
+    constexpr double kHeldNs = 300000.0;
+    double wrongSeconds = 0.0;
+    double highestNs = 0.0;
+    for (uint32_t i = 0; i < kRuns; ++i) {
+        RecordedStamps stamps{std::mt19937(kFirstSeed + i)};
+        const Master master;
+        Servo servo;
+        for (int slot = 1; slot <= 300 * 8; ++slot) {
+            const double seconds = slot / 8.0;
+            const uint64_t nowNs = 1000000000ULL + static_cast<uint64_t>(slot) * 125000000ULL;
+            const double waitsNs = RecordedStamps::kPathNs + (std::fmod(seconds, 60.0) < 30.0 ? kHeldNs : 0.0);
+            servo.onSync(nowNs + wholeNs(waitsNs + stamps.lateNs()), master.at(nowNs), 0.0);
+            if (slot % 8 == 5) servo.onDelay(nowNs - wholeNs(stamps.lateNs()), master.at(nowNs + wholeNs(waitsNs)), 0.0);
+            const uint64_t readNs = nowNs + 1000000;
+            servo.tick(readNs);
+            if (seconds <= 60.0) continue;
+            highestNs = std::max(highestNs, servo.pathDelayNs());
+            if (servo.state() != Servo::State::Locked) continue;
+            const auto offNs = static_cast<double>(static_cast<int64_t>(servo.estimate()->masterAt(readNs) - master.at(readNs)));
+            if (std::fabs(offNs) > kWrongNs) wrongSeconds += 0.125;
+        }
+    }
+    std::cout << "  " << wrongSeconds / kRuns << " s wrong a run, path delay up to " << highestNs / 1000.0 << " us" << std::endl;
+    CHECK(wrongSeconds <= 12.0 * kRuns, "wrong for no more than 12 s a run (" << wrongSeconds / kRuns << " s)");
+    // With the queue it is really 530 us and about 60 for the timestamps
+    CHECK(highestNs <= 600000.0, "the path delay is never above the real one (" << highestNs / 1000.0 << " us)");
+}
+
+// The master's rate changes, and minutes later its time steps down a little. The
+// line from before that change runs far off by then, so it must not count any more
+void testAnOldFallIsOver() {
+    std::cout << "Test: a small step down long after the line last came down" << std::endl;
+    double highestNs = 0.0;
+    for (uint32_t i = 0; i < 10; ++i) {
+        Simulation sim(Master{}, Network{}, 8.0, kFirstSeed + i);
+        for (double t = 0.125; t <= 480.0; t += 0.125) {
+            if (t == kChangeSeconds) {
+                sim.master().epochNs += wholeNs(10e-6 * static_cast<double>(sim.nowNs()));
+                sim.master().skewPpm -= 10.0;
+            }
+            if (t == 400.0) sim.master().stepNs -= 60000;
+            sim.runUntil(t);
+            if (t > 400.0) highestNs = std::max(highestNs, sim.measure().pathDelayNs);
+        }
+    }
+    std::cout << "  path delay up to " << highestNs / 1000.0 << " us" << std::endl;
+    CHECK(highestNs <= 310000.0, "the path delay stays at 300 us (" << highestNs / 1000.0 << " us)");
 }
 
 /// Seconds Locked and wrong a run when the master's rate changes by ppm
@@ -161,6 +218,8 @@ int main() {
     testAfterAStepDown();
     testAfterAStepUp();
     testNormalRunning();
+    testEveryPacketHeldForHalfOfEachMinute();
+    testAnOldFallIsOver();
     testASlowerMaster();
 
     std::cout << "\nPTP servo, path delay after a wrong line: " << checksPassed << " passed, " << checksFailed << " failed" << std::endl;

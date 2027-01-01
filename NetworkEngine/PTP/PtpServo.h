@@ -709,8 +709,9 @@ private:
         // t4 - E(t3), fixed against the line as it stood when the pair
         // arrived (accurate near its recent end); until the servo has
         // first locked, re-measured against each new line. Measured again
-        // when a Sync that was on that line is left out of the hull (#337):
-        // a line too high makes the delay too low
+        // when a Sync that was on that line is left out of the hull (#337),
+        // and raised when the line falls (#339, #367): a line too high makes
+        // the delay too low
         std::optional<double> twiceDelay;
         uint64_t measuredAtNs{0};  // the newest Sync's host time when twiceDelay was fixed
         uint64_t lastMeasuredAtNs{0};  // the same, or when it was last measured again (#362)
@@ -856,7 +857,13 @@ private:
     void lowerDelaysAfterGap(uint64_t sinceHostNs);
     void raiseDelays(uint64_t sinceHostNs);
     // The refit for this Sync put the line lower there, by more than hullLiftNs:
-    // the Delay_Reqs in the window read too low, by at least as much. Raises only
+    // those of the Delay_Reqs in the window that were measured while it was too high
+    // read too low. A line can come down in pieces, so each is measured against the
+    // line from before this one and that from before the first, fallingFrom_, both
+    // moved down to where the line is now. The highest counts, but the second adds
+    // no more than kEarlierPiecesNs. The fall is over once the Sync of its last piece
+    // has left the window. One from before the line was lifted can come out too
+    // high, by up to the fall
     void raiseDelaysAsLineFell(const LineSnapshot& before, const Sample& newest);
     void raiseDelay(DelayPair& delay, double twiceDelay);  // if that is higher
     void keepRateAfterGap();     // when the Syncs from before it go, if the new ones agree with the line
@@ -1001,6 +1008,8 @@ private:
         uint64_t sinceNs;  // the first Sync after the gap
     };
     std::optional<KeptRate> keptRate_;
+    std::optional<LineSnapshot> fallingFrom_;  // the line before it began to come down, see raiseDelaysAsLineFell
+    uint64_t fellAtNs_{0};                     // the Sync with which it last did
     std::optional<double> heldSlope_;      // after a small step: the rate from before it
     size_t congestionRecoveryCooldown_{0};  // Syncs on the line still needed after queueing
     std::deque<bool> rejected_;            // per Sync received

@@ -154,6 +154,33 @@ void testADoubtCountsAtOnce() {
     CHECK(queued.run(15.0, 2000.0) == 15.0, "and one on time among many at the same moment still counts");
 }
 
+void testAStepBackShowsWithTheFirstEarlyDelayReq() {
+    std::cout << "Late Syncs and an early Delay_Req after the last Sync on the line are a step back" << std::endl;
+    // In numbers and not from the Config, so that a changed value shows here
+    constexpr double kLateUs = 80.0;    // the limit is 75
+    constexpr double kEarlyUs = -55.0;  // and here 50
+    // The last Sync on the line, then `syncs` late ones, and among them one Delay_Req
+    const auto isConfirmedAfter = [&](size_t syncs, double syncUs, double delayUs) {
+        ByHand mac;
+        mac.run(60.0);
+        mac.nextDelaySeconds = kStepSeconds;
+        mac.run(kStepSeconds, delayUs, syncUs);
+        mac.nextDelaySeconds = 60.0;
+        mac.run(static_cast<double>(syncs - 1) * kStepSeconds, 0.0, syncUs);
+        return mac.check.isConfirmed();
+    };
+    CHECK(!isConfirmedAfter(3, kLateUs, kEarlyUs), "with the third late Sync the time is in doubt");
+    CHECK(isConfirmedAfter(2, kLateUs, kEarlyUs), "not with the second");
+    CHECK(isConfirmedAfter(8, kLateUs, -45.0), "nor if the Delay_Req is hardly early");
+    CHECK(isConfirmedAfter(8, 70.0, kEarlyUs), "nor if the Syncs are hardly late");
+
+    ByHand before;
+    before.run(60.0);
+    before.delay(kEarlyUs);
+    before.run(kStepSeconds);
+    CHECK(before.run(5.0, 0.0, 300.0) == 5.0, "a Delay_Req from before the last Sync on the line says nothing about those since");
+}
+
 void testAnErrorCountsOnce() {
     std::cout << "The limit is for the time, whether its line or its path delay is off" << std::endl;
     const double limitUs = TimeCheck::Config{}.limitNs / 1000.0;
@@ -214,6 +241,19 @@ void testFewPacketsOnTime() {
     CHECK(confirmed == 200.0, "and one Sync in 10 s (" << confirmed << " s of 200)");
 }
 
+// In seconds and not from Config, so that a change of the windows shows here
+void testTheWindowsAreShort() {
+    std::cout << "Packets that are all late by the same time are a doubt once the last on time is too old" << std::endl;
+    ByHand delays;
+    delays.run(60.0);
+    const double delaysLasted = delays.run(40.0, 200.0);
+    CHECK(delaysLasted > 15.0 && delaysLasted < 17.0, "16 s for Delay_Reqs (" << delaysLasted << " s)");
+    ByHand syncs;
+    syncs.run(60.0);
+    const double syncsLasted = syncs.run(40.0, 0.0, 200.0);
+    CHECK(syncsLasted > 7.0 && syncsLasted < 9.0, "8 s for Syncs (" << syncsLasted << " s)");
+}
+
 void testEarlySyncs() {
     std::cout << "A few Syncs with a time that is too early are no doubt" << std::endl;
     ByHand mac;
@@ -226,6 +266,18 @@ void testEarlySyncs() {
     CHECK(confirmed == 120.0, "one every 4 s (" << confirmed << " s of 120)");
     mac.run(4.0, 0.0, -400.0);
     CHECK(!mac.check.isConfirmed(), "but half of them are: the master's time went up");
+
+    // How early a Sync is counts from the line, which the path delay is below the time
+    ByHand farAway;
+    const double moreUs = 240.0;
+    farAway.now.pathDelayNs += moreUs * 1000.0;
+    farAway.run(60.0, moreUs, moreUs);
+    confirmed = 0.0;
+    for (int i = 0; i < 30; ++i) {
+        farAway.sync(moreUs - 200.0);
+        confirmed += farAway.run(4.0, moreUs, moreUs);
+    }
+    CHECK(confirmed == 120.0, "nor on a long path, where they are still behind the time (" << confirmed << " s of 120)");
 }
 
 // The network can send any timestamp. The sanitizer builds stop on an overflow
@@ -554,6 +606,45 @@ void testWrongTimesAreDoubted() {
     }
 }
 
+// 8 Syncs a second on a network that holds four of five packets for up to 0.5 ms,
+// with a Mac's rough timestamps. Until the check looked at the packets since the
+// last Sync on the line, 3.2 and 1.9 s a run were confirmed after these steps
+void testAStepBackIsDoubtedSoon() {
+    std::cout << "After a step back of the master's time, the wrong time is soon doubted" << std::endl;
+    constexpr uint32_t kMacs = 60;
+    for (const int64_t us : {200, 300}) {
+        double shown = 0.0;
+        for (uint32_t i = 0; i < kMacs; ++i) {
+            RecordedStamps stamps{std::mt19937(kSeed + i)};
+            const auto queueingNs = [&stamps] { return stamps.unit() < 0.2 ? 0.0 : stamps.unit() * 500000.0; };
+            Master master;
+            Servo servo;
+            TimeCheck check;
+            for (int slot = 1; slot <= 200 * 8; ++slot) {
+                const uint64_t nowNs = 1000000000ULL + static_cast<uint64_t>(slot) * TimeCheck::kSlotNs;
+                if (slot == 120 * 8) master.stepNs = -us * 1000;
+                const uint64_t t2 = nowNs + wholeNs(RecordedStamps::kPathNs + queueingNs() + stamps.lateNs());
+                servo.onSync(t2, master.at(nowNs), 0.0);
+                check.onSync(t2, master.at(nowNs), 0.0);
+                if (slot % 8 == 5) {
+                    const uint64_t t4 = master.at(nowNs + wholeNs(RecordedStamps::kPathNs + queueingNs()));
+                    const uint64_t t3 = nowNs - wholeNs(stamps.lateNs());
+                    servo.onDelay(t3, t4, 0.0);
+                    check.onDelay(t3, t4, 0.0);
+                }
+                const uint64_t readNs = nowNs + 1000000;
+                servo.tick(readNs);
+                check.update(readNs, followingOf(servo));
+                if (slot < 120 * 8 || !check.isConfirmed()) continue;
+                const auto offNs = static_cast<int64_t>(servo.estimate()->masterAt(readNs) - master.at(readNs));
+                if (std::fabs(static_cast<double>(offNs)) > 100000.0) shown += kStepSeconds;
+            }
+        }
+        std::cout << "  " << us << " us: " << shown / kMacs << " s a run confirmed and wrong" << std::endl;
+        CHECK(shown <= 2.5 * kMacs, us << " us back: confirmed and wrong for " << shown / kMacs << " s a run");
+    }
+}
+
 void testAMasterThatNeverAnswers() {
     std::cout << "A master that never answers is never confirmed" << std::endl;
     const Seconds sum = measure(Situation{"no Delay_Resp", 8.0, 0.0}, kSeed, 2);
@@ -608,9 +699,11 @@ int main() {
     testAFreshLockHasToBeConfirmed();
     testNoAnswerIsNoConfirmation();
     testADoubtCountsAtOnce();
+    testAStepBackShowsWithTheFirstEarlyDelayReq();
     testAnErrorCountsOnce();
     testOneWayDoesNotHideTheOther();
     testFewPacketsOnTime();
+    testTheWindowsAreShort();
     testEarlySyncs();
     testATimestampThatIsFarOff();
     testTheWordDoesNotFlicker();
@@ -622,6 +715,7 @@ int main() {
     testAHealthyNetworkIsConfirmed();
     testARealMacsTimestampsAreConfirmed();
     testWrongTimesAreDoubted();
+    testAStepBackIsDoubtedSoon();
     testAMasterThatNeverAnswers();
     testAPathThatIsSlowerOneWayIsNotSeen();
     testTheServoIsTheSameBesideTheCheck();
