@@ -268,7 +268,11 @@ void testTheWordChangesAndTheLockDoesNot() {
     source.start();
     CHECK(waitFor([&] { return source.locked() && source.active(); }, 20), "locks and has the clock");
     CHECK(waitFor(isConfirmed, 10), "the time is confirmed soon after");
-    CHECK(waitFor([&] { return TestSupport::noticesLogged >= atStart + 2; }, 1), "a line for each of the two words");
+    // The path delay has a line too. The status changes just before "locked" is
+    // logged, so waiting for only two lines could leave that one to be counted below
+    const auto logged = [](int since) { return TestSupport::noticesLogged - since; };
+    CHECK(waitFor([&] { return logged(atStart) >= 3; }, 1),
+          "a line for the path delay and for each of the two words (" << logged(atStart) << ")");
 
     const int changes = device.changes;
     const uint32_t domain = source.clockDomain();
@@ -276,12 +280,12 @@ void testTheWordChangesAndTheLockDoesNot() {
     const int before = TestSupport::noticesLogged;
     master.setAnswering(false);
     CHECK(waitFor([&] { return !isConfirmed(); }, 10), "no more answers: not confirmed");
-    CHECK(waitFor([&] { return TestSupport::noticesLogged == before + 1; }, 1), "which is logged");
+    CHECK(waitFor([&] { return logged(before) == 1; }, 1), "which is logged (" << logged(before) << ")");
     CHECK(source.status().receiver.state == Ptp::Servo::State::Locked, "while the servo is Locked as before");
     master.setAnswering(true);
     CHECK(waitFor(isConfirmed, 10), "answers again: confirmed again");
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    CHECK(TestSupport::noticesLogged == before + 1, "logged at most once a minute");
+    CHECK(logged(before) == 1, "logged at most once a minute (" << logged(before) << ")");
     CHECK(source.locked() && source.active() && source.clockDomain() == domain && device.changes == changes &&
               source.status().receiver.generation == generation,
           "the lock, the clock, its domain and what the device is told stay as they were");
