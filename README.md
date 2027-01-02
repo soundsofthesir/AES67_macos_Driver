@@ -44,7 +44,7 @@ You need macOS 13 or later, on Apple Silicon or Intel.
 
 The package installs the driver, the AES67 Manager app, the `aes67ctl` command, the `aes67driver-report` command that collects files for a bug report, and a background service that keeps send streams running. Leave that service on in System Settings > General > Login Items & Extensions, or send streams can lose packets. To remove it all, run `sudo aes67driver-uninstall`. It asks whether to delete the app and your settings too.
 
-To hear about new releases, open the [project on GitHub](https://github.com/soundsofthesir/AES67_macos_Driver), choose Watch > Custom > Releases, and GitHub tells you about each one. `aes67ctl version` shows which build you have. 0.1.0-alpha.7 is build 25, and 0.1.0-alpha.6 is build 24.
+To hear about new releases, open the [project on GitHub](https://github.com/soundsofthesir/AES67_macos_Driver), choose Watch > Custom > Releases, and GitHub tells you about each one. `aes67ctl version` shows which build you have. 0.1.0-alpha.8 is build 26, 0.1.0-alpha.7 is build 25, and 0.1.0-alpha.6 is build 24.
 
 ### Updating
 
